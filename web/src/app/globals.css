@@ -1,0 +1,110 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Warm Editorial Paper (Light) × Warm Obsidian Ink (Dark) — inspired by news-dashboard & Apple HIG */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f4ef;
+  --surface: #ffffff;
+  --surface-subtle: #efece5;
+  --surface-hover: #faf8f4;
+  --border: #e7e2d9;
+  --border-strong: #d4cdc1;
+  --text: #1b1917;
+  --text-2: #57534e;
+  --text-3: #857f77;
+  --accent: #c4501b;
+  --accent-fg: #a94012;
+  --accent-soft: rgba(196, 80, 27, 0.1);
+  --signal-high: #15803d;
+  --signal-mid: #b45309;
+  --signal-low: #78716c;
+  --shadow-card: 0 1px 2px rgba(27, 25, 23, 0.04), 0 1px 1px rgba(27, 25, 23, 0.02);
+  --shadow-elevated: 0 10px 30px rgba(27, 25, 23, 0.08), 0 2px 6px rgba(27, 25, 23, 0.04);
+  --scrollbar-thumb: #d4cdc1;
+  --scrollbar-hover: #a8a095;
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121110;
+  --surface: #1a1917;
+  --surface-subtle: #23211e;
+  --surface-hover: #211f1c;
+  --border: #2c2925;
+  --border-strong: #3e3a34;
+  --text: #f3efe8;
+  --text-2: #a8a29e;
+  --text-3: #78716c;
+  --accent: #e87a3e;
+  --accent-fg: #f59b65;
+  --accent-soft: rgba(232, 122, 62, 0.15);
+  --signal-high: #4ade80;
+  --signal-mid: #fbbf24;
+  --signal-low: #78716c;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-elevated: 0 16px 40px rgba(0, 0, 0, 0.55);
+  --scrollbar-thumb: #332f2a;
+  --scrollbar-hover: #4d4740;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.font-editorial {
+  font-family: "Iowan Old Style", "Source Serif 4", "Songti SC", "Noto Serif SC", "STSong", Georgia, serif;
+}
+
+.font-mono-num {
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.reading-prose {
+  font-size: 0.96875rem;
+  line-height: 1.82;
+  letter-spacing: 0.01em;
+}
+
+.kbd-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  height: 1.3rem;
+  padding: 0 0.35rem;
+  font-size: 0.65rem;
+  font-weight: 600;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  border-radius: 0.35rem;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text-2);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-hover);
+}

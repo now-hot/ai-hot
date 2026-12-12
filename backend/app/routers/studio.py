@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+import re
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from app.database import get_db, utc_now
+from app.integrations.glean_archiver import archive_markdown_to_glean
+from app.models import ContentSkill, GeneratedPost
+from app.pipeline.content_skills import (
+    BUILTIN_CONTENT_SKILLS,
+    export_skill_to_markdown,
+    parse_skill_markdown,
+    seed_builtin_content_skills,
+)
+from app.pipeline.content_studio import generate_post_with_skill
+from app.schemas import (
+    ContentSkillCreate,
+    ContentSkillOut,
+    ContentSkillUpdate,
+    GeneratedPostOut,
+    GeneratedPostUpdate,
+    GeneratePostRequest,
+    SkillImportMarkdownRequest,
+)
+
+router = APIRouter(prefix="/api/studio", tags=["studio"])
+
+
+def _ensure_seeded(db: Session) -> None:
+    if db.scalar(select(ContentSkill.id).limit(1)) is None:
+        seed_builtin_content_skills(db)
+
+
+def _unique_slug(db: Session, base: str) -> str:
+    clean = re.sub(r"[^a-z0-9\-]+", "-", (base or "custom-skill").lower()).strip("-")[:80] or "custom-skill"
+    if db.scalar(select(ContentSkill.id).where(ContentSkill.slug == clean)) is None:
+        return clean
+    return f"{clean}-{uuid.uuid4().hex[:6]}"
+
+
+@router.get("/skills", response_model=list[ContentSkillOut])
+def list_content_skills(
+    platform: str | None = Query(default=None),
+    enabled_only: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    _ensure_seeded(db)
+    stmt = select(ContentSkill)
+    if platform:
+        stmt = stmt.where(ContentSkill.platform == platform)
+    if enabled_only:
+        stmt = stmt.where(ContentSkill.enabled.is_(True))
+    rows = db.scalars(stmt.order_by(ContentSkill.is_builtin.desc(), ContentSkill.usage_count.desc(), ContentSkill.created_at.asc())).all()
+    return [ContentSkillOut.model_validate(r) for r in rows]
+
+
+@router.post("/skills", response_model=ContentSkillOut, status_code=201)
+def create_content_skill(payload: ContentSkillCreate, db: Session = Depends(get_db)):
+    _ensure_seeded(db)
+    slug = _unique_slug(db, payload.slug or payload.name)
+    skill = ContentSkill(
+        slug=slug,
+        name=payload.name.strip(),
+        description=payload.description.strip(),
+        platform=payload.platform,
+        tone=payload.tone.strip() or "克制专业",
+        target_audience=payload.target_audience.strip() or "AI 从业者",
+        system_prompt=payload.system_prompt.strip(),
+        output_structure=payload.output_structure.strip(),
+        rules_json=dict(payload.rules_json or {}),
+        example_output=payload.example_output.strip(),
+        is_builtin=False,
+        enabled=payload.enabled,
+    )
+    db.add(skill)
+    db.commit()
+    db.refresh(skill)
+    return ContentSkillOut.model_validate(skill)
+
+
+@router.put("/skills/{skill_id}", response_model=ContentSkillOut)
+def update_content_skill(skill_id: str, payload: ContentSkillUpdate, db: Session = Depends(get_db)):
+    skill = db.scalar(select(ContentSkill).where(or_(ContentSkill.id == skill_id, ContentSkill.slug == skill_id)))
+    if skill is None:
+        raise HTTPException(status_code=404, detail="Skill 不存在")
+
+    data = payload.model_dump(exclude_unset=True)
+    for field, value in data.items():
+        setattr(skill, field, value)
+    skill.updated_at = utc_now()
+    db.commit()
+    db.refresh(skill)
+    return ContentSkillOut.model_validate(skill)
+
+
+@router.delete("/skills/{skill_id}")
+def delete_content_skill(skill_id: str, db: Session = Depends(get_db)):
+    skill = db.scalar(select(ContentSkill).where(or_(ContentSkill.id == skill_id, ContentSkill.slug == skill_id)))
+    if skill is None:
+        raise HTTPException(status_code=404, detail="Skill 不存在")
+    if skill.is_builtin:
+        raise HTTPException(status_code=400, detail="内置 Skill 不可删除，可选择停用或重置为默认配置")
+    db.delete(skill)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/skills/{skill_id}/reset", response_model=ContentSkillOut)
+def reset_builtin_skill(skill_id: str, db: Session = Depends(get_db)):
+    skill = db.scalar(select(ContentSkill).where(or_(ContentSkill.id == skill_id, ContentSkill.slug == skill_id)))
+    if skill is None:
+        raise HTTPException(status_code=404, detail="Skill 不存在")
+    spec = next((s for s in BUILTIN_CONTENT_SKILLS if s["slug"] == skill.slug), None)
+    if spec is None:
+        raise HTTPException(status_code=400, detail="该 Skill 非内置模板，无法重置")
+    for k in ("name", "description", "platform", "tone", "target_audience", "system_prompt", "output_structure", "rules_json", "example_output", "enabled"):
+        setattr(skill, k, spec[k])
+    skill.updated_at = utc_now()
+    db.commit()
+    db.refresh(skill)
+    return ContentSkillOut.model_validate(skill)
+
+
+@router.post("/skills/import-md", response_model=ContentSkillOut, status_code=201)
+def import_skill_markdown(payload: SkillImportMarkdownRequest, db: Session = Depends(get_db)):
+    _ensure_seeded(db)
+    parsed = parse_skill_markdown(payload.markdown, references=payload.references)
+    parsed["slug"] = _unique_slug(db, parsed["slug"])
+    skill = ContentSkill(**parsed)
+    db.add(skill)
+    db.commit()
+    db.refresh(skill)
+    return ContentSkillOut.model_validate(skill)
+
+
+@router.get("/skills/{skill_id}/export-md")
+def export_skill_markdown(skill_id: str, db: Session = Depends(get_db)):
+    skill = db.scalar(select(ContentSkill).where(or_(ContentSkill.id == skill_id, ContentSkill.slug == skill_id)))
+    if skill is None:
+        raise HTTPException(status_code=404, detail="Skill 不存在")
+    return {
+        "slug": skill.slug,
+        "filename": f"{skill.slug}.SKILL.md",
+        "markdown": export_skill_to_markdown(skill),
+    }
+
+
+@router.post("/generate", response_model=GeneratedPostOut)
+async def generate_studio_post(payload: GeneratePostRequest, db: Session = Depends(get_db)):
+    _ensure_seeded(db)
+    skill = db.scalar(
+        select(ContentSkill).where(or_(ContentSkill.id == payload.skill_id, ContentSkill.slug == payload.skill_id))
+    )
+    if skill is None:
+        raise HTTPException(status_code=404, detail="所选 Skill 不存在")
+    if not skill.enabled:
+        raise HTTPException(status_code=400, detail="该 Skill 当前处于停用状态，请先在 Skills 配置中心启用")
+    try:
+        post = await generate_post_with_skill(
+            db,
+            skill=skill,
+            event_ids=payload.event_ids,
+            custom_topic=payload.custom_topic,
+            extra_instruction=payload.extra_instruction,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return GeneratedPostOut.model_validate(post)
+
+
+@router.get("/posts", response_model=list[GeneratedPostOut])
+def list_generated_posts(
+    platform: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=30, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    stmt = select(GeneratedPost)
+    if platform:
+        stmt = stmt.where(GeneratedPost.platform == platform)
+    if status:
+        stmt = stmt.where(GeneratedPost.status == status)
+    rows = db.scalars(stmt.order_by(GeneratedPost.updated_at.desc(), GeneratedPost.created_at.desc()).limit(limit)).all()
+    return [GeneratedPostOut.model_validate(r) for r in rows]
+
+
+@router.patch("/posts/{post_id}", response_model=GeneratedPostOut)
+def update_generated_post(post_id: str, payload: GeneratedPostUpdate, db: Session = Depends(get_db)):
+    post = db.get(GeneratedPost, post_id)
+    if post is None:
+        raise HTTPException(status_code=404, detail="稿件不存在")
+    if payload.title is not None:
+        post.title = payload.title.strip()
+    if payload.content_md is not None:
+        post.content_md = payload.content_md
+        meta = dict(post.metadata_json or {})
+        meta["word_count"] = len(payload.content_md)
+        post.metadata_json = meta
+    if payload.status is not None:
+        post.status = payload.status
+    post.updated_at = utc_now()
+    db.commit()
+    db.refresh(post)
+    return GeneratedPostOut.model_validate(post)
+
+
+@router.delete("/posts/{post_id}")
+def delete_generated_post(post_id: str, db: Session = Depends(get_db)):
+    post = db.get(GeneratedPost, post_id)
+    if post is None:
+        raise HTTPException(status_code=404, detail="稿件不存在")
+    db.delete(post)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/posts/{post_id}/archive-glean")
+async def archive_post_to_glean(post_id: str, db: Session = Depends(get_db)):
+    post = db.get(GeneratedPost, post_id)
+    if post is None:
+        raise HTTPException(status_code=404, detail="稿件不存在")
+    try:
+        arc = await archive_markdown_to_glean(
+            db,
+            target_type="post",
+            target_key=post.id,
+            title=f"[AI HOT 稿件 · {post.skill_name}] {post.title}",
+            markdown_content=post.content_md,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    post.status = "archived"
+    db.commit()
+    return {
+        "ok": True,
+        "archive": {
+            "document_id": arc.document_id,
+            "action": arc.action,
+            "status": arc.status,
+        },
+    }

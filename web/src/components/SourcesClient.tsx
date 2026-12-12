@@ -1,0 +1,547 @@
+"use client";
+
+import { useState } from "react";
+import { AlertCircle, CheckCircle2, Clock, Download, Package, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { formatRelativeTime } from "@/lib/api";
+import type { SourceItem, SourceMetrics, SourcePack } from "@/lib/types";
+
+const GROUP_LABELS: Record<string, string> = {
+  all: "全部",
+  official: "大厂官方",
+  community: "社区观点",
+  opensource: "开源与编程",
+  media: "科技媒体",
+  research: "学术论文",
+};
+
+export function SourcesClient({
+  initialSources,
+  initialMetrics,
+  initialPacks,
+}: {
+  initialSources: SourceItem[];
+  initialMetrics: SourceMetrics | null;
+  initialPacks: SourcePack[];
+}) {
+  const [sources, setSources] = useState<SourceItem[]>(initialSources);
+  const [metrics, setMetrics] = useState<SourceMetrics | null>(initialMetrics);
+  const [packs, setPacks] = useState<SourcePack[]>(initialPacks);
+  const [groupFilter, setGroupFilter] = useState("all");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [fetchingAll, setFetchingAll] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const [slug, setSlug] = useState("");
+  const [name, setName] = useState("");
+  const [sourceType, setSourceType] = useState("rss");
+  const [url, setUrl] = useState("");
+  const [groupName, setGroupName] = useState("media");
+  const [contentKind, setContentKind] = useState("news");
+  const [credTier, setCredTier] = useState("media");
+
+  async function refreshAll() {
+    const [sRes, mRes, pRes] = await Promise.all([
+      fetch("/api/sources", { cache: "no-store" }),
+      fetch("/api/sources/metrics", { cache: "no-store" }),
+      fetch("/api/sources/packs", { cache: "no-store" }),
+    ]);
+    if (sRes.ok) setSources(await sRes.json());
+    if (mRes.ok) setMetrics(await mRes.json());
+    if (pRes.ok) setPacks(await pRes.json());
+  }
+
+  async function handleTogglePack(pack: SourcePack) {
+    setBusyId(`pack:${pack.slug}`);
+    const nextEnabled = !pack.all_enabled;
+    try {
+      const res = await fetch(`/api/sources/packs/${pack.slug}/toggle?enabled=${nextEnabled}`, { method: "POST" });
+      if (res.ok) {
+        setMessage(`主题包「${pack.name}」已${nextEnabled ? "全部启用" : "全部停用"}。`);
+        await refreshAll();
+      }
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleExportSources() {
+    const res = await fetch("/api/sources/export", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
+    const dlUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = dlUrl;
+    a.download = "aihot-sources.json";
+    a.click();
+    URL.revokeObjectURL(dlUrl);
+  }
+
+  async function handleFetchAll() {
+    setFetchingAll(true);
+    setMessage("正在全量抓取已启用的新闻与观点信源...");
+    try {
+      const res = await fetch("/api/sources/fetch-all", { method: "POST" });
+      const data = await res.json();
+      setMessage(
+        `全量抓取完成：处理 ${data.sources_processed} 个源，获取 ${data.fetched_items} 条，新增 ${data.new_items} 条，异常 ${data.errors?.length || 0} 个。`
+      );
+      await refreshAll();
+    } finally {
+      setFetchingAll(false);
+    }
+  }
+
+  async function handleFetchOne(src: SourceItem) {
+    setBusyId(src.id);
+    setMessage(null);
+    try {
+      const res = await fetch(`/api/sources/${src.id}/fetch`, { method: "POST" });
+      const data = await res.json();
+      if (data.error) {
+        setMessage(`${src.name} 抓取失败：${data.error}`);
+      } else {
+        setMessage(`${src.name} 状态：${data.status}（拉取 ${data.fetched} 条，新增 ${data.new_items} 条）。`);
+      }
+      await refreshAll();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleToggle(src: SourceItem) {
+    setBusyId(src.id);
+    try {
+      const res = await fetch(`/api/sources/${src.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !src.enabled }),
+      });
+      if (res.ok) await refreshAll();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleDelete(src: SourceItem) {
+    if (!confirm(`确认删除信源「${src.name}」及其原始采集记录？`)) return;
+    setBusyId(src.id);
+    try {
+      const res = await fetch(`/api/sources/${src.id}`, { method: "DELETE" });
+      if (res.ok) await refreshAll();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleCreate(e: React.FormEvent) {
+    e.preventDefault();
+    setMessage(null);
+    const res = await fetch("/api/sources", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        slug: slug.trim(),
+        name: name.trim(),
+        source_type: sourceType,
+        url: url.trim(),
+        group_name: groupName,
+        content_kind: contentKind,
+        credibility_tier: credTier,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setMessage(data.detail || "新增信源失败");
+      return;
+    }
+    setSlug("");
+    setName("");
+    setUrl("");
+    setShowAdd(false);
+    setMessage(`已新增信源「${data.name}」，可点击右侧按钮立即测试抓取。`);
+    await refreshAll();
+  }
+
+  const visible = groupFilter === "all" ? sources : sources.filter((s) => s.group_name === groupFilter);
+  const healthyCount = sources.filter((s) => s.enabled && s.consecutive_failures === 0 && s.last_success_at).length;
+  const failingCount = sources.filter((s) => s.enabled && s.consecutive_failures > 0).length;
+  const enabledCount = sources.filter((s) => s.enabled).length;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-line bg-surface p-5 shadow-card sm:flex-row sm:items-center">
+        <div>
+          <h1 className="text-xl font-bold text-ink">信源主题包与健康监控台</h1>
+          <p className="mt-1 text-xs text-ink-2">
+            借鉴 ClawFeed Source Packs：一键启停主题信源包，支持自定义添加 RSS / GitHub / Lobste.rs / Dev.to / 官网监控
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportSources}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-subtle px-3 py-2 text-xs font-medium text-ink-2 hover:text-ink"
+          >
+            <Download className="h-3.5 w-3.5" />
+            导出 JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAdd((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-subtle px-3 py-2 text-xs font-medium text-ink hover:border-line-strong"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            新增信源
+          </button>
+          <button
+            type="button"
+            disabled={fetchingAll}
+            onClick={handleFetchAll}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${fetchingAll ? "animate-spin" : ""}`} />
+            {fetchingAll ? "抓取中..." : "全量立即抓取"}
+          </button>
+        </div>
+      </div>
+
+      {/* Source Packs Grid (ClawFeed-inspired) */}
+      {packs.length > 0 && (
+        <section className="space-y-2.5">
+          <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-3">
+            <Package className="h-3.5 w-3.5 text-accent" />
+            主题信源包（Source Packs · 一键订阅/暂停）
+          </h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {packs.map((pack) => (
+              <div
+                key={pack.slug}
+                className="flex flex-col justify-between rounded-xl border border-line bg-surface p-3.5 shadow-card"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-ink">{pack.name}</span>
+                    <span className="font-mono-num text-[11px] text-ink-3">
+                      {pack.enabled_sources}/{pack.total_sources}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-ink-2">
+                    {pack.description}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busyId === `pack:${pack.slug}`}
+                  onClick={() => handleTogglePack(pack)}
+                  className={`mt-3 w-full rounded-lg border py-1.5 text-[11px] font-medium transition ${
+                    pack.all_enabled
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300"
+                      : "border-line bg-subtle text-ink-2 hover:border-line-strong hover:text-ink"
+                  }`}
+                >
+                  {pack.all_enabled ? "已全部启用 · 点此暂停" : "一键启用整包"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Health & Operational Metrics summary */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div className="rounded-xl border border-line bg-surface p-3.5 shadow-card">
+          <div className="text-[11px] text-ink-3">已启用信源</div>
+          <div className="font-mono-num mt-1 text-2xl font-bold text-ink">
+            {enabledCount} <span className="text-xs font-normal text-ink-3">/ {sources.length}</span>
+          </div>
+        </div>
+        <div className="rounded-xl border border-line bg-surface p-3.5 shadow-card">
+          <div className="text-[11px] text-ink-3">运行健康</div>
+          <div className="font-mono-num mt-1 text-2xl font-bold text-emerald-600 dark:text-emerald-300">
+            {healthyCount}
+          </div>
+        </div>
+        <div className="rounded-xl border border-line bg-surface p-3.5 shadow-card">
+          <div className="text-[11px] text-ink-3">异常待排查</div>
+          <div className="font-mono-num mt-1 text-2xl font-bold text-amber-600 dark:text-amber-300">
+            {failingCount}
+          </div>
+        </div>
+        <div className="rounded-xl border border-line bg-surface p-3.5 shadow-card">
+          <div className="text-[11px] text-ink-3">采集成功率</div>
+          <div className="font-mono-num mt-1 text-2xl font-bold text-accent-fg">
+            {metrics ? `${metrics.source_success_rate_pct}%` : "--"}
+          </div>
+        </div>
+        <div className="rounded-xl border border-line bg-surface p-3.5 shadow-card">
+          <div className="text-[11px] text-ink-3">平均抓取耗时</div>
+          <div className="font-mono-num mt-1 text-2xl font-bold text-ink">
+            {metrics ? `${Math.round(metrics.avg_fetch_duration_ms)}ms` : "--"}
+          </div>
+        </div>
+      </div>
+
+      {message && (
+        <div className="rounded-xl border border-sky-300/70 bg-sky-50 px-4 py-2.5 text-xs text-sky-900 dark:border-cyan-500/30 dark:bg-cyan-500/10 dark:text-cyan-200">
+          {message}
+        </div>
+      )}
+
+      {showAdd && (
+        <form
+          onSubmit={handleCreate}
+          className="grid grid-cols-1 gap-3 rounded-2xl border border-line-strong bg-surface p-4 shadow-card sm:grid-cols-3"
+        >
+          <input
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="名称（如 Mistral AI Blog）"
+            className="rounded-xl border border-line bg-subtle px-3 py-2 text-xs text-ink"
+          />
+          <input
+            required
+            value={slug}
+            onChange={(e) => setSlug(e.target.value)}
+            placeholder="唯一标识（如 mistral-blog）"
+            className="rounded-xl border border-line bg-subtle px-3 py-2 text-xs text-ink"
+          />
+          <select
+            value={sourceType}
+            onChange={(e) => setSourceType(e.target.value)}
+            className="rounded-xl border border-line bg-subtle px-3 py-2 text-xs text-ink"
+          >
+            <option value="rss">RSS / Atom（兼容 RSSHub）</option>
+            <option value="github_release">GitHub Releases API</option>
+            <option value="webpage">官网新闻页 / XML Sitemap</option>
+            <option value="lobsters">Lobste.rs JSON</option>
+            <option value="devto">Dev.to API</option>
+            <option value="github_trending">GitHub Trending</option>
+            <option value="huggingface_models">Hugging Face Models</option>
+            <option value="arxiv">arXiv API</option>
+          </select>
+          <input
+            required
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="Feed 或 API 地址（https://...）"
+            className="rounded-xl border border-line bg-subtle px-3 py-2 text-xs text-ink sm:col-span-2"
+          />
+          <div className="flex gap-2">
+            <select
+              value={contentKind}
+              onChange={(e) => setContentKind(e.target.value)}
+              className="flex-1 rounded-xl border border-line bg-subtle px-2 py-2 text-xs text-ink"
+            >
+              <option value="news">新闻/公告</option>
+              <option value="discourse">观点/讨论帖</option>
+            </select>
+            <select
+              value={groupName}
+              onChange={(e) => setGroupName(e.target.value)}
+              className="flex-1 rounded-xl border border-line bg-subtle px-2 py-2 text-xs text-ink"
+            >
+              <option value="official">大厂官方</option>
+              <option value="community">社区观点</option>
+              <option value="opensource">开源生态</option>
+              <option value="media">科技媒体</option>
+              <option value="research">学术论文</option>
+            </select>
+            <select
+              value={credTier}
+              onChange={(e) => setCredTier(e.target.value)}
+              className="flex-1 rounded-xl border border-line bg-subtle px-2 py-2 text-xs text-ink"
+            >
+              <option value="official">官方</option>
+              <option value="code">代码实锤</option>
+              <option value="media">媒体</option>
+              <option value="community">社区</option>
+              <option value="paper">论文</option>
+            </select>
+          </div>
+          <div className="flex justify-end gap-2 sm:col-span-3">
+            <button
+              type="button"
+              onClick={() => setShowAdd(false)}
+              className="rounded-xl border border-line px-3 py-1.5 text-xs text-ink-2"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white dark:bg-sky-400 dark:text-slate-950"
+            >
+              保存信源
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Group filter tabs */}
+      <div className="flex flex-wrap gap-1.5">
+        {Object.entries(GROUP_LABELS).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setGroupFilter(key)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              groupFilter === key
+                ? "bg-accent-soft text-accent-fg ring-1 ring-sky-500/25"
+                : "text-ink-2 hover:bg-subtle hover:text-ink"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Sources table */}
+      <div className="overflow-x-auto rounded-2xl border border-line bg-surface shadow-card">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-line bg-subtle/70 text-[11px] uppercase text-ink-3">
+            <tr>
+              <th className="px-4 py-3">信源</th>
+              <th className="px-3 py-3">轨道 / 类型</th>
+              <th className="px-3 py-3">状态</th>
+              <th className="px-3 py-3">频率</th>
+              <th className="px-3 py-3">累计入库</th>
+              <th className="px-3 py-3">最近成功</th>
+              <th className="px-4 py-3 text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {visible.map((s) => (
+              <tr key={s.id} className="hover:bg-surface-hover">
+                <td className="px-4 py-3">
+                  <div className="font-semibold text-ink">{s.name}</div>
+                  <div className="max-w-xs truncate text-[11px] text-ink-3">{s.url}</div>
+                  {s.last_error && (
+                    <div className="mt-1 max-w-sm truncate text-[11px] text-rose-600 dark:text-rose-400" title={s.last_error}>
+                      错误：{s.last_error}
+                    </div>
+                  )}
+                </td>
+                <td className="px-3 py-3">
+                  <span
+                    className={`mr-1.5 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      s.content_kind === "discourse"
+                        ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+                        : "bg-subtle text-ink-2"
+                    }`}
+                  >
+                    {s.content_kind === "discourse" ? "观点" : "新闻"}
+                  </span>
+                  <span className="font-mono text-[11px] text-ink-3">{s.source_type}</span>
+                </td>
+                <td className="px-3 py-3">
+                  {!s.enabled ? (
+                    <span className="text-ink-3">已停用</span>
+                  ) : s.consecutive_failures > 0 ? (
+                    <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
+                      <AlertCircle className="h-3.5 w-3.5" />
+                      异常 ({s.consecutive_failures})
+                    </span>
+                  ) : s.last_success_at ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      正常
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-ink-3">
+                      <Clock className="h-3.5 w-3.5" />
+                      待首抓
+                    </span>
+                  )}
+                </td>
+                <td className="font-mono-num px-3 py-3 text-ink-2">{s.poll_interval_minutes}m</td>
+                <td className="font-mono-num px-3 py-3 font-medium text-ink">{s.total_items}</td>
+                <td className="font-mono-num px-3 py-3 text-ink-3">{formatRelativeTime(s.last_success_at)}</td>
+                <td className="px-4 py-3">
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busyId === s.id}
+                      onClick={() => handleFetchOne(s)}
+                      className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] font-medium text-accent-fg hover:border-line-strong disabled:opacity-40"
+                    >
+                      测试抓取
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === s.id}
+                      onClick={() => handleToggle(s)}
+                      className="rounded-lg border border-line px-2 py-1 text-[11px] text-ink-2 hover:bg-subtle"
+                    >
+                      {s.enabled ? "停用" : "启用"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === s.id}
+                      onClick={() => handleDelete(s)}
+                      className="rounded-lg p-1 text-ink-3 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
+                      title="删除信源"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Recent Fetch Runs Audit Log */}
+      {metrics?.recent_runs?.length ? (
+        <section className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+          <h2 className="mb-3 text-sm font-semibold text-ink">最近采集运行审计日志（Top 25）</h2>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-line text-[11px] text-ink-3">
+                <tr>
+                  <th className="py-2 pr-3">信源</th>
+                  <th className="py-2 pr-3">状态</th>
+                  <th className="py-2 pr-3">拉取 / 新增</th>
+                  <th className="py-2 pr-3">耗时</th>
+                  <th className="py-2 pr-3">时间</th>
+                  <th className="py-2">错误信息</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {metrics.recent_runs.map((r) => (
+                  <tr key={r.id}>
+                    <td className="py-2 pr-3 font-medium text-ink">{r.source_name}</td>
+                    <td className="py-2 pr-3 font-mono text-[11px]">
+                      <span
+                        className={
+                          r.status === "error"
+                            ? "text-rose-600 dark:text-rose-400"
+                            : r.status === "not_modified"
+                            ? "text-ink-3"
+                            : "text-emerald-600 dark:text-emerald-400"
+                        }
+                      >
+                        {r.status}
+                      </span>
+                    </td>
+                    <td className="font-mono-num py-2 pr-3 text-ink-2">
+                      {r.fetched_count} / +{r.new_items_count}
+                    </td>
+                    <td className="font-mono-num py-2 pr-3 text-ink-3">{r.duration_ms ?? 0}ms</td>
+                    <td className="font-mono-num py-2 pr-3 text-ink-3">{formatRelativeTime(r.started_at)}</td>
+                    <td className="max-w-xs truncate py-2 text-[11px] text-rose-600 dark:text-rose-400">
+                      {r.error_message || "-"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+}

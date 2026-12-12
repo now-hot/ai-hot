@@ -1,0 +1,311 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class SourceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    slug: str
+    name: str
+    source_type: str
+    url: str
+    group_name: str
+    content_kind: str = "news"
+    pack_slug: str = "media-research"
+    credibility_tier: str
+    default_category: str
+    language: str
+    priority: int
+    poll_interval_minutes: int
+    enabled: bool
+    config_json: dict[str, Any] = Field(default_factory=dict)
+    last_fetched_at: datetime | None = None
+    last_success_at: datetime | None = None
+    last_error: str | None = None
+    consecutive_failures: int = 0
+    total_items: int = 0
+
+
+class SourceCreate(BaseModel):
+    slug: str = Field(..., min_length=2, max_length=120)
+    name: str = Field(..., min_length=1, max_length=160)
+    source_type: str = Field(
+        ...,
+        pattern="^(rss|github_release|github_trending|huggingface_models|huggingface_papers|arxiv|hackernews|lobsters|devto|webpage)$",
+    )
+    url: str = Field(..., min_length=8, max_length=1024)
+    group_name: str = Field(default="media")
+    content_kind: str = Field(default="news", pattern="^(news|discourse)$")
+    pack_slug: str = Field(default="media-research")
+    credibility_tier: str = Field(default="media")
+    default_category: str = Field(default="industry")
+    language: str = Field(default="en")
+    priority: int = Field(default=50, ge=1, le=100)
+    poll_interval_minutes: int = Field(default=20, ge=2, le=1440)
+    enabled: bool = True
+    config_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class SourceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    url: str | None = Field(default=None, min_length=8, max_length=1024)
+    group_name: str | None = None
+    credibility_tier: str | None = None
+    default_category: str | None = None
+    priority: int | None = Field(default=None, ge=1, le=100)
+    poll_interval_minutes: int | None = Field(default=None, ge=2, le=1440)
+    enabled: bool | None = None
+    config_json: dict[str, Any] | None = None
+
+
+class RawItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    source_id: str
+    source_name: str = ""
+    source_slug: str = ""
+    credibility_tier: str = "media"
+    canonical_url: str
+    title: str
+    title_zh: str | None = None
+    excerpt: str
+    excerpt_zh: str | None = None
+    author: str | None = None
+    language: str
+    content_kind: str = "news"
+    discussion_url: str | None = None
+    category: str
+    entities_json: list[str] = Field(default_factory=list)
+    tags_json: list[str] = Field(default_factory=list)
+    raw_metrics_json: dict[str, Any] = Field(default_factory=dict)
+    published_at: datetime
+    first_seen_at: datetime
+    processed_at: datetime | None = None
+
+
+class EventTimelineItemOut(BaseModel):
+    role: str
+    similarity_score: float
+    added_at: datetime
+    item: RawItemOut
+
+
+class EventCardOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    slug: str
+    title: str
+    title_zh: str | None = None
+    summary: str
+    summary_zh: str | None = None
+    category: str
+    content_kind: str = "news"
+    credibility_status: str
+    bookmarked: bool = False
+    is_read: bool = False
+    importance_score: float
+    heat_score: float
+    source_count: int
+    item_count: int
+    entities_json: list[str] = Field(default_factory=list)
+    tags_json: list[str] = Field(default_factory=list)
+    primary_url: str
+    ai_analysis_json: dict[str, Any] | None = None
+    ai_processed_at: datetime | None = None
+    deep_brief_json: dict[str, Any] | None = None
+    first_seen_at: datetime
+    last_activity_at: datetime
+    source_names: list[str] = Field(default_factory=list)
+    discussion_count: int = 0
+    has_repo_intel: bool = False
+
+
+class EventDetailOut(EventCardOut):
+    timeline: list[EventTimelineItemOut] = Field(default_factory=list)
+    related_discussions: list[RawItemOut] = Field(default_factory=list)
+    related_events: list[EventCardOut] = Field(default_factory=list)
+    related_repos: list[dict[str, Any]] = Field(default_factory=list)
+    glean_archive: dict[str, Any] | None = None
+
+
+class EventStateUpdate(BaseModel):
+    bookmarked: bool | None = None
+    is_read: bool | None = None
+
+
+class RadarOverviewOut(BaseModel):
+    stats: dict[str, Any]
+    top_events: list[EventCardOut]
+    rising_events: list[EventCardOut]
+    hot_discussions: list[RawItemOut] = Field(default_factory=list)
+    hot_entities: list[dict[str, Any]]
+    ai_enabled: bool
+
+
+class DigestOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    digest_date: str
+    period_type: str = "daily"
+    window_hours: int
+    title: str
+    markdown_content: str
+    event_count: int
+    ai_enhanced: bool
+    created_at: datetime
+    glean_archive: dict[str, Any] | None = None
+
+
+class DigestGenerateRequest(BaseModel):
+    period_type: str = Field(default="daily", pattern="^(4h|daily|weekly)$")
+    window_hours: int = Field(default=24, ge=4, le=168)
+    limit: int = Field(default=12, ge=3, le=30)
+    use_ai: bool = True
+
+
+class AiSettingsOut(BaseModel):
+    enabled: bool
+    provider_preset: str
+    base_url: str
+    model: str
+    has_api_key: bool
+    api_key_preview: str = ""
+    auto_analyze_on_fetch: bool = False
+    max_events_per_cycle: int = 5
+    daily_request_limit: int = 50
+    today_requests: int = 0
+    today_failures: int = 0
+    total_requests: int = 0
+    paid_fallback_enabled: bool = False
+
+
+class AiSettingsUpdate(BaseModel):
+    enabled: bool = False
+    provider_preset: str = "deepseek"
+    base_url: str = "https://api.deepseek.com"
+    model: str = "deepseek-chat"
+    api_key: str | None = None
+    clear_api_key: bool = False
+    auto_analyze_on_fetch: bool = False
+    max_events_per_cycle: int = Field(default=5, ge=1, le=50)
+    daily_request_limit: int = Field(default=50, ge=1, le=1000)
+
+
+class EventMergeRequest(BaseModel):
+    target_event_id: str = Field(..., min_length=2)
+    source_event_id: str = Field(..., min_length=2)
+
+
+class GleanSettingsOut(BaseModel):
+    enabled: bool
+    base_url: str
+    has_write_token: bool
+    token_preview: str = ""
+    mcp_server_url_hint: str
+    mcp_requires_token: bool
+
+
+class GleanSettingsUpdate(BaseModel):
+    enabled: bool = False
+    base_url: str = ""
+    write_token: str | None = None
+    clear_write_token: bool = False
+
+
+class FetchTriggerResult(BaseModel):
+    sources_processed: int
+    fetched_items: int
+    new_items: int
+    events_created_or_updated: int
+    errors: list[dict[str, str]] = Field(default_factory=list)
+
+
+class ContentSkillOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    slug: str
+    name: str
+    description: str = ""
+    platform: str = "x_thread"
+    tone: str = "克制专业"
+    target_audience: str = "AI 从业者与开发者"
+    system_prompt: str = ""
+    output_structure: str = ""
+    rules_json: dict[str, Any] = Field(default_factory=dict)
+    example_output: str = ""
+    is_builtin: bool = False
+    enabled: bool = True
+    usage_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class ContentSkillCreate(BaseModel):
+    slug: str | None = Field(default=None, max_length=120)
+    name: str = Field(..., min_length=1, max_length=160)
+    description: str = Field(default="", max_length=600)
+    platform: str = Field(default="x_thread", pattern="^(x_thread|wechat|xiaohongshu|short_video|newsletter|custom)$")
+    tone: str = Field(default="克制专业", max_length=120)
+    target_audience: str = Field(default="AI 从业者与开发者", max_length=160)
+    system_prompt: str = Field(..., min_length=5)
+    output_structure: str = Field(default="")
+    rules_json: dict[str, Any] = Field(default_factory=dict)
+    example_output: str = Field(default="")
+    enabled: bool = True
+
+
+class ContentSkillUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = None
+    platform: str | None = Field(default=None, pattern="^(x_thread|wechat|xiaohongshu|short_video|newsletter|custom)$")
+    tone: str | None = None
+    target_audience: str | None = None
+    system_prompt: str | None = None
+    output_structure: str | None = None
+    rules_json: dict[str, Any] | None = None
+    example_output: str | None = None
+    enabled: bool | None = None
+
+
+class SkillImportMarkdownRequest(BaseModel):
+    markdown: str = Field(..., min_length=10)
+    references: list[dict[str, str]] = Field(default_factory=list)
+
+
+class GeneratePostRequest(BaseModel):
+    skill_id: str = Field(..., min_length=1)
+    event_ids: list[str] = Field(default_factory=list)
+    custom_topic: str = Field(default="", max_length=3000)
+    extra_instruction: str = Field(default="", max_length=1200)
+
+
+class GeneratedPostOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    skill_id: str | None = None
+    skill_name: str = ""
+    platform: str = "x_thread"
+    source_event_ids_json: list[str] = Field(default_factory=list)
+    title: str
+    content_md: str
+    metadata_json: dict[str, Any] = Field(default_factory=dict)
+    extra_instruction: str = ""
+    status: str = "draft"
+    created_at: datetime
+    updated_at: datetime
+
+
+class GeneratedPostUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    content_md: str | None = None
+    status: str | None = Field(default=None, pattern="^(draft|ready|published|archived)$")

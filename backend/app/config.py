@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "AI HOT Intelligence Engine"
+    app_version: str = "0.1.0"
+
+    # Database: SQLite zero-config by default; PostgreSQL via DATABASE_URL in Docker/production
+    database_url: str = "sqlite:///./data/aihot.db"
+
+    # Secret key for encrypting stored API keys and MCP tokens
+    aihot_secret_key: str = "dev-aihot-secret-change-in-production"
+
+    # Scheduler toggle inside FastAPI web process:
+    # Default FALSE to prevent duplicate crawls across multiple API workers!
+    # Run `python -m app.worker` as the dedicated single scheduler owner.
+    enable_embedded_scheduler: bool = False
+
+    # SSRF safety: block private/loopback/metadata IPs when fetching external sources
+    allow_private_source_urls: bool = False
+    max_fetch_bytes: int = 5 * 1024 * 1024
+
+    # AI cost & safety guardrail: never silently fall back to paid providers
+    ai_daily_request_limit: int = 50
+    ai_allow_paid_fallback: bool = False
+
+    # Zero-API-key automatic English -> Chinese translation for immediate Chinese readability
+    enable_free_translation: bool = True
+
+    # Strict freshness cutoffs (inspired by ai-daily-digest cutoff_days) so stale archives never pollute live feed
+    max_item_age_days_default: int = 7
+    max_item_age_days_official: int = 21
+
+    # Optional free GitHub personal access token to increase Releases API quota (60 -> 5000/hr)
+    github_token: str = ""
+
+    # Read-only MCP Server optional bearer token (recommended for production)
+    aihot_mcp_token: str = ""
+
+    # Optional initial AI Provider overrides (can also be configured in /settings UI)
+    ai_enabled: bool = False
+    ai_base_url: str = "https://api.deepseek.com"
+    ai_api_key: str = ""
+    ai_model: str = "deepseek-chat"
+
+    # Optional initial files-glean archive target (can also be configured in /settings UI)
+    glean_base_url: str = ""
+    glean_mcp_write_token: str = ""
+
+    # Networking & crawler defaults
+    http_timeout_seconds: float = 20.0
+    crawler_user_agent: str = "AIHOT-Bot/0.1 (+https://github.com/aihot; polite-feed-reader)"
+    cors_origins: str = "http://127.0.0.1:3002,http://localhost:3002,http://127.0.0.1:3000,http://localhost:3000"
+
+    def ensure_sqlite_dir(self) -> None:
+        if self.database_url.startswith("sqlite:///"):
+            raw_path = self.database_url.removeprefix("sqlite:///")
+            if raw_path != ":memory:":
+                Path(raw_path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+
+
+settings = Settings()

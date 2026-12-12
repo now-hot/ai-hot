@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.ai.provider import load_ai_config
+from app.config import settings
+from app.database import SessionLocal, engine, get_db, init_db
+from app.models import Event, RawItem, Source
+from app.pipeline.content_skills import seed_builtin_content_skills
+from app.routers import digest, discourse, events, graph, items, mcp, settings as settings_router, sources, studio
+from app.scheduler import start_scheduler, stop_scheduler
+from app.seed_sources import seed_initial_sources
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    db = SessionLocal()
+    try:
+        seed_initial_sources(db)
+        seed_builtin_content_skills(db)
+    finally:
+        db.close()
+
+    if settings.enable_embedded_scheduler:
+        start_scheduler()
+    try:
+        yield
+    finally:
+        stop_scheduler()
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version=settings.app_version,
+    lifespan=lifespan,
+)
+
+origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins or ["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(events.router)
+app.include_router(discourse.router)
+app.include_router(graph.router)
+app.include_router(items.router)
+app.include_router(sources.router)
+app.include_router(digest.router)
+app.include_router(studio.router)
+app.include_router(settings_router.router)
+app.include_router(mcp.router)
+
+
+@app.get("/api/health", tags=["system"])
+def health_check(db: Session = Depends(get_db)):
+    ai_cfg = load_ai_config(db)
+    return {
+        "ok": True,
+        "name": settings.app_name,
+        "version": settings.app_version,
+        "database_dialect": engine.dialect.name,
+        "embedded_scheduler_enabled": settings.enable_embedded_scheduler,
+        "ai_enabled": ai_cfg.is_ready,
+        "counts": {
+            "sources": db.scalar(select(func.count(Source.id))) or 0,
+            "raw_items": db.scalar(select(func.count(RawItem.id))) or 0,
+            "events": db.scalar(select(func.count(Event.id))) or 0,
+        },
+    }

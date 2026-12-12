@@ -1,0 +1,66 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: aihot
+      POSTGRES_USER: aihot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aihot_change_me}
+    volumes:
+      - aihot_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aihot -d aihot"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://aihot:${POSTGRES_PASSWORD:-aihot_change_me}@postgres:5432/aihot
+      AIHOT_SECRET_KEY: ${AIHOT_SECRET_KEY:-change-me-in-production}
+      AIHOT_MCP_TOKEN: ${AIHOT_MCP_TOKEN:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      ENABLE_EMBEDDED_SCHEDULER: "false"
+      ALLOW_PRIVATE_SOURCE_URLS: ${ALLOW_PRIVATE_SOURCE_URLS:-false}
+      AI_DAILY_REQUEST_LIMIT: ${AI_DAILY_REQUEST_LIMIT:-50}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3002,http://127.0.0.1:3002}
+    ports:
+      - "8000:8000"
+
+  worker:
+    build:
+      context: ./backend
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.worker"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://aihot:${POSTGRES_PASSWORD:-aihot_change_me}@postgres:5432/aihot
+      AIHOT_SECRET_KEY: ${AIHOT_SECRET_KEY:-change-me-in-production}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      ALLOW_PRIVATE_SOURCE_URLS: ${ALLOW_PRIVATE_SOURCE_URLS:-false}
+      AI_DAILY_REQUEST_LIMIT: ${AI_DAILY_REQUEST_LIMIT:-50}
+
+  web:
+    build:
+      context: ./web
+      args:
+        BACKEND_INTERNAL_URL: http://api:8000
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      BACKEND_INTERNAL_URL: http://api:8000
+      NEXT_PUBLIC_SITE_NAME: ${NEXT_PUBLIC_SITE_NAME:-AI HOT}
+    ports:
+      - "3002:3002"
+
+volumes:
+  aihot_pg_data:
