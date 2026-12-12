@@ -1,10 +1,17 @@
 import type { NextConfig } from "next";
 
 const backendOrigin = (process.env.BACKEND_INTERNAL_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+const adminMode = process.env.NEXT_PUBLIC_ADMIN_MODE === "true";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  basePath: adminMode ? "/admin" : "",
   async rewrites() {
+    // The authenticated reverse proxy owns /admin/api and /admin/auth.
+    if (adminMode) return [];
+    if (process.env.NEXT_PUBLIC_READ_ONLY === "true") {
+      return [{ source: "/api/:path*", destination: "/read/:path*" }];
+    }
     return [
       {
         source: "/api/:path*",

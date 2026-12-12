@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { AlertCircle, CheckCircle2, Clock, Download, Package, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { formatRelativeTime } from "@/lib/api";
+import { apiFetch, PUBLIC_SITE, formatRelativeTime } from "@/lib/api";
 import type { SourceItem, SourceMetrics, SourcePack } from "@/lib/types";
 
 const GROUP_LABELS: Record<string, string> = {
@@ -42,20 +42,34 @@ export function SourcesClient({
 
   async function refreshAll() {
     const [sRes, mRes, pRes] = await Promise.all([
-      fetch("/api/sources", { cache: "no-store" }),
-      fetch("/api/sources/metrics", { cache: "no-store" }),
-      fetch("/api/sources/packs", { cache: "no-store" }),
+      apiFetch("/api/sources", { cache: "no-store" }),
+      apiFetch("/api/sources/metrics", { cache: "no-store" }),
+      apiFetch("/api/sources/packs", { cache: "no-store" }),
     ]);
     if (sRes.ok) setSources(await sRes.json());
     if (mRes.ok) setMetrics(await mRes.json());
     if (pRes.ok) setPacks(await pRes.json());
+    return sRes.ok && mRes.ok && pRes.ok;
+  }
+
+  async function handleRefresh() {
+    setFetchingAll(true);
+    setMessage(null);
+    try {
+      const complete = await refreshAll();
+      setMessage(complete ? "监控数据已刷新。" : "部分监控数据未能刷新，请稍后重试。");
+    } catch {
+      setMessage("监控数据刷新失败，请稍后重试。");
+    } finally {
+      setFetchingAll(false);
+    }
   }
 
   async function handleTogglePack(pack: SourcePack) {
     setBusyId(`pack:${pack.slug}`);
     const nextEnabled = !pack.all_enabled;
     try {
-      const res = await fetch(`/api/sources/packs/${pack.slug}/toggle?enabled=${nextEnabled}`, { method: "POST" });
+      const res = await apiFetch(`/api/sources/packs/${pack.slug}/toggle?enabled=${nextEnabled}`, { method: "POST" });
       if (res.ok) {
         setMessage(`主题包「${pack.name}」已${nextEnabled ? "全部启用" : "全部停用"}。`);
         await refreshAll();
@@ -66,7 +80,7 @@ export function SourcesClient({
   }
 
   async function handleExportSources() {
-    const res = await fetch("/api/sources/export", { cache: "no-store" });
+    const res = await apiFetch("/api/sources/export", { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
@@ -82,7 +96,7 @@ export function SourcesClient({
     setFetchingAll(true);
     setMessage("正在全量抓取已启用的新闻与观点信源...");
     try {
-      const res = await fetch("/api/sources/fetch-all", { method: "POST" });
+      const res = await apiFetch("/api/sources/fetch-all", { method: "POST" });
       const data = await res.json();
       setMessage(
         `全量抓取完成：处理 ${data.sources_processed} 个源，获取 ${data.fetched_items} 条，新增 ${data.new_items} 条，异常 ${data.errors?.length || 0} 个。`
@@ -97,7 +111,7 @@ export function SourcesClient({
     setBusyId(src.id);
     setMessage(null);
     try {
-      const res = await fetch(`/api/sources/${src.id}/fetch`, { method: "POST" });
+      const res = await apiFetch(`/api/sources/${src.id}/fetch`, { method: "POST" });
       const data = await res.json();
       if (data.error) {
         setMessage(`${src.name} 抓取失败：${data.error}`);
@@ -113,7 +127,7 @@ export function SourcesClient({
   async function handleToggle(src: SourceItem) {
     setBusyId(src.id);
     try {
-      const res = await fetch(`/api/sources/${src.id}`, {
+      const res = await apiFetch(`/api/sources/${src.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: !src.enabled }),
@@ -128,7 +142,7 @@ export function SourcesClient({
     if (!confirm(`确认删除信源「${src.name}」及其原始采集记录？`)) return;
     setBusyId(src.id);
     try {
-      const res = await fetch(`/api/sources/${src.id}`, { method: "DELETE" });
+      const res = await apiFetch(`/api/sources/${src.id}`, { method: "DELETE" });
       if (res.ok) await refreshAll();
     } finally {
       setBusyId(null);
@@ -138,7 +152,7 @@ export function SourcesClient({
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setMessage(null);
-    const res = await fetch("/api/sources", {
+    const res = await apiFetch("/api/sources", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -174,36 +188,44 @@ export function SourcesClient({
       <div className="flex flex-col justify-between gap-4 rounded-2xl border border-line bg-surface p-5 shadow-card sm:flex-row sm:items-center">
         <div>
           <h1 className="text-xl font-bold text-ink">信源主题包与健康监控台</h1>
-          <p className="mt-1 text-xs text-ink-2">
-            借鉴 ClawFeed Source Packs：一键启停主题信源包，支持自定义添加 RSS / GitHub / Lobste.rs / Dev.to / 官网监控
-          </p>
+          {!PUBLIC_SITE && (
+            <p className="mt-1 text-xs text-ink-2">
+              借鉴 ClawFeed Source Packs：一键启停主题信源包，支持自定义添加 RSS / GitHub / Lobste.rs / Dev.to / 官网监控
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExportSources}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-subtle px-3 py-2 text-xs font-medium text-ink-2 hover:text-ink"
-          >
-            <Download className="h-3.5 w-3.5" />
-            导出 JSON
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowAdd((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-subtle px-3 py-2 text-xs font-medium text-ink hover:border-line-strong"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            新增信源
-          </button>
+          {!PUBLIC_SITE && (
+            <>
+              <button
+                type="button"
+                onClick={handleExportSources}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-subtle px-3 py-2 text-xs font-medium text-ink-2 hover:text-ink"
+              >
+                <Download className="h-3.5 w-3.5" />
+                导出 JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAdd((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-subtle px-3 py-2 text-xs font-medium text-ink hover:border-line-strong"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                新增信源
+              </button>
+            </>
+          )}
           <button
             type="button"
             disabled={fetchingAll}
-            onClick={handleFetchAll}
+            onClick={PUBLIC_SITE ? handleRefresh : handleFetchAll}
             className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950 dark:hover:bg-sky-300"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${fetchingAll ? "animate-spin" : ""}`} />
-            {fetchingAll ? "抓取中..." : "全量立即抓取"}
+            {PUBLIC_SITE
+              ? fetchingAll ? "刷新中..." : "刷新数据"
+              : fetchingAll ? "抓取中..." : "全量立即抓取"}
           </button>
         </div>
       </div>
@@ -213,7 +235,7 @@ export function SourcesClient({
         <section className="space-y-2.5">
           <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-3">
             <Package className="h-3.5 w-3.5 text-accent" />
-            主题信源包（Source Packs · 一键订阅/暂停）
+            {PUBLIC_SITE ? "主题信源包" : "主题信源包（Source Packs · 一键订阅/暂停）"}
           </h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {packs.map((pack) => (
@@ -232,18 +254,20 @@ export function SourcesClient({
                     {pack.description}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={busyId === `pack:${pack.slug}`}
-                  onClick={() => handleTogglePack(pack)}
-                  className={`mt-3 w-full rounded-lg border py-1.5 text-[11px] font-medium transition ${
-                    pack.all_enabled
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300"
-                      : "border-line bg-subtle text-ink-2 hover:border-line-strong hover:text-ink"
-                  }`}
-                >
-                  {pack.all_enabled ? "已全部启用 · 点此暂停" : "一键启用整包"}
-                </button>
+                {!PUBLIC_SITE && (
+                  <button
+                    type="button"
+                    disabled={busyId === `pack:${pack.slug}`}
+                    onClick={() => handleTogglePack(pack)}
+                    className={`mt-3 w-full rounded-lg border py-1.5 text-[11px] font-medium transition ${
+                      pack.all_enabled
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300"
+                        : "border-line bg-subtle text-ink-2 hover:border-line-strong hover:text-ink"
+                    }`}
+                  >
+                    {pack.all_enabled ? "已全部启用 · 点此暂停" : "一键启用整包"}
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -290,7 +314,7 @@ export function SourcesClient({
         </div>
       )}
 
-      {showAdd && (
+      {!PUBLIC_SITE && showAdd && (
         <form
           onSubmit={handleCreate}
           className="grid grid-cols-1 gap-3 rounded-2xl border border-line-strong bg-surface p-4 shadow-card sm:grid-cols-3"
@@ -416,7 +440,7 @@ export function SourcesClient({
               <th className="px-3 py-3">频率</th>
               <th className="px-3 py-3">累计入库</th>
               <th className="px-3 py-3">最近成功</th>
-              <th className="px-4 py-3 text-right">操作</th>
+              {!PUBLIC_SITE && <th className="px-4 py-3 text-right">操作</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
@@ -424,8 +448,8 @@ export function SourcesClient({
               <tr key={s.id} className="hover:bg-surface-hover">
                 <td className="px-4 py-3">
                   <div className="font-semibold text-ink">{s.name}</div>
-                  <div className="max-w-xs truncate text-[11px] text-ink-3">{s.url}</div>
-                  {s.last_error && (
+                  {!PUBLIC_SITE && <div className="max-w-xs truncate text-[11px] text-ink-3">{s.url}</div>}
+                  {!PUBLIC_SITE && s.last_error && (
                     <div className="mt-1 max-w-sm truncate text-[11px] text-rose-600 dark:text-rose-400" title={s.last_error}>
                       错误：{s.last_error}
                     </div>
@@ -466,35 +490,37 @@ export function SourcesClient({
                 <td className="font-mono-num px-3 py-3 text-ink-2">{s.poll_interval_minutes}m</td>
                 <td className="font-mono-num px-3 py-3 font-medium text-ink">{s.total_items}</td>
                 <td className="font-mono-num px-3 py-3 text-ink-3">{formatRelativeTime(s.last_success_at)}</td>
-                <td className="px-4 py-3">
-                  <div className="flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      disabled={busyId === s.id}
-                      onClick={() => handleFetchOne(s)}
-                      className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] font-medium text-accent-fg hover:border-line-strong disabled:opacity-40"
-                    >
-                      测试抓取
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId === s.id}
-                      onClick={() => handleToggle(s)}
-                      className="rounded-lg border border-line px-2 py-1 text-[11px] text-ink-2 hover:bg-subtle"
-                    >
-                      {s.enabled ? "停用" : "启用"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId === s.id}
-                      onClick={() => handleDelete(s)}
-                      className="rounded-lg p-1 text-ink-3 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
-                      title="删除信源"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </td>
+                {!PUBLIC_SITE && (
+                  <td className="px-4 py-3">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busyId === s.id}
+                        onClick={() => handleFetchOne(s)}
+                        className="rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] font-medium text-accent-fg hover:border-line-strong disabled:opacity-40"
+                      >
+                        测试抓取
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === s.id}
+                        onClick={() => handleToggle(s)}
+                        className="rounded-lg border border-line px-2 py-1 text-[11px] text-ink-2 hover:bg-subtle"
+                      >
+                        {s.enabled ? "停用" : "启用"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === s.id}
+                        onClick={() => handleDelete(s)}
+                        className="rounded-lg p-1 text-ink-3 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
+                        title="删除信源"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -504,7 +530,9 @@ export function SourcesClient({
       {/* Recent Fetch Runs Audit Log */}
       {metrics?.recent_runs?.length ? (
         <section className="rounded-2xl border border-line bg-surface p-4 shadow-card">
-          <h2 className="mb-3 text-sm font-semibold text-ink">最近采集运行审计日志（Top 25）</h2>
+          <h2 className="mb-3 text-sm font-semibold text-ink">
+            {PUBLIC_SITE ? "最近采集记录" : "最近采集运行审计日志（Top 25）"}
+          </h2>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-line text-[11px] text-ink-3">
@@ -514,7 +542,7 @@ export function SourcesClient({
                   <th className="py-2 pr-3">拉取 / 新增</th>
                   <th className="py-2 pr-3">耗时</th>
                   <th className="py-2 pr-3">时间</th>
-                  <th className="py-2">错误信息</th>
+                  {!PUBLIC_SITE && <th className="py-2">错误信息</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -539,9 +567,11 @@ export function SourcesClient({
                     </td>
                     <td className="font-mono-num py-2 pr-3 text-ink-3">{r.duration_ms ?? 0}ms</td>
                     <td className="font-mono-num py-2 pr-3 text-ink-3">{formatRelativeTime(r.started_at)}</td>
-                    <td className="max-w-xs truncate py-2 text-[11px] text-rose-600 dark:text-rose-400">
-                      {r.error_message || "-"}
-                    </td>
+                    {!PUBLIC_SITE && (
+                      <td className="max-w-xs truncate py-2 text-[11px] text-rose-600 dark:text-rose-400">
+                        {r.error_message || "-"}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

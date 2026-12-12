@@ -24,6 +24,22 @@ def _uuid() -> str:
     return str(uuid.uuid4())
 
 
+class AdminAccount(Base):
+    __tablename__ = "admin_accounts"
+
+    username: Mapped[str] = mapped_column(String(32), primary_key=True)
+    password_salt: Mapped[str] = mapped_column(String(32))
+    password_hash: Mapped[str] = mapped_column(String(64))
+
+
+class AdminSession(Base):
+    __tablename__ = "admin_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(ForeignKey("admin_accounts.username", ondelete="CASCADE"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class Source(Base):
     __tablename__ = "sources"
 

@@ -14,7 +14,7 @@ import {
   Star,
   Terminal,
 } from "lucide-react";
-import { formatCompactNumber, formatRelativeTime } from "@/lib/api";
+import { apiFetch, formatCompactNumber, formatRelativeTime } from "@/lib/api";
 import type { DeepReposResponse } from "@/lib/types";
 
 export function ReposClient({ initialData }: { initialData: DeepReposResponse }) {
@@ -35,7 +35,7 @@ export function ReposClient({ initialData }: { initialData: DeepReposResponse })
       const params = new URLSearchParams({ kind: nextKind, limit: "50" });
       if (nextLang) params.set("language", nextLang);
       if (nextQ.trim()) params.set("q", nextQ.trim());
-      const res = await fetch(`/api/repos?${params.toString()}`, { cache: "no-store" });
+      const res = await apiFetch(`/api/repos?${params.toString()}`, { cache: "no-store" });
       if (res.ok) setData(await res.json());
     } finally {
       setLoading(false);

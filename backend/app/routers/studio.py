@@ -42,6 +42,41 @@ def _unique_slug(db: Session, base: str) -> str:
     return f"{clean}-{uuid.uuid4().hex[:6]}"
 
 
+@router.get("/public-skills", response_model=list[ContentSkillOut])
+def list_public_skills(db: Session = Depends(get_db)):
+    # Built-ins can be edited privately. Only their identity and availability come from the database.
+    rows = db.execute(
+        select(ContentSkill.id, ContentSkill.slug, ContentSkill.created_at)
+        .where(ContentSkill.is_builtin.is_(True), ContentSkill.enabled.is_(True))
+    )
+    enabled = {row.slug: row for row in rows}
+    return [
+        ContentSkill(id=row.id, created_at=row.created_at, updated_at=row.created_at, usage_count=0, **spec)
+        for spec in BUILTIN_CONTENT_SKILLS
+        if (row := enabled.get(spec["slug"])) is not None
+    ]
+
+
+@router.post("/preview", response_model=GeneratedPostOut)
+async def preview_studio_post(payload: GeneratePostRequest, db: Session = Depends(get_db)):
+    skill = next((s for s in list_public_skills(db) if payload.skill_id in (s.id, s.slug)), None)
+    if skill is None:
+        raise HTTPException(status_code=404, detail="所选公开模板不存在")
+    if len(payload.event_ids) > 40:
+        raise HTTPException(status_code=400, detail="单次预览最多选择 40 条事件")
+    try:
+        return await generate_post_with_skill(
+            db,
+            skill=skill,
+            event_ids=payload.event_ids,
+            custom_topic=payload.custom_topic,
+            extra_instruction=payload.extra_instruction,
+            preview=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/skills", response_model=list[ContentSkillOut])
 def list_content_skills(
     platform: str | None = Query(default=None),

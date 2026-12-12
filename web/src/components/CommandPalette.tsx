@@ -16,6 +16,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { apiFetch, PUBLIC_SITE } from "@/lib/api";
 
 interface CommandResult {
   events: { id: string; title_zh: string; category: string; credibility_status: string; heat_score: number }[];
@@ -27,12 +28,12 @@ const QUICK_ROUTES = [
   { href: "/", label: "今日双屏情报台", desc: "分屏精读、快捷键 J/K 切换", icon: Radio },
   { href: "/repos", label: "GitHub 开源项目深挖", desc: "Trending + README 核心拆解与实测关联", icon: GitBranch },
   { href: "/discourse", label: "观点热议与热评广场", desc: "多立场开发者实测与 HN 深度评论", icon: MessageSquareText },
-  { href: "/studio", label: "AI 内容工坊 & Skills", desc: "按自定义 Skill 一键生成 X/公众号/小红书/短视频帖子", icon: PenTool },
+  { href: "/studio", label: "AI 内容工坊 & Skills", desc: PUBLIC_SITE ? "写作模板与本地稿件" : "按自定义 Skill 一键生成 X/公众号/小红书/短视频帖子", icon: PenTool },
   { href: "/graph", label: "AI 行业知识图谱", desc: "实体共现网络与事件-观点联动", icon: Network },
   { href: "/digest", label: "多周期行业简报", desc: "4h / 每日 / 每周 Markdown 简报", icon: FileText },
-  { href: "/sources", label: "信源主题包与健康监控", desc: "51 个免费信源与延迟指标", icon: Activity },
-  { href: "/settings", label: "AI 模型与知拾 MCP", desc: "DeepSeek BYOK 与双向知识库联动", icon: Settings2 },
-];
+  { href: "/sources", label: "信源主题包与健康监控", desc: PUBLIC_SITE ? "信源与采集状态" : "51 个免费信源与延迟指标", icon: Activity },
+  { href: "/settings", label: "AI 模型与知拾 MCP", desc: "DeepSeek BYOK 与双向知识库联动", icon: Settings2, privateOnly: true },
+].filter((route) => !PUBLIC_SITE || !route.privateOnly);
 
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
@@ -55,7 +56,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
-        const res = await fetch(`/api/search/command?q=${encodeURIComponent(q.trim())}`, { cache: "no-store" });
+        const res = await apiFetch(`/api/search/command?q=${encodeURIComponent(q.trim())}`, { cache: "no-store" });
         if (!cancelled && res.ok) {
           setResults(await res.json());
         }

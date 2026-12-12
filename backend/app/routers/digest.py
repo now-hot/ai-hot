@@ -55,6 +55,19 @@ def list_digests(limit: int = Query(default=15, ge=1, le=50), db: Session = Depe
     return [_serialize_digest(db, d) for d in rows]
 
 
+@router.post("/preview", response_model=DigestOut)
+def preview_digest(payload: DigestGenerateRequest, db: Session = Depends(get_db)):
+    # Never load a stored digest or its private archive metadata for a preview.
+    digest = generate_digest_markdown(
+        db,
+        window_hours=payload.window_hours,
+        limit=payload.limit,
+        period_type=payload.period_type,
+        preview=True,
+    )
+    return DigestOut.model_validate(digest)
+
+
 @router.post("/generate", response_model=DigestOut)
 async def create_digest(payload: DigestGenerateRequest, db: Session = Depends(get_db)):
     period_windows = {"4h": 4, "daily": 24, "weekly": 168}

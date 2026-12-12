@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     # Secret key for encrypting stored API keys and MCP tokens
     aihot_secret_key: str = "dev-aihot-secret-change-in-production"
 
+    # Browser administration is disabled until an exact HTTPS origin is configured.
+    aihot_admin_origin: str = ""
+    aihot_admin_activation_sha256: str = ""
+    aihot_admin_activation_expires: int = 0
+
     # Scheduler toggle inside FastAPI web process:
     # Default FALSE to prevent duplicate crawls across multiple API workers!
     # Run `python -m app.worker` as the dedicated single scheduler owner.

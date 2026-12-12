@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_, select
@@ -465,6 +466,10 @@ def get_event_detail(event_id: str, db: Session = Depends(get_db)):
     if ev is None:
         raise HTTPException(status_code=404, detail="Event not found")
 
+    return _event_detail(db, ev, include_archive=True)
+
+
+def _event_detail(db: Session, ev: Event, *, include_archive: bool) -> EventDetailOut:
     card = _serialize_event_card(ev)
     timeline: list[EventTimelineItemOut] = []
     sorted_links = sorted(
@@ -485,9 +490,11 @@ def get_event_detail(event_id: str, db: Session = Depends(get_db)):
     related_discourse = [_serialize_raw_item(d) for d in find_related_discussions(db, ev, limit=6)]
     related_events, related_repos = _find_related_events_and_repos(db, ev, limit_events=5, limit_repos=4)
 
-    arc = db.scalar(
-        select(GleanArchive).where(GleanArchive.target_type == "event", GleanArchive.target_key == ev.id)
-    )
+    arc = None
+    if include_archive:
+        arc = db.scalar(
+            select(GleanArchive).where(GleanArchive.target_type == "event", GleanArchive.target_key == ev.id)
+        )
     return EventDetailOut(
         **card.model_dump(),
         timeline=timeline,
@@ -496,6 +503,45 @@ def get_event_detail(event_id: str, db: Session = Depends(get_db)):
         related_repos=related_repos,
         glean_archive=_serialize_archive(arc),
     )
+
+
+def _public_event(event_id: str, db: Session = Depends(get_db)) -> Event:
+    ev = db.get(Event, event_id)
+    if ev is None:
+        raise HTTPException(status_code=404, detail="Event not found")
+    return ev
+
+
+@router.post("/{event_id}/public-analysis", response_model=EventDetailOut, response_model_exclude={"glean_archive"})
+async def public_event_analysis(ev: Event = Depends(_public_event), db: Session = Depends(get_db)):
+    if not ev.ai_analysis_json:
+        try:
+            cfg = load_ai_config(db)
+            if (
+                cfg.is_ready and cfg.provider_preset == "ollama" and not cfg.api_key
+                and urlsplit(cfg.base_url).hostname in {"localhost", "127.0.0.1", "::1"}
+                and "cloud" not in cfg.model.lower()
+            ):
+                await analyze_event_with_ai(db, ev.id, cfg=cfg)
+        except Exception:
+            db.rollback()
+        if not ev.ai_analysis_json and not ev.deep_brief_json:
+            brief = await enrich_event_deep_brief(db, ev, fetch_remote=False)
+            # A local rule brief must not suppress the first explicit remote enrichment.
+            ev.deep_brief_json = {**brief, "local_only": True}
+            db.commit()
+    return _event_detail(db, ev, include_archive=False)
+
+
+@router.post("/{event_id}/public-enrich", response_model=EventDetailOut, response_model_exclude={"glean_archive"})
+async def public_event_enrich(ev: Event = Depends(_public_event), db: Session = Depends(get_db)):
+    if not ev.deep_brief_json or ev.deep_brief_json.get("local_only"):
+        try:
+            await enrich_event_deep_brief(db, ev, fetch_remote=True)
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=503, detail="Event enrichment unavailable") from exc
+    return _event_detail(db, ev, include_archive=False)
 
 
 @router.post("/{event_id}/enrich-deep", response_model=EventDetailOut)

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { BookMarked, Check, Copy, PlugZap, Sparkles } from "lucide-react";
+import { apiFetch } from "@/lib/api";
 import type { AiSettings, GleanSettings } from "@/lib/types";
 
 const PRESETS = [
@@ -82,7 +83,7 @@ export function SettingsClient({
         ? true
         : aiEnabled;
     try {
-      const res = await fetch("/api/settings/ai", {
+      const res = await apiFetch("/api/settings/ai", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -121,7 +122,7 @@ export function SettingsClient({
     setAiBusy(true);
     setAiStatus("正在发送测试请求...");
     try {
-      const res = await fetch("/api/settings/ai/test", {
+      const res = await apiFetch("/api/settings/ai/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -147,7 +148,7 @@ export function SettingsClient({
     setAiBusy(true);
     setAiStatus("正在对重要度最高且未解读的 5 起事件执行多视角 AI 分析...");
     try {
-      const res = await fetch("/api/settings/ai/analyze-pending?limit=5", { method: "POST" });
+      const res = await apiFetch("/api/settings/ai/analyze-pending?limit=5", { method: "POST" });
       const data = await res.json();
       if (data.skipped_reason) {
         setAiStatus(`已跳过：${data.skipped_reason}`);
@@ -163,7 +164,7 @@ export function SettingsClient({
     setGleanBusy(true);
     setGleanStatus(null);
     try {
-      const res = await fetch("/api/settings/glean", {
+      const res = await apiFetch("/api/settings/glean", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -187,7 +188,7 @@ export function SettingsClient({
     setGleanBusy(true);
     setGleanStatus("正在握手知拾 /api/mcp/write ...");
     try {
-      const res = await fetch("/api/settings/glean/test", {
+      const res = await apiFetch("/api/settings/glean/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { ArrowUpRight, Search } from "lucide-react";
-import { CATEGORY_LABELS, ROLE_LABELS, formatRelativeTime } from "@/lib/api";
+import { apiFetch, CATEGORY_LABELS, ROLE_LABELS, formatRelativeTime } from "@/lib/api";
 import type { RawItem } from "@/lib/types";
 
 export function ItemsClient({ initialItems }: { initialItems: RawItem[] }) {
@@ -17,7 +17,7 @@ export function ItemsClient({ initialItems }: { initialItems: RawItem[] }) {
       const params = new URLSearchParams({ limit: "80" });
       if (nextQ.trim()) params.set("q", nextQ.trim());
       if (nextCat) params.set("category", nextCat);
-      const res = await fetch(`/api/items?${params.toString()}`, { cache: "no-store" });
+      const res = await apiFetch(`/api/items?${params.toString()}`, { cache: "no-store" });
       if (res.ok) setItems(await res.json());
     } finally {
       setLoading(false);

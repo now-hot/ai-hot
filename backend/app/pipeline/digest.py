@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import timedelta
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -98,6 +99,8 @@ def generate_digest_markdown(
     limit: int = 12,
     ai_overview: str | None = None,
     period_type: str = "daily",
+    *,
+    preview: bool = False,
 ) -> Digest:
     now = utc_now()
     cutoff = now - timedelta(hours=window_hours)
@@ -235,6 +238,11 @@ def generate_digest_markdown(
         event_count=len(events),
         ai_enhanced=bool(ai_overview),
     )
+    if preview:
+        digest.id = str(uuid4())
+        digest.created_at = now
+        return digest
+
     db.add(digest)
     db.commit()
     db.refresh(digest)

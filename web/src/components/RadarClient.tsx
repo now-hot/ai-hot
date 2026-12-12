@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Bookmark,
@@ -14,7 +14,8 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
+import { ADMIN_BASE, apiFetch, CREDIBILITY_META, PUBLIC_SITE, formatRelativeTime } from "@/lib/api";
+import { saveReadingState, useReadingState } from "@/lib/reading";
 import type { EventCard, EventDetail, RadarOverview } from "@/lib/types";
 import { EventReaderPane } from "@/components/EventReaderPane";
 
@@ -30,7 +31,7 @@ export function RadarClient({
   initialSelectedDetail: EventDetail | null;
 }) {
   const [overview, setOverview] = useState<RadarOverview | null>(initialOverview);
-  const [events, setEvents] = useState<EventCard[]>(initialEvents);
+  const [feed, setEvents] = useState<EventCard[]>(initialEvents);
   const [selectedId, setSelectedId] = useState<string | null>(
     initialSelectedDetail?.id || initialEvents[0]?.id || null
   );
@@ -47,33 +48,74 @@ export function RadarClient({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [pendingNew, setPendingNew] = useState(0);
   const [liveConnected, setLiveConnected] = useState(false);
+  const reading = useReadingState();
+  const localBookmarks = PUBLIC_SITE && viewTab === "bookmarked";
+  const events = useMemo(() => {
+    if (!PUBLIC_SITE) return feed;
+    let list = feed;
+    if (localBookmarks) {
+      const current = new Map(feed.map((item) => [item.id, item]));
+      const since = hours === null ? 0 : Date.now() - hours * 3600000;
+      const search = query.trim().toLowerCase();
+      list = [];
+      for (const { card } of reading.values()) {
+        if (!card) continue;
+        const item = current.get(card.id) ?? card;
+        if (Date.parse(item.last_activity_at) < since || (entity && !item.entities_json.includes(entity))) continue;
+        if (search && ![item.title, item.title_zh, item.summary, item.summary_zh].some((s) => s?.toLowerCase().includes(search))) continue;
+        list.push(item);
+      }
+      list.sort((a, b) => sort === "recent"
+        ? Date.parse(b.last_activity_at) - Date.parse(a.last_activity_at)
+        : sort === "heat" ? b.heat_score - a.heat_score : b.importance_score - a.importance_score);
+    }
+    return list.map((item) => {
+      const state = reading.get(item.id);
+      return { ...item, bookmarked: !!state?.bookmarked, is_read: !!state?.is_read };
+    });
+  }, [feed, reading, localBookmarks, hours, query, entity, sort]);
 
   const detailCacheRef = useRef<Map<string, EventDetail>>(
     initialSelectedDetail ? new Map([[initialSelectedDetail.id, initialSelectedDetail]]) : new Map()
   );
   const readerScrollRef = useRef<HTMLDivElement>(null);
+  const selectedRef = useRef(selectedId);
 
   async function selectEvent(eventId: string) {
+    selectedRef.current = eventId;
     setSelectedId(eventId);
     const cached = detailCacheRef.current.get(eventId);
     if (cached) {
+      setLoadingDetail(false);
       setSelectedDetail(cached);
       readerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
     setLoadingDetail(true);
     try {
-      const res = await fetch(`/api/events/${eventId}`, { cache: "no-store" });
+      const res = await apiFetch(`/api/events/${eventId}`, { cache: "no-store" });
       if (res.ok) {
         const detail: EventDetail = await res.json();
         detailCacheRef.current.set(detail.id, detail);
+        if (selectedRef.current !== eventId) return;
         setSelectedDetail(detail);
         readerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
       }
     } finally {
-      setLoadingDetail(false);
+      if (selectedRef.current === eventId) setLoadingDetail(false);
     }
   }
+
+  useEffect(() => {
+    if (!localBookmarks || events.some((item) => item.id === selectedId)) return;
+    if (events.length) void selectEvent(events[0].id);
+    else {
+      selectedRef.current = null;
+      setSelectedId(null);
+      setSelectedDetail(null);
+      setLoadingDetail(false);
+    }
+  }, [localBookmarks, events, selectedId]);
 
   async function reloadData(overrides?: {
     tab?: ViewTab;
@@ -83,6 +125,7 @@ export function RadarClient({
     sort?: "heat" | "recent" | "importance";
   }) {
     const nextTab = overrides?.tab ?? viewTab;
+    if (PUBLIC_SITE && nextTab === "bookmarked") return;
     const nextQ = overrides?.q ?? query;
     const nextEnt = overrides?.entity ?? entity;
     const nextHours = overrides && "hours" in overrides ? overrides.hours : hours;
@@ -95,13 +138,13 @@ export function RadarClient({
       if (nextTab === "news") params.set("content_kind", "news");
       if (nextTab === "discourse") params.set("content_kind", "discourse");
       if (nextTab === "repos") params.set("credibility", "code_verified");
-      if (nextTab === "bookmarked") params.set("bookmarked_only", "true");
+      if (!PUBLIC_SITE && nextTab === "bookmarked") params.set("bookmarked_only", "true");
       if (nextQ.trim()) params.set("q", nextQ.trim());
       if (nextEnt) params.set("entity", nextEnt);
 
       const [ovRes, evRes] = await Promise.all([
-        fetch(`/api/events/overview?hours=${nextHours || 48}`, { cache: "no-store" }),
-        fetch(`/api/events?${params.toString()}`, { cache: "no-store" }),
+        apiFetch(`/api/events/overview?hours=${nextHours || 48}`, { cache: "no-store" }),
+        apiFetch(`/api/events?${params.toString()}`, { cache: "no-store" }),
       ]);
       if (ovRes.ok) setOverview(await ovRes.json());
       if (evRes.ok) {
@@ -118,7 +161,7 @@ export function RadarClient({
 
   function handleDetailUpdated(next: EventDetail) {
     detailCacheRef.current.set(next.id, next);
-    setSelectedDetail(next);
+    if (selectedRef.current === next.id) setSelectedDetail(next);
     setEvents((prev) =>
       prev.map((e) =>
         e.id === next.id
@@ -137,13 +180,18 @@ export function RadarClient({
   }
 
   async function handleQuickToggle(eventId: string, patch: { bookmarked?: boolean; is_read?: boolean }) {
+    if (PUBLIC_SITE) {
+      const item = events.find((item) => item.id === eventId);
+      if (item) saveReadingState(item, patch);
+      return;
+    }
     setEvents((prev) => prev.map((e) => (e.id === eventId ? { ...e, ...patch } : e)));
     if (selectedDetail && selectedDetail.id === eventId) {
       const updated = { ...selectedDetail, ...patch };
       detailCacheRef.current.set(eventId, updated);
       setSelectedDetail(updated);
     }
-    await fetch(`/api/events/${eventId}/state`, {
+    await apiFetch(`/api/events/${eventId}/state`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -154,7 +202,7 @@ export function RadarClient({
     setFetchingNow(true);
     setStatusBanner("正在抓取全网信源与最新讨论...");
     try {
-      const res = await fetch("/api/sources/fetch-all", { method: "POST" });
+      const res = await apiFetch("/api/sources/fetch-all", { method: "POST" });
       if (!res.ok) {
         setStatusBanner("抓取失败，请检查后端状态。");
         return;
@@ -179,13 +227,47 @@ export function RadarClient({
   async function loadPendingUpdates() {
     setPendingNew(0);
     detailCacheRef.current.clear();
+    if (localBookmarks) {
+      if (selectedId) await selectEvent(selectedId);
+      return;
+    }
     await reloadData();
+    if (PUBLIC_SITE && selectedId && selectedId === selectedRef.current) await selectEvent(selectedId);
   }
 
   // Real-time push: backend SSE notifies when the worker ingests new items
   useEffect(() => {
-    if (typeof window === "undefined" || !("EventSource" in window)) return;
-    const es = new EventSource("/api/stream/events");
+    if (PUBLIC_SITE) {
+      let last = initialOverview?.stats.total_items;
+      const controller = new AbortController();
+      async function checkUpdates() {
+        if (document.hidden) return;
+        try {
+          const res = await apiFetch("/api/stream/status", { cache: "no-store", signal: controller.signal });
+          if (!res.ok) throw new Error();
+          const { raw_items } = await res.json();
+          if (!Number.isFinite(raw_items)) throw new Error();
+          if (last !== undefined && raw_items > last) {
+            const delta = raw_items - last;
+            setPendingNew((n) => n + delta);
+          }
+          last = raw_items;
+          setLiveConnected(true);
+        } catch {
+          if (!controller.signal.aborted) setLiveConnected(false);
+        }
+      }
+      void checkUpdates();
+      const timer = window.setInterval(checkUpdates, 30000);
+      document.addEventListener("visibilitychange", checkUpdates);
+      return () => {
+        controller.abort();
+        window.clearInterval(timer);
+        document.removeEventListener("visibilitychange", checkUpdates);
+      };
+    }
+    if (!("EventSource" in window)) return;
+    const es = new EventSource(`${ADMIN_BASE}/api/stream/events`);
     es.addEventListener("ready", () => setLiveConnected(true));
     es.addEventListener("update", (ev) => {
       try {
@@ -236,6 +318,7 @@ export function RadarClient({
 
   // Top 3 editorial focus headlines — lets the user grasp today's biggest stories in 3 seconds
   const spotlightEvents = events.slice(0, 3);
+  const refreshing = PUBLIC_SITE ? loadingEvents : fetchingNow;
 
   return (
     <div className="space-y-4">
@@ -279,11 +362,11 @@ export function RadarClient({
             </span>
             <button
               type="button"
-              disabled={fetchingNow}
-              onClick={handleFetchAll}
+              disabled={refreshing}
+              onClick={PUBLIC_SITE ? loadPendingUpdates : handleFetchAll}
               className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-subtle/70 px-3 py-1.5 text-xs font-medium text-ink-2 transition hover:border-line-strong hover:text-ink disabled:opacity-50"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${fetchingNow ? "animate-spin" : ""}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
               {fetchingNow ? "抓取中..." : "刷新"}
             </button>
 
@@ -297,7 +380,7 @@ export function RadarClient({
           </div>
         </div>
 
-        {pendingNew > 0 && (
+        {pendingNew > 0 && !localBookmarks && (
           <button
             type="button"
             onClick={() => void loadPendingUpdates()}
@@ -340,6 +423,11 @@ export function RadarClient({
                     type="button"
                     onClick={() => {
                       setViewTab(key);
+                      if (PUBLIC_SITE && key === "bookmarked") {
+                        setHours(null);
+                        setQuery("");
+                        setEntity("");
+                      }
                       void reloadData({ tab: key });
                     }}
                     className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${

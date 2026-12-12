@@ -12,7 +12,7 @@ from app.config import settings
 from app.database import SessionLocal, engine, get_db, init_db
 from app.models import Event, RawItem, Source
 from app.pipeline.content_skills import seed_builtin_content_skills
-from app.routers import digest, discourse, events, graph, items, mcp, settings as settings_router, sources, stream, studio
+from app.routers import admin_auth, digest, discourse, events, graph, items, mcp, settings as settings_router, sources, stream, studio
 from app.scheduler import start_scheduler, stop_scheduler
 from app.seed_sources import seed_initial_sources
 
@@ -50,6 +50,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(admin_auth.router)
 app.include_router(events.router)
 app.include_router(discourse.router)
 app.include_router(graph.router)

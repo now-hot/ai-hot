@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Flame, GitBranch, MessageSquareText, Network } from "lucide-react";
-import { CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
+import { apiFetch, CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
 import type { KnowledgeGraphNode, KnowledgeGraphResponse } from "@/lib/types";
 
 const GROUP_STYLE: Record<string, { label: string; fill: string; badgeClass: string }> = {
@@ -99,7 +99,7 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
     setHours(nextHours);
     setLoading(true);
     try {
-      const res = await fetch(`/api/graph?hours=${nextHours}&limit_nodes=26`, { cache: "no-store" });
+      const res = await apiFetch(`/api/graph?hours=${nextHours}&limit_nodes=26`, { cache: "no-store" });
       if (res.ok) {
         const next: KnowledgeGraphResponse = await res.json();
         setData(next);

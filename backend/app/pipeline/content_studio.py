@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from typing import Any
 
 from sqlalchemy import select
@@ -188,6 +189,7 @@ async def generate_post_with_skill(
     event_ids: list[str],
     custom_topic: str = "",
     extra_instruction: str = "",
+    preview: bool = False,
 ) -> GeneratedPost:
     """Generate a publication-ready post grounded in selected AI HOT events and the chosen Skill."""
     events: list[Event] = []
@@ -203,14 +205,16 @@ async def generate_post_with_skill(
         # Preserve caller's ordering
         by_id = {e.id: e for e in loaded}
         events = [by_id[eid] for eid in event_ids if eid in by_id]
+        if preview and len(events) != len(event_ids):
+            raise ValueError("所选事件不存在")
 
     if not events and not custom_topic.strip():
         raise ValueError("请至少选择 1 条站内事件或输入自定义选题内容")
 
     rules = skill.rules_json or {}
-    cfg = load_ai_config(db)
+    cfg = None if preview else load_ai_config(db)
 
-    if not cfg.is_ready:
+    if cfg is None or not cfg.is_ready:
         draft = _generate_zero_key_draft(skill, events, custom_topic, extra_instruction)
     else:
         assert_ai_budget_available(db, cfg)
@@ -312,6 +316,10 @@ async def generate_post_with_skill(
         created_at=utc_now(),
         updated_at=utc_now(),
     )
+    if preview:
+        post.id = str(uuid.uuid4())
+        return post
+
     skill.usage_count = (skill.usage_count or 0) + 1
     db.add(post)
     db.commit()

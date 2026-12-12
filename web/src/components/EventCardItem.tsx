@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { ArrowUpRight, Bookmark, Check, Flame, Layers, MessageSquareText, Sparkles } from "lucide-react";
-import { CATEGORY_LABELS, CREDIBILITY_META, formatRelativeTime, importanceStars } from "@/lib/api";
+import { CATEGORY_LABELS, CREDIBILITY_META, PUBLIC_SITE, formatRelativeTime, importanceStars } from "@/lib/api";
+import { saveReadingState, useReadingState } from "@/lib/reading";
 import type { EventCard } from "@/lib/types";
 
 export function EventCardItem({
@@ -21,11 +22,18 @@ export function EventCardItem({
   const displayTitle = event.title_zh || event.title;
   const displaySummary = event.summary_zh || event.summary;
   const isDiscourse = event.content_kind === "discourse";
+  const flags = useReadingState().get(event.id);
+  const bookmarked = PUBLIC_SITE ? !!flags?.bookmarked : event.bookmarked;
+  const isRead = PUBLIC_SITE ? !!flags?.is_read : event.is_read;
+  function toggle(patch: { bookmarked?: boolean; is_read?: boolean }) {
+    if (PUBLIC_SITE) saveReadingState(event, patch);
+    else onToggleState?.(event.id, patch);
+  }
 
   return (
     <article
       className={`group rounded-2xl border border-line bg-surface p-4 shadow-card transition hover:border-line-strong hover:shadow-elevated ${
-        event.is_read && !compact ? "opacity-80" : ""
+        isRead && !compact ? "opacity-80" : ""
       }`}
     >
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -69,26 +77,28 @@ export function EventCardItem({
           </span>
           <span>{formatRelativeTime(event.last_activity_at)}</span>
 
-          {onToggleState && !compact && (
+          {(PUBLIC_SITE || onToggleState) && !compact && (
             <div className="ml-1 flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => onToggleState(event.id, { bookmarked: !event.bookmarked })}
-                title={event.bookmarked ? "取消收藏" : "收藏 / 标记深读"}
+                onClick={() => toggle({ bookmarked: !bookmarked })}
+                title={bookmarked ? "取消收藏" : "收藏 / 标记深读"}
+                aria-pressed={bookmarked}
                 className={`rounded-md p-1 transition ${
-                  event.bookmarked
+                  bookmarked
                     ? "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
                     : "text-ink-3 hover:bg-subtle hover:text-ink"
                 }`}
               >
-                <Bookmark className={`h-3.5 w-3.5 ${event.bookmarked ? "fill-current" : ""}`} />
+                <Bookmark className={`h-3.5 w-3.5 ${bookmarked ? "fill-current" : ""}`} />
               </button>
               <button
                 type="button"
-                onClick={() => onToggleState(event.id, { is_read: !event.is_read })}
-                title={event.is_read ? "标为未读" : "标为已读"}
+                onClick={() => toggle({ is_read: !isRead })}
+                aria-pressed={isRead}
+                title={isRead ? "标为未读" : "标为已读"}
                 className={`rounded-md p-1 transition ${
-                  event.is_read
+                  isRead
                     ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
                     : "text-ink-3 hover:bg-subtle hover:text-ink"
                 }`}

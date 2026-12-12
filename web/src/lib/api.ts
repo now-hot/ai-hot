@@ -1,3 +1,14 @@
+export const PUBLIC_SITE = process.env.NEXT_PUBLIC_READ_ONLY === "true";
+export const ADMIN_BASE = process.env.NEXT_PUBLIC_ADMIN_MODE === "true" ? "/admin" : "";
+
+export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(ADMIN_BASE + path, init);
+  if (ADMIN_BASE && response.status === 401) {
+    window.location.replace("/admin/login");
+  }
+  return response;
+}
+
 export const CREDIBILITY_META: Record<
   string,
   { label: string; badgeClass: string; dotClass: string; barClass: string }
@@ -96,10 +107,40 @@ export function serverBackendUrl(): string {
   return (process.env.BACKEND_INTERNAL_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 }
 
+// Redact the private workspace's state from SSR, feed refreshes and event actions alike.
+export function publicJson<T>(body: string): T {
+  return JSON.parse(body, (key, value) => {
+    if (key === "glean_archive" || key === "error_message" || key === "last_error") return null;
+    if (key === "bookmarked" || key === "is_read") return false;
+    if (key === "bookmarked_events") return 0;
+    return value;
+  }) as T;
+}
+
 export async function serverFetchJson<T>(path: string): Promise<T | null> {
   try {
-    const res = await fetch(`${serverBackendUrl()}${path}`, { cache: "no-store" });
+    if (PUBLIC_SITE) {
+      const url = new URL(path, serverBackendUrl());
+      const allowed = /^\/api\/(?:events(?:\/(?:overview|[0-9a-f-]{36}|entities\/[^/]+))?|repos|discourse|items|graph|search\/command|studio\/skills|sources(?:\/packs|\/metrics)?|stream\/status)$/;
+      if (!allowed.test(url.pathname)) return null;
+      url.searchParams.delete("unread_only");
+      url.searchParams.delete("bookmarked_only");
+      path = url.pathname + url.search;
+      if (url.pathname === "/api/studio/skills") path = "/api/studio/public-skills";
+      if (url.pathname === "/api/sources") path = "/api/sources/public";
+      if (url.pathname === "/api/sources/metrics") path = "/api/sources/metrics?public_only=true";
+      if (url.pathname === "/api/stream/status") path = "/api/health";
+    }
+    const res = await fetch(`${serverBackendUrl()}${path}`, {
+      cache: "no-store",
+      redirect: PUBLIC_SITE ? "error" : "follow",
+    });
     if (!res.ok) return null;
+    if (PUBLIC_SITE && path === "/api/health") {
+      const { raw_items, events } = (await res.json()).counts;
+      return { raw_items, events } as T;
+    }
+    if (PUBLIC_SITE) return publicJson<T>(await res.text());
     return (await res.json()) as T;
   } catch {
     return null;

@@ -1,9 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BookMarked, Check, Copy, Download, FileText, Sparkles } from "lucide-react";
-import { formatRelativeTime } from "@/lib/api";
+import { apiFetch, PUBLIC_SITE, formatRelativeTime } from "@/lib/api";
 import type { DigestRecord } from "@/lib/types";
+
+const LOCAL_DIGESTS = "aihot.digests.v1";
 
 const PERIOD_OPTIONS = [
   { id: "4h", label: "4 小时快报", hours: 4 },
@@ -15,7 +17,7 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
   const [digests, setDigests] = useState<DigestRecord[]>(initialDigests);
   const [selectedId, setSelectedId] = useState<string>(initialDigests[0]?.id || "");
   const [periodType, setPeriodType] = useState<"4h" | "daily" | "weekly">("daily");
-  const [useAi, setUseAi] = useState(true);
+  const [useAi, setUseAi] = useState(!PUBLIC_SITE);
   const [generating, setGenerating] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -23,12 +25,22 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
 
   const activeDigest = digests.find((d) => d.id === selectedId) || digests[0] || null;
 
+  useEffect(() => {
+    if (!PUBLIC_SITE) return;
+    try {
+      const stored = JSON.parse(localStorage.getItem(LOCAL_DIGESTS) || "[]");
+      if (Array.isArray(stored)) setDigests(stored.filter((d) => d?.id && typeof d.markdown_content === "string"));
+    } catch {
+      setNotice({ type: "err", text: "无法读取此浏览器中的简报。" });
+    }
+  }, []);
+
   async function handleGenerate() {
     setGenerating(true);
     setNotice(null);
     const chosen = PERIOD_OPTIONS.find((p) => p.id === periodType) || PERIOD_OPTIONS[1];
     try {
-      const res = await fetch("/api/digests/generate", {
+      const res = await apiFetch("/api/digests/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -40,11 +52,20 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
       });
       const data = await res.json();
       if (!res.ok) {
-        setNotice({ type: "err", text: data.detail || "生成简报失败" });
+        setNotice({ type: "err", text: typeof data.detail === "string" ? data.detail : "生成简报失败" });
         return;
       }
-      setDigests((prev) => [data, ...prev]);
+      const next = [data, ...digests.filter((d) => d.id !== data.id)];
+      setDigests(next);
       setSelectedId(data.id);
+      if (PUBLIC_SITE) {
+        try {
+          localStorage.setItem(LOCAL_DIGESTS, JSON.stringify(next));
+        } catch {
+          setNotice({ type: "err", text: "简报已生成，但无法在此浏览器保存，请下载备份。" });
+          return;
+        }
+      }
       setNotice({
         type: "ok",
         text: `已生成「${data.title}」（收录 ${data.event_count} 起新闻事件 + 热门社区观点${
@@ -63,7 +84,7 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
     setArchiving(true);
     setNotice(null);
     try {
-      const res = await fetch(`/api/digests/${activeDigest.id}/archive-glean`, { method: "POST" });
+      const res = await apiFetch(`/api/digests/${activeDigest.id}/archive-glean`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
         setNotice({ type: "err", text: data.detail || "推送知拾失败，请先在「AI 与知拾」配置写入令牌" });
@@ -107,7 +128,9 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
         <div>
           <h1 className="text-xl font-bold text-ink">多周期 AI 情报简报</h1>
           <p className="mt-1 text-xs text-ink-2">
-            融合 ClawFeed 4h/日/周节奏与 AI Daily Digest 结构：固定包含「重点事件速览」与「社区观点热议」，支持一键归档知拾
+            {PUBLIC_SITE
+              ? "重点事件速览与社区观点热议 · 简报仅保存在此浏览器"
+              : "融合 ClawFeed 4h/日/周节奏与 AI Daily Digest 结构：固定包含「重点事件速览」与「社区观点热议」，支持一键归档知拾"}
           </p>
         </div>
 
@@ -127,15 +150,17 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
             ))}
           </div>
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-subtle px-2.5 py-2 text-xs text-ink-2">
-            <input
-              type="checkbox"
-              checked={useAi}
-              onChange={(e) => setUseAi(e.target.checked)}
-              className="accent-sky-500"
-            />
-            附 AI 头条建议
-          </label>
+          {!PUBLIC_SITE && (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-subtle px-2.5 py-2 text-xs text-ink-2">
+              <input
+                type="checkbox"
+                checked={useAi}
+                onChange={(e) => setUseAi(e.target.checked)}
+                className="accent-sky-500"
+              />
+              附 AI 头条建议
+            </label>
+          )}
 
           <button
             type="button"
@@ -201,7 +226,7 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
                 <div>
                   <h2 className="text-sm font-semibold text-ink">{activeDigest.title}</h2>
                   <p className="text-[11px] text-ink-3">
-                    Markdown 原文 · 可直接复制发布或幂等归档到知拾继续编辑配图
+                    {PUBLIC_SITE ? "Markdown 原文" : "Markdown 原文 · 可直接复制发布或幂等归档到知拾继续编辑配图"}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -221,15 +246,17 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
                     <Download className="h-3.5 w-3.5" />
                     下载
                   </button>
-                  <button
-                    type="button"
-                    disabled={archiving}
-                    onClick={handleArchive}
-                    className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950"
-                  >
-                    <BookMarked className="h-3.5 w-3.5" />
-                    {archiving ? "归档中..." : "一键归档到知拾"}
-                  </button>
+                  {!PUBLIC_SITE && (
+                    <button
+                      type="button"
+                      disabled={archiving}
+                      onClick={handleArchive}
+                      className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50 dark:bg-sky-400 dark:text-slate-950"
+                    >
+                      <BookMarked className="h-3.5 w-3.5" />
+                      {archiving ? "归档中..." : "一键归档到知拾"}
+                    </button>
+                  )}
                 </div>
               </div>
 

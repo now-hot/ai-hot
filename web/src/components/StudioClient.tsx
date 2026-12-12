@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   BookMarked,
@@ -20,8 +20,10 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { formatRelativeTime } from "@/lib/api";
+import { apiFetch, PUBLIC_SITE, formatRelativeTime } from "@/lib/api";
 import type { AiSettings, ContentSkill, EventCard, GeneratedPost } from "@/lib/types";
+
+const LOCAL_POSTS = "aihot.posts.v1";
 
 const PLATFORM_META: Record<string, { label: string; badgeClass: string }> = {
   x_thread: {
@@ -158,7 +160,8 @@ export function StudioClient({
   const [importMd, setImportMd] = useState(SAMPLE_SKILL_MD);
   const [importRefs, setImportRefs] = useState<{ filename: string; content: string }[]>([]);
 
-  const aiReady = Boolean(initialAi?.enabled && (initialAi?.has_api_key || initialAi?.provider_preset === "ollama"));
+  const aiSettings = initialAi;
+  const aiReady = Boolean(aiSettings?.enabled && (aiSettings.has_api_key || aiSettings.provider_preset === "ollama"));
 
   const filteredEvents = useMemo(() => {
     const q = eventFilter.trim().toLowerCase();
@@ -178,6 +181,30 @@ export function StudioClient({
     setEditTitle(p.title);
     setEditContent(p.content_md);
     setEditStatus(p.status);
+  }
+
+  useEffect(() => {
+    if (!PUBLIC_SITE) return;
+    try {
+      const stored = JSON.parse(localStorage.getItem(LOCAL_POSTS) || "[]");
+      if (!Array.isArray(stored)) return;
+      const local = stored.filter((p) => p?.id && typeof p.content_md === "string" && Array.isArray(p.source_event_ids_json));
+      setPosts(local);
+      if (local.length) loadPostIntoEditor(local[0]);
+    } catch {
+      setNotice({ type: "err", text: "无法读取此浏览器中的稿件。" });
+    }
+  }, []);
+
+  function saveLocalPosts(next: GeneratedPost[]) {
+    try {
+      localStorage.setItem(LOCAL_POSTS, JSON.stringify(next));
+      setPosts(next);
+      return true;
+    } catch {
+      setNotice({ type: "err", text: "无法更新此浏览器中的稿件，请先导出备份。" });
+      return false;
+    }
   }
 
   function loadSkillIntoEditor(s: ContentSkill | null) {
@@ -236,7 +263,7 @@ export function StudioClient({
     setGenerating(true);
     setNotice(null);
     try {
-      const res = await fetch("/api/studio/generate", {
+      const res = await apiFetch("/api/studio/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -248,12 +275,16 @@ export function StudioClient({
       });
       const data = await res.json();
       if (!res.ok) {
-        setNotice({ type: "err", text: data.detail || "帖子生成失败，请检查 AI 配置或预算上限。" });
+        setNotice({ type: "err", text: typeof data.detail === "string" ? data.detail : "稿件生成失败，请稍后再试。" });
         return;
       }
       const created: GeneratedPost = data;
-      setPosts((prev) => [created, ...prev]);
       loadPostIntoEditor(created);
+      if (PUBLIC_SITE) {
+        if (saveLocalPosts([created, ...posts])) setNotice({ type: "ok", text: "草稿已保存在此浏览器。" });
+        return;
+      }
+      setPosts((prev) => [created, ...prev]);
       setSkills((prev) =>
         prev.map((s) => (s.id === created.skill_id ? { ...s, usage_count: s.usage_count + 1 } : s))
       );
@@ -276,7 +307,15 @@ export function StudioClient({
     setNotice(null);
     const nextStatus = statusOverride ?? editStatus;
     try {
-      const res = await fetch(`/api/studio/posts/${activePost.id}`, {
+      if (PUBLIC_SITE) {
+        const updated = { ...activePost, title: editTitle, content_md: editContent, status: nextStatus, updated_at: new Date().toISOString() };
+        if (saveLocalPosts([updated, ...posts.filter((p) => p.id !== updated.id)])) {
+          loadPostIntoEditor(updated);
+          setNotice({ type: "ok", text: "稿件已保存在此浏览器。" });
+        }
+        return;
+      }
+      const res = await apiFetch(`/api/studio/posts/${activePost.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -298,17 +337,21 @@ export function StudioClient({
 
   async function handleDeletePost(id: string) {
     if (!confirm("确认删除这篇稿件？")) return;
-    const res = await fetch(`/api/studio/posts/${id}`, { method: "DELETE" });
-    if (res.ok) {
-      const next = posts.filter((p) => p.id !== id);
+    const next = posts.filter((p) => p.id !== id);
+    if (PUBLIC_SITE) {
+      if (!saveLocalPosts(next)) return;
+      setNotice(null);
+    } else {
+      const res = await apiFetch(`/api/studio/posts/${id}`, { method: "DELETE" });
+      if (!res.ok) return;
       setPosts(next);
-      if (activePost?.id === id) {
-        if (next[0]) loadPostIntoEditor(next[0]);
-        else {
-          setActivePost(null);
-          setEditTitle("");
-          setEditContent("");
-        }
+    }
+    if (activePost?.id === id) {
+      if (next[0]) loadPostIntoEditor(next[0]);
+      else {
+        setActivePost(null);
+        setEditTitle("");
+        setEditContent("");
       }
     }
   }
@@ -318,7 +361,7 @@ export function StudioClient({
     setArchivingPost(true);
     setNotice(null);
     try {
-      const res = await fetch(`/api/studio/posts/${activePost.id}/archive-glean`, { method: "POST" });
+      const res = await apiFetch(`/api/studio/posts/${activePost.id}/archive-glean`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
         setNotice({ type: "err", text: data.detail || "归档失败，请先在「设置与知拾」配置写入令牌。" });
@@ -358,7 +401,7 @@ export function StudioClient({
     try {
       const isNew = editingSkillId === "new";
       const url = isNew ? "/api/studio/skills" : `/api/studio/skills/${editingSkillId}`;
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: isNew ? "POST" : "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -394,7 +437,7 @@ export function StudioClient({
   }
 
   async function handleToggleSkillEnabled(skill: ContentSkill) {
-    const res = await fetch(`/api/studio/skills/${skill.id}`, {
+    const res = await apiFetch(`/api/studio/skills/${skill.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: !skill.enabled }),
@@ -408,7 +451,7 @@ export function StudioClient({
 
   async function handleResetSkill(id: string) {
     if (!confirm("将此内置 Skill 恢复为官方默认 Prompt 与规则？")) return;
-    const res = await fetch(`/api/studio/skills/${id}/reset`, { method: "POST" });
+    const res = await apiFetch(`/api/studio/skills/${id}/reset`, { method: "POST" });
     if (res.ok) {
       const updated: ContentSkill = await res.json();
       setSkills((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
@@ -419,7 +462,7 @@ export function StudioClient({
 
   async function handleDeleteSkill(id: string) {
     if (!confirm("确认删除此自定义 Skill？")) return;
-    const res = await fetch(`/api/studio/skills/${id}`, { method: "DELETE" });
+    const res = await apiFetch(`/api/studio/skills/${id}`, { method: "DELETE" });
     if (res.ok) {
       const next = skills.filter((s) => s.id !== id);
       setSkills(next);
@@ -452,7 +495,7 @@ export function StudioClient({
     setSavingSkill(true);
     setNotice(null);
     try {
-      const res = await fetch("/api/studio/skills/import-md", {
+      const res = await apiFetch("/api/studio/skills/import-md", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ markdown: importMd, references: importRefs }),
@@ -475,7 +518,7 @@ export function StudioClient({
   }
 
   async function handleExportSkillMd(id: string) {
-    const res = await fetch(`/api/studio/skills/${id}/export-md`);
+    const res = await apiFetch(`/api/studio/skills/${id}/export-md`);
     if (res.ok) {
       const data = await res.json();
       await navigator.clipboard?.writeText(data.markdown);
@@ -510,13 +553,15 @@ export function StudioClient({
           <div>
             <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-accent-fg">
               <PenTool className="h-4 w-4" />
-              AI CONTENT STUDIO &amp; CONFIGURABLE SKILLS
+              {PUBLIC_SITE ? "CONTENT STUDIO" : "AI CONTENT STUDIO & CONFIGURABLE SKILLS"}
             </div>
             <h1 className="font-editorial mt-1 text-2xl font-bold text-ink">
-              AI 内容创作工坊与写作 Skills 中心
+              {PUBLIC_SITE ? "发帖工坊" : "AI 内容创作工坊与写作 Skills 中心"}
             </h1>
             <p className="mt-1 text-xs leading-relaxed text-ink-2">
-              基于站内已验证新闻、GitHub README 深挖与多立场热评，套用可自定义的写作 Skills，一键输出 X 串推、公众号长文、小红书图文、短视频脚本与开源测评
+              {PUBLIC_SITE
+                ? "稿件仅保存在此浏览器。"
+                : "基于站内已验证新闻、GitHub README 深挖与多立场热评，套用可自定义的写作 Skills，一键输出 X 串推、公众号长文、小红书图文、短视频脚本与开源测评"}
             </p>
           </div>
 
@@ -528,10 +573,12 @@ export function StudioClient({
                   : "border-line bg-subtle text-ink-3"
               }`}
             >
-              {aiReady ? `AI 引擎就绪 · ${initialAi?.model}` : "零 Key 模板模式（可去设置配 DeepSeek）"}
+              {PUBLIC_SITE
+                ? "内置模板"
+                : aiReady ? `AI 引擎就绪 · ${aiSettings?.model}` : "零 Key 模板模式（可去设置配 DeepSeek）"}
             </span>
 
-            <div className="flex rounded-xl border border-line bg-subtle p-0.5 text-xs">
+            {!PUBLIC_SITE && <div className="flex rounded-xl border border-line bg-subtle p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setTab("compose")}
@@ -552,7 +599,7 @@ export function StudioClient({
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 Skills 技能配置 ({skills.length})
               </button>
-            </div>
+            </div>}
           </div>
         </div>
 
@@ -573,7 +620,7 @@ export function StudioClient({
       </section>
 
       {/* ==================== TAB 1: POST COMPOSER ==================== */}
-      {tab === "compose" ? (
+      {PUBLIC_SITE || tab === "compose" ? (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* LEFT: Material Picker + Skill Selector + Angle */}
           <div className="space-y-4 lg:col-span-5">
@@ -682,7 +729,7 @@ export function StudioClient({
                 <h2 className="text-xs font-bold uppercase tracking-wider text-ink">
                   2. 选择输出 Skill 技能
                 </h2>
-                <button
+                {!PUBLIC_SITE && <button
                   type="button"
                   onClick={() => {
                     const cur = skills.find((s) => s.id === selectedSkillId) || skills[0] || null;
@@ -692,7 +739,7 @@ export function StudioClient({
                   className="text-[11px] font-semibold text-accent-fg hover:underline"
                 >
                   自定义 / 配置 Skills →
-                </button>
+                </button>}
               </div>
 
               <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -714,7 +761,7 @@ export function StudioClient({
                         <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${pm.badgeClass}`}>
                           {pm.label}
                         </span>
-                        <span className="font-mono-num text-[10px] text-ink-3">已用 {s.usage_count}</span>
+                        {!PUBLIC_SITE && <span className="font-mono-num text-[10px] text-ink-3">已用 {s.usage_count}</span>}
                       </div>
                       <div className="mt-1.5 text-xs font-bold text-ink">{s.name}</div>
                       <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-ink-2">{s.description}</p>
@@ -754,7 +801,7 @@ export function StudioClient({
             {posts.length > 0 && (
               <div className="flex items-center gap-2 overflow-x-auto rounded-2xl border border-line bg-surface px-3.5 py-2.5 shadow-card">
                 <span className="shrink-0 text-[11px] font-bold text-ink-3">历史稿件 ({posts.length})：</span>
-                {posts.slice(0, 12).map((p) => {
+                {(PUBLIC_SITE ? posts : posts.slice(0, 12)).map((p) => {
                   const active = activePost?.id === p.id;
                   return (
                     <button
@@ -806,7 +853,7 @@ export function StudioClient({
                         <option value="draft">草稿</option>
                         <option value="ready">待发布</option>
                         <option value="published">已发布</option>
-                        <option value="archived">已归档知拾</option>
+                        {!PUBLIC_SITE && <option value="archived">已归档知拾</option>}
                       </select>
 
                       <button
@@ -838,6 +885,23 @@ export function StudioClient({
                         保存
                       </button>
 
+                      {PUBLIC_SITE ? (
+                        <button
+                          type="button"
+                          title="导出 Markdown"
+                          onClick={() => {
+                            const file = new Blob([`# ${editTitle}\n\n${editContent}`], { type: "text/markdown;charset=utf-8" });
+                            const link = document.createElement("a");
+                            link.href = URL.createObjectURL(file);
+                            link.download = `aihot-${activePost.id}.md`;
+                            link.click();
+                            URL.revokeObjectURL(link.href);
+                          }}
+                          className="rounded-lg border border-line p-1.5 text-ink-3 hover:text-accent-fg"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </button>
+                      ) : (
                       <button
                         type="button"
                         disabled={archivingPost}
@@ -847,6 +911,7 @@ export function StudioClient({
                         <BookMarked className="h-3.5 w-3.5" />
                         {archivingPost ? "归档中..." : "归档知拾"}
                       </button>
+                      )}
 
                       <button
                         type="button"

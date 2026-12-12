@@ -30,12 +30,15 @@ import {
 import {
   CATEGORY_LABELS,
   CREDIBILITY_META,
+  PUBLIC_SITE,
   ROLE_LABELS,
   STANCE_META,
   formatCompactNumber,
   formatRelativeTime,
+  apiFetch,
 } from "@/lib/api";
 import type { EventDetail } from "@/lib/types";
+import { saveReadingState, useReadingState } from "@/lib/reading";
 
 type ReaderTab = "facts" | "opinions" | "reflections" | "network";
 
@@ -67,6 +70,9 @@ export function EventReaderPane({
   const [splittingId, setSplittingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const flags = useReadingState().get(event.id);
+  const bookmarked = PUBLIC_SITE ? !!flags?.bookmarked : event.bookmarked;
+  const isRead = PUBLIC_SITE ? !!flags?.is_read : event.is_read;
 
   const cred = CREDIBILITY_META[event.credibility_status] || CREDIBILITY_META.unverified;
   const catLabel = CATEGORY_LABELS[event.category] || event.category;
@@ -113,8 +119,9 @@ export function EventReaderPane({
   const networkCount = (event.related_events?.length || 0) + (event.related_repos?.length || 0);
 
   async function toggleState(patch: { bookmarked?: boolean; is_read?: boolean }) {
+    if (PUBLIC_SITE) return saveReadingState(event, patch);
     onEventUpdated({ ...event, ...patch });
-    await fetch(`/api/events/${event.id}/state`, {
+    await apiFetch(`/api/events/${event.id}/state`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -125,14 +132,14 @@ export function EventReaderPane({
     setEnriching(true);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/events/${event.id}/enrich-deep`, { method: "POST" });
+      const res = await apiFetch(`/api/events/${event.id}/enrich-deep`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
         setFeedback({ type: "err", text: data.detail || "深挖原文失败" });
         return;
       }
       onEventUpdated(data);
-      setFeedback({ type: "ok", text: "已重新抓取原文多段正文与仓库 README。" });
+      setFeedback({ type: "ok", text: data.deep_brief_json?.full_text_fetched ? "已载入原文精读。" : "已根据可用资料整理要点。" });
     } catch {
       setFeedback({ type: "err", text: "无法连接后端服务。" });
     } finally {
@@ -144,14 +151,14 @@ export function EventReaderPane({
     setAnalyzing(true);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/events/${event.id}/analyze`, { method: "POST" });
+      const res = await apiFetch(`/api/events/${event.id}/analyze`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
-        setFeedback({ type: "err", text: data.detail || "AI 精炼失败，请检查设置页配置" });
+        setFeedback({ type: "err", text: data.detail || (PUBLIC_SITE ? "AI 精炼暂不可用。" : "AI 精炼失败，请检查设置页配置") });
         return;
       }
       onEventUpdated(data);
-      setFeedback({ type: "ok", text: "已完成 AI 深度分层：更新了一句话重点、客观事实、反方局限与 3 条可直接复用的原创感悟。" });
+      setFeedback({ type: "ok", text: data.ai_analysis_json ? "已载入 AI 分析。" : "本次使用规则提炼，未调用 AI 模型。" });
     } catch {
       setFeedback({ type: "err", text: "请求失败，无法连接后端。" });
     } finally {
@@ -163,7 +170,7 @@ export function EventReaderPane({
     setArchiving(true);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/events/${event.id}/archive-glean`, { method: "POST" });
+      const res = await apiFetch(`/api/events/${event.id}/archive-glean`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
         setFeedback({ type: "err", text: data.detail || "归档失败，请先在设置中配置知拾写入令牌" });
@@ -182,9 +189,9 @@ export function EventReaderPane({
     if (!confirm("确认将该来源拆分为独立事件？")) return;
     setSplittingId(rawItemId);
     try {
-      const res = await fetch(`/api/events/${event.id}/split/${rawItemId}`, { method: "POST" });
+      const res = await apiFetch(`/api/events/${event.id}/split/${rawItemId}`, { method: "POST" });
       if (res.ok) {
-        const reload = await fetch(`/api/events/${event.id}`, { cache: "no-store" });
+        const reload = await apiFetch(`/api/events/${event.id}`, { cache: "no-store" });
         if (reload.ok) onEventUpdated(await reload.json());
       }
     } finally {
@@ -218,22 +225,24 @@ export function EventReaderPane({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => toggleState({ bookmarked: !event.bookmarked })}
+              onClick={() => toggleState({ bookmarked: !bookmarked })}
+              aria-pressed={bookmarked}
               className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition ${
-                event.bookmarked
+                bookmarked
                   ? "border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-200"
                   : "border-line text-ink-2 hover:border-line-strong hover:text-ink"
               }`}
               title="收藏 (S)"
             >
-              <Bookmark className={`h-3.5 w-3.5 ${event.bookmarked ? "fill-current" : ""}`} />
+              <Bookmark className={`h-3.5 w-3.5 ${bookmarked ? "fill-current" : ""}`} />
             </button>
 
             <button
               type="button"
-              onClick={() => toggleState({ is_read: !event.is_read })}
+              onClick={() => toggleState({ is_read: !isRead })}
+              aria-pressed={isRead}
               className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition ${
-                event.is_read
+                isRead
                   ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200"
                   : "border-line text-ink-2 hover:border-line-strong hover:text-ink"
               }`}
@@ -242,16 +251,18 @@ export function EventReaderPane({
               <Check className="h-3.5 w-3.5" />
             </button>
 
-            <button
-              type="button"
-              disabled={archiving}
-              onClick={handleArchiveGlean}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-line px-2.5 text-xs font-medium text-ink-2 transition hover:border-line-strong hover:text-ink disabled:opacity-50"
-              title="一键归档到知拾"
-            >
-              <BookMarked className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">知拾</span>
-            </button>
+            {!PUBLIC_SITE && (
+              <button
+                type="button"
+                disabled={archiving}
+                onClick={handleArchiveGlean}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-line px-2.5 text-xs font-medium text-ink-2 transition hover:border-line-strong hover:text-ink disabled:opacity-50"
+                title="一键归档到知拾"
+              >
+                <BookMarked className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">知拾</span>
+              </button>
+            )}
 
             {showStandaloneLink && (
               <Link
@@ -314,7 +325,8 @@ export function EventReaderPane({
             className="inline-flex items-center gap-1.5 rounded-xl border border-line-strong bg-surface px-3.5 py-2 text-xs font-semibold text-ink transition hover:border-accent hover:text-accent-fg disabled:opacity-50"
           >
             <Sparkles className={`h-3.5 w-3.5 text-accent ${analyzing ? "animate-spin" : ""}`} />
-            {analyzing ? "AI 精炼中..." : ai ? "刷新 AI 精炼与感悟" : "AI 精炼事实与原创感悟"}
+            {PUBLIC_SITE ? (analyzing ? "分析中..." : ai ? "查看 AI 分析" : "分析要点与观点")
+              : analyzing ? "AI 精炼中..." : ai ? "刷新 AI 精炼与感悟" : "AI 精炼事实与原创感悟"}
           </button>
 
           <button
@@ -534,7 +546,7 @@ export function EventReaderPane({
                       <ArrowUpRight className="h-3 w-3 shrink-0" />
                     </a>
                   </div>
-                  {event.timeline.length > 1 && (
+                  {!PUBLIC_SITE && event.timeline.length > 1 && (
                     <button
                       type="button"
                       disabled={splittingId === entry.item.id}
@@ -679,7 +691,7 @@ export function EventReaderPane({
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-line-strong p-8 text-center text-xs text-ink-3">
-              该事件暂无匹配的社区开发者原声讨论；点击上方「AI 精炼事实与原创感悟」可补充反方与行业多维视角。
+              该事件暂无匹配的社区讨论。
             </div>
           )}
         </div>
@@ -694,12 +706,15 @@ export function EventReaderPane({
               创作弹药层 · 可直接一键复制发 X 评论、即刻动态或作为文章开篇观点
             </span>
             <span className="font-mono-num text-[11px] text-ink-3">
-              {ai?.model_used ? `已由 ${ai.model_used} 深度精炼` : "点上方「AI 精炼」可获更犀利的 DeepSeek 原创洞察"}
+              {ai?.model_used ? `已由 ${ai.model_used} 深度精炼` : PUBLIC_SITE ? "规则提炼" : "点上方「AI 精炼」可获更犀利的 DeepSeek 原创洞察"}
             </span>
           </div>
 
           {/* 3 Copy-Ready Original Reflection Cards */}
           <div className="space-y-3">
+            {PUBLIC_SITE && reflections.length === 0 && (
+              <p className="py-6 text-center text-xs text-ink-3">暂无原创感悟。</p>
+            )}
             {reflections.map((ref, idx) => {
               const key = `ref-${idx}`;
               const copied = copiedId === key;

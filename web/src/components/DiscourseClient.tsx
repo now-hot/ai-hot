@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, MessageSquare, MessageSquareText, PenTool, Search, ThumbsUp } from "lucide-react";
-import { CREDIBILITY_META, STANCE_META, formatRelativeTime } from "@/lib/api";
+import { apiFetch, CREDIBILITY_META, STANCE_META, formatRelativeTime } from "@/lib/api";
 import type { DiscourseResponse } from "@/lib/types";
 
 export function DiscourseClient({ initialData }: { initialData: DiscourseResponse }) {
@@ -23,7 +23,7 @@ export function DiscourseClient({ initialData }: { initialData: DiscourseRespons
       const params = new URLSearchParams({ sort: nextSort, limit: "50" });
       if (nextSource) params.set("source_slug", nextSource);
       if (nextQ.trim()) params.set("q", nextQ.trim());
-      const res = await fetch(`/api/discourse?${params.toString()}`, { cache: "no-store" });
+      const res = await apiFetch(`/api/discourse?${params.toString()}`, { cache: "no-store" });
       if (res.ok) setData(await res.json());
     } finally {
       setLoading(false);
