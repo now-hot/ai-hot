@@ -86,3 +86,43 @@ def test_auth_writes_require_exact_origin(admin):
     assert admin.post(f"{AUTH}/logout", headers=other).status_code == 403
     assert admin.get(f"{AUTH}/check").status_code == 204
     assert admin.post(f"{AUTH}/login", json=LOGIN, headers=other).status_code == 403
+
+
+def test_public_mode_without_admin_setup_is_read_only(client, monkeypatch):
+    monkeypatch.setattr(settings, "aihot_public_mode", True)
+    monkeypatch.setattr(settings, "aihot_admin_origin", "")
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/sources/public").status_code in (404, 405)
+    for path in (
+        "items", "sources", "sources/metrics?public_only=true", "sources/export", "sources/packs",
+        "settings/ai", "settings/glean", "studio/posts", "studio/skills", "digests",
+    ):
+        assert client.get(f"/api/{path}").status_code == 401, path
+    for path in (
+        "sources/missing/fetch", "sources/fetch-all", "settings/ai/test", "events/demo/analyze",
+        "events/demo/enrich-deep", "digests/generate", "studio/generate",
+    ):
+        assert client.post(f"/api/{path}").status_code == 401, path
+    assert client.patch("/api/events/demo/state", json={"bookmarked": True}).status_code == 401
+    assert client.delete("/api/sources/missing").status_code == 401
+    payload = {"jsonrpc": "2.0", "method": "tools/list", "id": 1}
+    assert client.post("/mcp", json=payload).status_code == 401
+    monkeypatch.setattr(settings, "aihot_mcp_token", "test-mcp-token")
+    assert client.post("/mcp", json=payload).status_code == 401
+    assert client.post("/mcp", json=payload, headers={"Authorization": "Bearer test-mcp-token"}).status_code == 200
+
+
+def test_admin_origin_enforces_session_and_write_origin(admin):
+    assert admin.get("/api/sources").status_code == 401
+    assert admin.post(f"{AUTH}/activate", json=ACTIVATE).status_code == 204
+    sources = admin.get("/api/sources")
+    assert sources.status_code == 200
+    assert "no-store" in sources.headers["cache-control"]
+    path = "/api/sources/" + sources.json()[0]["id"]
+    payload = {"enabled": False}
+    assert admin.patch(path, json=payload, headers={"Origin": "https://other.example"}).status_code == 403
+    assert admin.patch(path, json=payload).status_code == 200
+    del admin.headers["Origin"]
+    assert admin.patch(path, json=payload).status_code == 403
+    assert admin.post(f"{AUTH}/logout", headers={"Origin": ORIGIN}).status_code == 204
+    assert admin.get("/api/sources").status_code == 401

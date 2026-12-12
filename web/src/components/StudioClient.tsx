@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PageLink as Link } from "@/components/PageNavigation";
 import {
   BookMarked,
   Check,
   Copy,
   Download,
   FilePlus2,
-  PenTool,
+  FileText,
   Plus,
   RotateCcw,
   Save,
@@ -20,10 +20,13 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { usePersonalAI } from "@/components/PersonalAI";
+import { WritingPreview } from "@/components/WritingPreview";
 import { apiFetch, PUBLIC_SITE, formatRelativeTime } from "@/lib/api";
 import type { AiSettings, ContentSkill, EventCard, GeneratedPost } from "@/lib/types";
 
 const LOCAL_POSTS = "aihot.posts.v1";
+const RECOVERY = "aihot.posts.recovery.v1";
 
 const PLATFORM_META: Record<string, { label: string; badgeClass: string }> = {
   x_thread: {
@@ -125,6 +128,12 @@ export function StudioClient({
   const [customTopic, setCustomTopic] = useState("");
   const [extraInstruction, setExtraInstruction] = useState("");
   const [generating, setGenerating] = useState(false);
+  const [showEditor, setShowEditor] = useState(false);
+  const [selectedOnly, setSelectedOnly] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const localVersion = useRef<string | null>(null);
+  const personalAI = usePersonalAI();
+  const [polishing, setPolishing] = useState<AbortController | null>(null);
 
   // Active post editor state
   const [activePost, setActivePost] = useState<GeneratedPost | null>(initialPosts[0] || null);
@@ -136,6 +145,11 @@ export function StudioClient({
   const [archivingPost, setArchivingPost] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const unsavedEdits = !!activePost && (activePost.title !== editTitle || activePost.content_md !== editContent || activePost.status !== editStatus);
+  const busy = generating || savingPost || archivingPost || deleting;
+
+  // Ignore late replies if the visitor edits, switches or deletes the source draft.
+  useEffect(() => () => polishing?.abort(), [polishing, activePost, editTitle, editContent]);
 
   // Skill editor state
   const [editingSkillId, setEditingSkillId] = useState<string | "new">(initialSkills[0]?.id || "new");
@@ -165,40 +179,79 @@ export function StudioClient({
 
   const filteredEvents = useMemo(() => {
     const q = eventFilter.trim().toLowerCase();
-    if (!q) return mergedEvents.slice(0, 24);
-    return mergedEvents
-      .filter(
-        (e) =>
-          (e.title_zh || "").toLowerCase().includes(q) ||
-          e.title.toLowerCase().includes(q) ||
-          (e.entities_json || []).some((ent) => ent.toLowerCase().includes(q))
-      )
-      .slice(0, 24);
-  }, [mergedEvents, eventFilter]);
+    return mergedEvents.filter(e =>
+      (!selectedOnly || selectedEventIds.includes(e.id)) &&
+      (!q || (e.title_zh || "").toLowerCase().includes(q) || e.title.toLowerCase().includes(q) ||
+        (e.entities_json || []).some(ent => ent.toLowerCase().includes(q)))
+    );
+  }, [mergedEvents, eventFilter, selectedEventIds, selectedOnly]);
 
   function loadPostIntoEditor(p: GeneratedPost) {
     setActivePost(p);
     setEditTitle(p.title);
     setEditContent(p.content_md);
     setEditStatus(p.status);
+    setCopiedKey(null);
+  }
+
+  function canReplaceDraft() {
+    return !busy && (!unsavedEdits || confirm("当前修改尚未保存，确定放弃这些修改？"));
   }
 
   useEffect(() => {
     if (!PUBLIC_SITE) return;
     try {
-      const stored = JSON.parse(localStorage.getItem(LOCAL_POSTS) || "[]");
-      if (!Array.isArray(stored)) return;
-      const local = stored.filter((p) => p?.id && typeof p.content_md === "string" && Array.isArray(p.source_event_ids_json));
+      const raw = localStorage.getItem(LOCAL_POSTS);
+      const stored = JSON.parse(raw || "[]");
+      if (!Array.isArray(stored)) throw new Error();
+      const local = stored.filter((p) => p?.id && typeof p.title === "string" && typeof p.content_md === "string" && Array.isArray(p.source_event_ids_json));
+      if (local.length === stored.length) localVersion.current = raw;
       setPosts(local);
-      if (local.length) loadPostIntoEditor(local[0]);
+      if (!local.length) return;
+      loadPostIntoEditor(local[0]);
+      setShowEditor(!preselectedEvent);
+      const recovery = JSON.parse(sessionStorage.getItem(RECOVERY) || "null");
+      const original = local.find(p => p.id === recovery?.id && p.updated_at === recovery.updatedAt);
+      if (original && typeof recovery.title === "string" && typeof recovery.content === "string") {
+        loadPostIntoEditor(original);
+        setEditTitle(recovery.title);
+        setEditContent(recovery.content);
+        setEditorMode("edit");
+        setNotice({ type: "ok", text: "已恢复上次未保存的修改。" });
+      }
     } catch {
       setNotice({ type: "err", text: "无法读取此浏览器中的稿件。" });
     }
   }, []);
 
+  useEffect(() => {
+    if (!activePost) return;
+    if (PUBLIC_SITE) {
+      try {
+        if (unsavedEdits) {
+          sessionStorage.setItem(RECOVERY, JSON.stringify({
+            id: activePost.id, updatedAt: activePost.updated_at, title: editTitle, content: editContent,
+          }));
+        } else sessionStorage.removeItem(RECOVERY);
+      } catch {
+        if (unsavedEdits) setNotice({ type: "err", text: "浏览器无法暂存修改，请及时保存或下载。" });
+      }
+    }
+    if (!unsavedEdits) return;
+    function warn(e: BeforeUnloadEvent) { e.preventDefault(); e.returnValue = true; }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [activePost, editTitle, editContent, unsavedEdits]);
+
   function saveLocalPosts(next: GeneratedPost[]) {
     try {
-      localStorage.setItem(LOCAL_POSTS, JSON.stringify(next));
+      if (localStorage.getItem(LOCAL_POSTS) !== localVersion.current) {
+        setNotice({ type: "err", text: "本机稿件已在其他页面更新或无法读取，请先导出当前稿件再刷新。" });
+        return false;
+      }
+      const raw = JSON.stringify(next);
+      localStorage.setItem(LOCAL_POSTS, raw);
+      localVersion.current = raw;
       setPosts(next);
       return true;
     } catch {
@@ -247,12 +300,12 @@ export function StudioClient({
 
   function toggleEventPick(id: string) {
     setSelectedEventIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev.slice(0, 5), id]
+      prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < 6 ? [...prev, id] : prev
     );
   }
 
   async function handleGenerate() {
-    if (!selectedSkillId) {
+    if (!skills.some(s => s.enabled && s.id === selectedSkillId)) {
       setNotice({ type: "err", text: "请先选择一个写作 Skill。" });
       return;
     }
@@ -260,6 +313,7 @@ export function StudioClient({
       setNotice({ type: "err", text: "请至少勾选 1 条热点素材，或在下方输入自定义选题。" });
       return;
     }
+    if (!canReplaceDraft()) return;
     setGenerating(true);
     setNotice(null);
     try {
@@ -280,6 +334,9 @@ export function StudioClient({
       }
       const created: GeneratedPost = data;
       loadPostIntoEditor(created);
+      setEditorMode("preview");
+      setShowEditor(true);
+      window.scrollTo({ top: 0 });
       if (PUBLIC_SITE) {
         if (saveLocalPosts([created, ...posts])) setNotice({ type: "ok", text: "草稿已保存在此浏览器。" });
         return;
@@ -288,16 +345,52 @@ export function StudioClient({
       setSkills((prev) =>
         prev.map((s) => (s.id === created.skill_id ? { ...s, usage_count: s.usage_count + 1 } : s))
       );
-      setNotice({
-        type: "ok",
-        text: created.metadata_json?.ai_enhanced
-          ? `已使用 ${created.metadata_json.model_used} + 「${created.skill_name}」完成出稿，可直接精修或一键复制发布！`
-          : `已按「${created.skill_name}」模板生成零 Key 结构化草稿（在设置启用 DeepSeek 可获更深度润色）。`,
-      });
+      setNotice({ type: "ok", text: `已使用「${created.skill_name}」生成草稿。` });
     } catch {
       setNotice({ type: "err", text: "请求失败，无法连接后端服务。" });
     } finally {
       setGenerating(false);
+    }
+  }
+
+  async function handlePolish() {
+    if (!PUBLIC_SITE || !personalAI.configured || !activePost || !editContent.trim() || unsavedEdits || generating || polishing) return;
+    const controller = new AbortController();
+    setPolishing(controller);
+    setNotice(null);
+    try {
+      const content = await personalAI.generate(
+        "请润色这篇中文稿件的正文，使表达准确、自然、紧凑。保留原有风格、段落结构、事实、数字和来源链接，不添加未经证实的内容。仅返回 Markdown 正文，不重复主标题，不附说明或代码围栏。",
+        JSON.stringify({ title: editTitle, content: editContent }),
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+      const now = new Date().toISOString();
+      const polished: GeneratedPost = {
+        ...activePost,
+        id: `personal-${Date.now()}`,
+        content_md: content,
+        metadata_json: {
+          ...activePost.metadata_json,
+          ai_enhanced: true,
+          model_used: personalAI.model,
+          word_count: content.length,
+        },
+        status: "draft",
+        created_at: now,
+        updated_at: now,
+      };
+      loadPostIntoEditor(polished);
+      setEditorMode("preview");
+      if (saveLocalPosts([polished, ...posts])) {
+        setNotice({ type: "ok", text: "润色稿已另存为此浏览器中的新草稿，原稿保留。" });
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setNotice({ type: "err", text: error instanceof Error ? error.message : "个人 AI 润色失败，请稍后重试。" });
+      }
+    } finally {
+      setPolishing(null);
     }
   }
 
@@ -324,12 +417,13 @@ export function StudioClient({
           status: nextStatus,
         }),
       });
-      if (res.ok) {
-        const updated: GeneratedPost = await res.json();
-        setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-        loadPostIntoEditor(updated);
-        setNotice({ type: "ok", text: "稿件修改已保存。" });
-      }
+      if (!res.ok) throw new Error();
+      const updated: GeneratedPost = await res.json();
+      setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      loadPostIntoEditor(updated);
+      setNotice({ type: "ok", text: "稿件修改已保存。" });
+    } catch {
+      setNotice({ type: "err", text: "保存失败，当前修改已保留，请重试。" });
     } finally {
       setSavingPost(false);
     }
@@ -342,9 +436,17 @@ export function StudioClient({
       if (!saveLocalPosts(next)) return;
       setNotice(null);
     } else {
-      const res = await apiFetch(`/api/studio/posts/${id}`, { method: "DELETE" });
-      if (!res.ok) return;
-      setPosts(next);
+      setDeleting(true);
+      try {
+        const res = await apiFetch(`/api/studio/posts/${id}`, { method: "DELETE" });
+        if (!res.ok) throw new Error();
+        setPosts(next);
+      } catch {
+        setNotice({ type: "err", text: "删除失败，请重试。" });
+        return;
+      } finally {
+        setDeleting(false);
+      }
     }
     if (activePost?.id === id) {
       if (next[0]) loadPostIntoEditor(next[0]);
@@ -352,6 +454,7 @@ export function StudioClient({
         setActivePost(null);
         setEditTitle("");
         setEditContent("");
+        setShowEditor(false);
       }
     }
   }
@@ -368,8 +471,11 @@ export function StudioClient({
         return;
       }
       setEditStatus("archived");
+      setActivePost({ ...activePost, status: "archived" });
       setPosts((prev) => prev.map((p) => (p.id === activePost.id ? { ...p, status: "archived" } : p)));
       setNotice({ type: "ok", text: `稿件已同步归档至知拾文档库（documentId: ${data.archive?.document_id}）。` });
+    } catch {
+      setNotice({ type: "err", text: "归档失败，请重试。" });
     } finally {
       setArchivingPost(false);
     }
@@ -537,565 +643,327 @@ export function StudioClient({
   }
 
   async function copyText(key: string, text: string) {
-    await navigator.clipboard?.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1600);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1600);
+    } catch {
+      setNotice({ type: "err", text: "无法访问剪贴板，请手动复制。" });
+    }
   }
 
   const currentEditingSkill = editingSkillId === "new" ? null : skills.find((s) => s.id === editingSkillId) || null;
   const enabledSkills = skills.filter((s) => s.enabled);
 
+  const skill = enabledSkills.find(s => s.id === selectedSkillId);
+  const picked = selectedEventIds.map(id => mergedEvents.find(e => e.id === id)).filter((e): e is EventCard => !!e);
+  const canGenerate = !!skill && (picked.length > 0 || !!customTopic.trim()) && !busy && !polishing;
+
+  function createBlank() {
+    if (!canReplaceDraft() || !PUBLIC_SITE) return;
+    const now = new Date().toISOString();
+    const draft: GeneratedPost = {
+      id: `draft-${Date.now()}`, created_at: now, updated_at: now,
+      title: "", content_md: "", skill_id: null, skill_name: "自由写作", platform: "custom",
+      source_event_ids_json: [], metadata_json: {}, status: "draft", extra_instruction: "",
+    };
+    if (!saveLocalPosts([draft, ...posts])) return;
+    loadPostIntoEditor(draft);
+    setEditorMode("edit");
+    setShowEditor(true);
+    setNotice(null);
+  }
+
   return (
     <div className="space-y-5">
-      {/* Studio Header */}
-      <section className="rounded-2xl border border-line bg-surface p-5 shadow-card sm:p-6">
-        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-          <div>
-            <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-accent-fg">
-              <PenTool className="h-4 w-4" />
-              {PUBLIC_SITE ? "CONTENT STUDIO" : "AI CONTENT STUDIO & CONFIGURABLE SKILLS"}
-            </div>
-            <h1 className="font-editorial mt-1 text-2xl font-bold text-ink">
-              {PUBLIC_SITE ? "发帖工坊" : "AI 内容创作工坊与写作 Skills 中心"}
-            </h1>
-            <p className="mt-1 text-xs leading-relaxed text-ink-2">
-              {PUBLIC_SITE
-                ? "稿件仅保存在此浏览器。"
-                : "基于站内已验证新闻、GitHub README 深挖与多立场热评，套用可自定义的写作 Skills，一键输出 X 串推、公众号长文、小红书图文、短视频脚本与开源测评"}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                aiReady
-                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                  : "border-line bg-subtle text-ink-3"
-              }`}
-            >
-              {PUBLIC_SITE
-                ? "内置模板"
-                : aiReady ? `AI 引擎就绪 · ${aiSettings?.model}` : "零 Key 模板模式（可去设置配 DeepSeek）"}
-            </span>
-
-            {!PUBLIC_SITE && <div className="flex rounded-xl border border-line bg-subtle p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setTab("compose")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
-                  tab === "compose" ? "bg-surface text-accent-fg shadow-sm" : "text-ink-3 hover:text-ink"
-                }`}
-              >
-                <Wand2 className="h-3.5 w-3.5" />
-                帖子生成工坊
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab("skills")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
-                  tab === "skills" ? "bg-surface text-accent-fg shadow-sm" : "text-ink-3 hover:text-ink"
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                Skills 技能配置 ({skills.length})
-              </button>
-            </div>}
-          </div>
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-5">
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+          <h1 className="text-2xl font-bold text-ink">发帖工坊</h1>
+          <span className="text-xs text-ink-3">
+            {PUBLIC_SITE ? "稿件仅保存在此浏览器" : aiReady ? `AI 已就绪 · ${aiSettings?.model}` : "模板模式"}
+          </span>
         </div>
-
-        {notice && (
-          <div
-            className={`mt-3.5 flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs ${
-              notice.type === "ok"
-                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
-                : "border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200"
-            }`}
-          >
-            <span>{notice.text}</span>
-            <button type="button" onClick={() => setNotice(null)} className="opacity-70 hover:opacity-100">
-              <X className="h-3.5 w-3.5" />
+        {PUBLIC_SITE ? (
+          <div className="flex items-center gap-5">
+            <Link href="/settings" className="inline-flex items-center gap-1.5 text-xs font-medium text-accent-fg hover:underline">
+              <Sparkles size={15} />{personalAI.configured ? "个人 AI 设置" : "配置个人 AI"}
+            </Link>
+            <button type="button" onClick={createBlank} disabled={busy || !!polishing}
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-line px-3 text-[13px] font-medium text-ink-2 hover:bg-subtle disabled:opacity-50">
+              <FilePlus2 size={16} /> 新建空白稿
+            </button>
+          </div>
+        ) : (
+          <div className="flex rounded-lg border border-line bg-subtle p-0.5 text-xs">
+            <button type="button" onClick={() => setTab("compose")} aria-pressed={tab === "compose"}
+              className={`inline-flex h-[30px] items-center gap-1.5 rounded-md px-3 font-medium ${tab === "compose" ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2"}`}>
+              <Wand2 size={15} />稿件创作
+            </button>
+            <button type="button" onClick={() => setTab("skills")} aria-pressed={tab === "skills"}
+              className={`inline-flex h-[30px] items-center gap-1.5 rounded-md px-3 font-medium ${tab === "skills" ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2"}`}>
+              <SlidersHorizontal size={15} />写作技能 ({skills.length})
             </button>
           </div>
         )}
-      </section>
-
-      {/* ==================== TAB 1: POST COMPOSER ==================== */}
+      </header>
+      {notice && (
+        <div role="status" className={`flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-[13px] ${notice.type === "ok" ? "bg-accent-soft text-accent-fg" : "bg-rose-500/10 text-rose-700 dark:text-rose-300"}`}>
+          <span className="break-words">{notice.text}</span>
+          <button type="button" aria-label="关闭通知" onClick={() => setNotice(null)}><X size={16} /></button>
+        </div>
+      )}
       {PUBLIC_SITE || tab === "compose" ? (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* LEFT: Material Picker + Skill Selector + Angle */}
-          <div className="space-y-4 lg:col-span-5">
-            {/* Step 1: Select Events */}
-            <section className="rounded-2xl border border-line bg-surface p-4 shadow-card">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-ink">
-                  1. 选择站内情报素材（已选 {selectedEventIds.length} 条，支持多选合集）
-                </h2>
-                {selectedEventIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedEventIds([])}
-                    className="text-[11px] text-ink-3 hover:text-accent-fg"
-                  >
-                    清空
-                  </button>
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(340px,35%)_minmax(0,1fr)] lg:gap-8 xl:gap-10">
+          <div className="flex rounded-lg border border-line bg-subtle p-0.5 text-[13px] font-medium lg:hidden">
+            <button type="button" aria-pressed={!showEditor} onClick={() => setShowEditor(false)}
+              className={`h-9 flex-1 rounded-md ${!showEditor ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2"}`}>选材与模板</button>
+            <button type="button" aria-pressed={showEditor} onClick={() => setShowEditor(true)}
+              className={`h-9 flex-1 rounded-md ${showEditor ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2"}`}>
+              {activePost ? `我的稿件 · ${posts.length}` : "选题预览"}
+            </button>
+          </div>
+          <fieldset disabled={generating} className={`min-w-0 space-y-4 lg:block lg:border-r lg:border-line lg:pr-7 ${showEditor ? "hidden" : ""}`}>
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-base font-semibold text-ink">情报素材</h2>
+              <div className="flex items-center gap-3 text-xs">
+                <button type="button" onClick={() => { setSelectedOnly(!selectedOnly); setEventFilter(""); }} aria-pressed={selectedOnly}
+                  className={`rounded-md px-2 py-1.5 tabular-nums ${selectedOnly ? "bg-accent-soft text-accent-fg" : "text-ink-2 hover:bg-subtle"}`}>
+                  {selectedOnly ? "返回全部" : `已选 ${selectedEventIds.length} / 6`}
+                </button>
+                <button type="button" disabled={!selectedEventIds.length} onClick={() => { setSelectedEventIds([]); setSelectedOnly(false); }}
+                  className="text-ink-3 hover:text-accent-fg disabled:opacity-40">清空</button>
+              </div>
+            </div>
+            <div>
+              <div className="relative">
+                <Search size={16} className="absolute left-3 top-2.5 text-ink-3" />
+                <input type="search" value={eventFilter} onChange={e => setEventFilter(e.target.value)}
+                  aria-label="搜索素材" placeholder="搜索标题、项目或模型" className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-3 text-[13px] text-ink placeholder:text-ink-3" />
+              </div>
+              <div className="mt-2 h-[224px] overflow-y-auto" aria-label="情报列表">
+                {filteredEvents.map(ev => {
+                  const checked = selectedEventIds.includes(ev.id);
+                  const limited = !checked && selectedEventIds.length >= 6;
+                  return (
+                    <label key={ev.id} title={limited ? "最多选择 6 条素材" : ev.title_zh || ev.title}
+                      className={`flex h-14 items-start gap-2.5 rounded-md px-2.5 py-2 ${checked ? "bg-accent-soft" : "hover:bg-subtle"} ${limited ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
+                      <input type="checkbox" disabled={limited} checked={checked} onChange={() => toggleEventPick(ev.id)}
+                        className="mt-0.5 h-4 w-4 shrink-0 accent-accent" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-medium text-ink">{ev.title_zh || ev.title}</span>
+                        <span className="mt-1 block truncate text-xs text-ink-3">{ev.source_names?.[0] || "AI HOT"} · 热度 {Math.round(ev.heat_score)}</span>
+                      </span>
+                    </label>
+                  );
+                })}
+                {!filteredEvents.length && <p className="py-10 text-center text-[13px] text-ink-3">{eventFilter ? "没有匹配的素材" : selectedOnly ? "尚未选择素材" : "暂无可用素材"}</p>}
+              </div>
+            </div>
+            <label className="block border-t border-line pt-4 text-[13px] font-medium text-ink">
+              主题与笔记
+              <textarea rows={2} value={customTopic} onChange={e => setCustomTopic(e.target.value)} placeholder="自定义选题，或补充一段资料…"
+                className="mt-2 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-[13px] font-normal text-ink placeholder:text-ink-3" />
+            </label>
+            <div>
+              <div className="flex items-center justify-between">
+                <label htmlFor="writing-skill" className="text-[13px] font-medium text-ink">写作模板</label>
+                {!PUBLIC_SITE && (
+                  <button type="button" onClick={() => { loadSkillIntoEditor(skill || null); setTab("skills"); }}
+                    className="text-xs text-accent-fg hover:underline">配置技能</button>
                 )}
               </div>
-
-              {selectedEventIds.length > 0 && (
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {selectedEventIds.map((eid) => {
-                    const ev = mergedEvents.find((x) => x.id === eid);
-                    return (
-                      <span
-                        key={eid}
-                        className="inline-flex max-w-full items-center gap-1 rounded-lg border border-accent/35 bg-accent-soft px-2 py-1 text-[11px] font-medium text-accent-fg"
-                      >
-                        <span className="truncate max-w-[230px]">{ev?.title_zh || ev?.title || eid}</span>
-                        <button type="button" onClick={() => toggleEventPick(eid)}>
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    );
-                  })}
+              <select id="writing-skill" value={skill?.id || ""} onChange={e => setSelectedSkillId(e.target.value)}
+                className="mt-2 h-9 w-full truncate rounded-lg border border-line bg-surface px-2 text-[13px] text-ink">
+                {!skill && <option disabled value="">{enabledSkills.length ? "选择写作模板" : "暂无可用模板"}</option>}
+                {enabledSkills.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+              {skill && <p className="mt-1.5 text-xs leading-5 text-ink-3">{skill.description}</p>}
+            </div>
+            <label className="block text-[13px] font-medium text-ink">
+              写作要求
+              <textarea rows={2} value={extraInstruction} onChange={e => setExtraInstruction(e.target.value)} placeholder="例如：重点对比部署成本和开源许可"
+                className="mt-2 block w-full rounded-lg border border-line bg-surface px-3 py-2 text-[13px] font-normal text-ink placeholder:text-ink-3" />
+            </label>
+            <button type="button" disabled={!canGenerate} onClick={handleGenerate}
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent text-sm font-semibold text-white shadow-action hover:opacity-90 disabled:opacity-50">
+              <Wand2 size={16} />{generating ? "生成中…" : "生成草稿"}
+            </button>
+          </fieldset>
+          <section aria-label="稿件工作区" className={`min-w-0 space-y-4 lg:block ${showEditor ? "" : "hidden"}`}>
+            {activePost ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 basis-60 items-center gap-3">
+                    <h2 className="shrink-0 text-base font-semibold text-ink">我的稿件</h2>
+                    <select aria-label="历史稿件" disabled={busy || !!polishing} value={activePost.id}
+                      className="h-9 min-w-0 flex-1 truncate rounded-lg border border-line bg-surface px-2 text-[13px] text-ink"
+                      onChange={e => {
+                        const next = posts.find(p => p.id === e.target.value);
+                        if (next && canReplaceDraft()) {
+                          loadPostIntoEditor(next);
+                          setEditorMode("preview");
+                          setNotice(null);
+                        }
+                      }}>
+                      {!posts.some(p => p.id === activePost.id) && <option value={activePost.id}>未保存 · {editTitle}</option>}
+                      {posts.map(p => (
+                        <option key={p.id} value={p.id}>{p.metadata_json?.ai_enhanced ? "AI · " : ""}{p.title || "无标题"} · {STATUS_LABELS[p.status] || p.status} · {formatRelativeTime(p.updated_at)}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <select aria-label="稿件状态" disabled={busy || !!polishing} value={editStatus}
+                      onChange={e => { setEditStatus(e.target.value); void handleSavePost(e.target.value); }}
+                      className="h-9 rounded-lg border border-line bg-surface px-2 text-xs text-ink">
+                      <option value="draft">草稿</option>
+                      <option value="ready">待发布</option>
+                      <option value="published">已发布</option>
+                      {!PUBLIC_SITE && <option value="archived">已归档知拾</option>}
+                    </select>
+                    <button type="button" title="复制纯文本" aria-label="复制纯文本" className="tool-button"
+                      onClick={() => void copyText("plain", `${editTitle}\n\n${toPlainPostText(editContent)}`)}>
+                      {copiedKey === "plain" ? <Check size={17} className="text-emerald-600" /> : <Copy size={17} />}
+                    </button>
+                    <button type="button" title="复制 Markdown" aria-label="复制 Markdown" className="tool-button"
+                      onClick={() => void copyText("full", `# ${editTitle}\n\n${editContent}`)}>
+                      {copiedKey === "full" ? <Check size={17} className="text-emerald-600" /> : <FileText size={17} />}
+                    </button>
+                    <button type="button" title="下载 Markdown" aria-label="下载 Markdown" className="tool-button"
+                      onClick={() => {
+                        const file = new Blob([`# ${editTitle}\n\n${editContent}`], { type: "text/markdown;charset=utf-8" });
+                        const link = document.createElement("a");
+                        link.href = URL.createObjectURL(file);
+                        link.download = `aihot-${activePost.id}.md`;
+                        link.click();
+                        URL.revokeObjectURL(link.href);
+                      }}><Download size={17} /></button>
+                    {!PUBLIC_SITE && (
+                      <button type="button" className="tool-button disabled:opacity-50" disabled={busy || unsavedEdits} onClick={handleArchivePostGlean}
+                        title={unsavedEdits ? "请先保存修改" : "归档到知拾"} aria-label="归档到知拾">
+                        <BookMarked size={17} />
+                      </button>
+                    )}
+                    <button type="button" onClick={() => void handleDeletePost(activePost.id)} disabled={busy || !!polishing}
+                      className="tool-button hover:text-rose-600 disabled:opacity-50" title="删除稿件" aria-label="删除稿件">
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
                 </div>
-              )}
-
-              <div className="relative mt-2.5">
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-3" />
-                <input
-                  type="text"
-                  value={eventFilter}
-                  onChange={(e) => setEventFilter(e.target.value)}
-                  placeholder="筛选热点事件、GitHub 开源项目或模型名..."
-                  className="w-full rounded-lg border border-line bg-subtle/80 py-1.5 pl-8 pr-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none"
-                />
-              </div>
-
-              <div className="mt-2 max-h-52 space-y-1 overflow-y-auto pr-1">
-                {filteredEvents.map((ev) => {
-                  const checked = selectedEventIds.includes(ev.id);
-                  return (
-                    <button
-                      key={ev.id}
-                      type="button"
-                      onClick={() => toggleEventPick(ev.id)}
-                      className={`flex w-full items-start gap-2 rounded-xl border px-2.5 py-2 text-left transition ${
-                        checked
-                          ? "border-accent/50 bg-accent-soft/60"
-                          : "border-transparent bg-subtle/40 hover:border-line hover:bg-subtle"
-                      }`}
-                    >
-                      <span
-                        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] ${
-                          checked
-                            ? "border-accent bg-accent text-white"
-                            : "border-line-strong bg-surface text-transparent"
-                        }`}
-                      >
-                        <Check className="h-3 w-3" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="line-clamp-1 text-xs font-semibold text-ink">
-                          {ev.title_zh || ev.title}
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-2 text-[10px] text-ink-3">
-                          <span>{ev.source_names?.[0] || "AI HOT"}</span>
-                          <span>·</span>
-                          <span>热度 {Math.round(ev.heat_score)}</span>
-                        </div>
-                      </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-ink-3">
+                    <span className="text-ink-2">{activePost.skill_name}</span>
+                    <span>· {editContent.length} 字</span>
+                    {activePost.metadata_json?.ai_enhanced && <span className="break-all">· {activePost.metadata_json.model_used || "AI"}</span>}
+                    {unsavedEdits && <span className="text-amber-700 dark:text-amber-300">未保存</span>}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="flex rounded-lg border border-line bg-subtle p-0.5 text-xs font-medium">
+                      {(["preview", "edit"] as const).map(mode => (
+                        <button key={mode} type="button" onClick={() => setEditorMode(mode)} aria-pressed={editorMode === mode}
+                          className={`h-7 rounded-md px-3 ${editorMode === mode ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2"}`}>
+                          {mode === "preview" ? "预览" : "编辑"}
+                        </button>
+                      ))}
+                    </div>
+                    <button type="button" disabled={busy || !!polishing} onClick={() => void handleSavePost()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50">
+                      <Save size={15} />{savingPost ? "保存中…" : "保存"}
                     </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-3 border-t border-line pt-2.5">
-                <label className="block text-[11px] font-medium text-ink-3">
-                  或补充自定义主题 / 外部笔记（可选）
-                </label>
-                <textarea
-                  rows={2}
-                  value={customTopic}
-                  onChange={(e) => setCustomTopic(e.target.value)}
-                  placeholder="如果不选站内事件，也可直接粘贴一段新闻原文、数据或想法..."
-                  className="mt-1 w-full rounded-xl border border-line bg-subtle/70 px-3 py-2 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none"
-                />
-              </div>
-            </section>
-
-            {/* Step 2: Pick Skill */}
-            <section className="rounded-2xl border border-line bg-surface p-4 shadow-card">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-ink">
-                  2. 选择输出 Skill 技能
-                </h2>
-                {!PUBLIC_SITE && <button
-                  type="button"
-                  onClick={() => {
-                    const cur = skills.find((s) => s.id === selectedSkillId) || skills[0] || null;
-                    loadSkillIntoEditor(cur);
-                    setTab("skills");
-                  }}
-                  className="text-[11px] font-semibold text-accent-fg hover:underline"
-                >
-                  自定义 / 配置 Skills →
-                </button>}
-              </div>
-
-              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {enabledSkills.map((s) => {
-                  const active = s.id === selectedSkillId;
-                  const pm = PLATFORM_META[s.platform] || PLATFORM_META.custom;
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => setSelectedSkillId(s.id)}
-                      className={`rounded-xl border p-3 text-left transition ${
-                        active
-                          ? "border-accent bg-accent-soft/70 shadow-sm"
-                          : "border-line bg-subtle/40 hover:border-line-strong hover:bg-subtle"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${pm.badgeClass}`}>
-                          {pm.label}
-                        </span>
-                        {!PUBLIC_SITE && <span className="font-mono-num text-[10px] text-ink-3">已用 {s.usage_count}</span>}
-                      </div>
-                      <div className="mt-1.5 text-xs font-bold text-ink">{s.name}</div>
-                      <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-ink-2">{s.description}</p>
+                  </div>
+                </div>
+                {PUBLIC_SITE && personalAI.configured && (
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <button type="button" disabled={!polishing && (busy || !editContent.trim() || unsavedEdits)}
+                      onClick={() => polishing ? polishing.abort() : void handlePolish()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent-soft px-3 font-semibold text-accent-fg disabled:opacity-50">
+                      {polishing ? <><X size={15} />取消润色</> : <><Wand2 size={15} />个人 AI 润色</>}
                     </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-3">
-                <label className="block text-[11px] font-medium text-ink-3">
-                  3. 本次特别指令 / 个人感悟切入点（可选）
-                </label>
-                <textarea
-                  rows={2}
-                  value={extraInstruction}
-                  onChange={(e) => setExtraInstruction(e.target.value)}
-                  placeholder="例如：多强调开源生态与成本对比；结尾顺带引导读者体验我的独立产品..."
-                  className="mt-1 w-full rounded-xl border border-line bg-subtle/70 px-3 py-2 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none"
-                />
-              </div>
-
-              <button
-                type="button"
-                disabled={generating}
-                onClick={handleGenerate}
-                className="mt-3.5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:opacity-90 disabled:opacity-60"
-              >
-                <Sparkles className={`h-4 w-4 ${generating ? "animate-spin" : ""}`} />
-                {generating ? "正在融合新闻、热评与 Skill 生成帖子..." : "立即按 Skill 生成帖子"}
-              </button>
-            </section>
-          </div>
-
-          {/* RIGHT: Draft Editor + Hooks + Cover Prompt + History */}
-          <div className="space-y-4 lg:col-span-7">
-            {/* Recent Drafts Strip */}
-            {posts.length > 0 && (
-              <div className="flex items-center gap-2 overflow-x-auto rounded-2xl border border-line bg-surface px-3.5 py-2.5 shadow-card">
-                <span className="shrink-0 text-[11px] font-bold text-ink-3">历史稿件 ({posts.length})：</span>
-                {(PUBLIC_SITE ? posts : posts.slice(0, 12)).map((p) => {
-                  const active = activePost?.id === p.id;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => loadPostIntoEditor(p)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
-                        active
-                          ? "border-accent bg-accent-soft font-semibold text-accent-fg"
-                          : "border-line bg-subtle/60 text-ink-2 hover:text-ink"
-                      }`}
-                    >
-                      <span className="max-w-[160px] truncate">{p.title}</span>
-                      <span className="text-[10px] opacity-70">{STATUS_LABELS[p.status] || p.status}</span>
+                    <span className="min-w-0 flex-1 basis-48 break-words leading-5 text-ink-3" role="status">
+                      {unsavedEdits ? "请先保存对原稿的修改。" : polishing ? "正在润色正文…" : `将标题和正文发送给 ${personalAI.model}，可能产生费用。结果另存为本机草稿。`}
+                    </span>
+                  </div>
+                )}
+                {editorMode === "preview" ? (
+                  <>
+                    <h2 className="break-words text-xl font-bold leading-8 text-ink">{editTitle || "无标题"}</h2>
+                    {editContent ? <WritingPreview content={editContent} /> : <p className="text-sm text-ink-3">正文为空</p>}
+                  </>
+                ) : (
+                  <fieldset className="min-w-0 space-y-3" disabled={busy || !!polishing}>
+                    <input type="text" aria-label="稿件标题" value={editTitle} onChange={e => setEditTitle(e.target.value)}
+                      placeholder="标题" className="h-12 w-full rounded-lg border border-line bg-surface px-3 text-lg font-bold text-ink" />
+                    {!!activePost.metadata_json?.hooks?.length && (
+                      <details className="text-xs text-ink-2">
+                        <summary className="cursor-pointer text-accent-fg">备选标题 · {activePost.metadata_json.hooks.length}</summary>
+                        {activePost.metadata_json.hooks.map((h, i) => (
+                          <button key={i} type="button" onClick={() => setEditTitle(h)} className="mt-1 block w-full break-words rounded-md py-1.5 text-left hover:text-accent-fg">{h}</button>
+                        ))}
+                      </details>
+                    )}
+                    <textarea rows={18} aria-label="稿件正文" value={editContent} onChange={e => setEditContent(e.target.value)}
+                      placeholder="正文" className="w-full rounded-lg border border-line bg-surface p-4 text-[15px] leading-7 text-ink" />
+                  </fieldset>
+                )}
+                {!!activePost.metadata_json?.hashtags?.length && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4 text-[13px] text-accent-fg">
+                    <button type="button" className="tool-button" aria-label="复制标签" title="复制标签"
+                      onClick={() => void copyText("tags", (activePost.metadata_json.hashtags || []).join(" "))}>
+                      {copiedKey === "tags" ? <Check size={16} /> : <Copy size={16} />}
                     </button>
-                  );
-                })}
-              </div>
+                    <span className="break-words">{activePost.metadata_json.hashtags.join(" ")}</span>
+                  </div>
+                )}
+                {activePost.metadata_json?.cover_prompt && (
+                  <details className="border-t border-line pt-4 text-[13px] text-ink-2">
+                    <summary className="cursor-pointer font-medium">封面配图提示词</summary>
+                    <p className="mt-2 break-words leading-6">{activePost.metadata_json.cover_prompt}</p>
+                    <button type="button" className="mt-2 text-xs text-accent-fg"
+                      onClick={() => void copyText("cover", activePost.metadata_json.cover_prompt || "")}>
+                      {copiedKey === "cover" ? "已复制" : "复制提示词"}
+                    </button>
+                  </details>
+                )}
+                {activePost.source_event_ids_json.length > 0 && (
+                  <section className="space-y-2 border-t border-line pt-4 text-[13px]">
+                    <h3 className="font-semibold text-ink">素材来源</h3>
+                    {activePost.source_event_ids_json.map((id, i) => (
+                      <Link key={id} href={`/events/${encodeURIComponent(id)}`} className="block break-words text-accent-fg hover:underline">
+                        {activePost.metadata_json?.source_titles?.[i] || `事件 #${i + 1}`}
+                      </Link>
+                    ))}
+                  </section>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-base font-semibold text-ink">选题预览</h2>
+                  {skill && <span className="text-xs text-ink-3">{skill.name}</span>}
+                </div>
+                {picked.map(ev => (
+                  <article key={ev.id} className="space-y-3 border-t border-line pt-5">
+                    <div className="flex items-center justify-between gap-2 text-xs text-ink-3">
+                      <span className="truncate">{ev.source_names?.[0] || "AI HOT"} · 热度 {Math.round(ev.heat_score)}</span>
+                      <button type="button" aria-label={`移除素材 ${ev.title_zh || ev.title}`} title="移除素材" disabled={generating}
+                        onClick={() => toggleEventPick(ev.id)} className="shrink-0 rounded-md p-1 hover:bg-subtle"><X size={16} /></button>
+                    </div>
+                    <h3 className="text-lg font-semibold leading-8 text-ink">
+                      <Link href={`/events/${ev.id}`} className="hover:text-accent-fg">{ev.title_zh || ev.title}</Link>
+                    </h3>
+                    <p className="text-[15px] leading-7 text-ink-2">{ev.summary_zh || ev.summary}</p>
+                    <div className="flex flex-wrap gap-3 text-xs text-accent-fg">
+                      {ev.entities_json?.map(ent => (
+                        <Link key={ent} href={`/entities/${encodeURIComponent(ent)}`} className="break-words hover:underline">{ent}</Link>
+                      ))}
+                    </div>
+                  </article>
+                ))}
+                {customTopic.trim() && <p className="whitespace-pre-wrap border-t border-line pt-4 text-[15px] leading-7 text-ink">{customTopic}</p>}
+                {!picked.length && !customTopic.trim() && <p className="py-12 text-center text-sm text-ink-3">尚未选择素材或填写主题</p>}
+                {extraInstruction.trim() && <p className="whitespace-pre-wrap border-l-2 border-accent/40 pl-3 text-sm text-ink-2">{extraInstruction}</p>}
+              </>
             )}
-
-            <section className="rounded-2xl border border-line bg-surface p-5 shadow-card sm:p-6">
-              {activePost ? (
-                <div className="space-y-4">
-                  {/* Top Post Toolbar */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${
-                          (PLATFORM_META[activePost.platform] || PLATFORM_META.custom).badgeClass
-                        }`}
-                      >
-                        {activePost.skill_name}
-                      </span>
-                      <span className="font-mono-num text-[11px] text-ink-3">
-                        {editContent.length} 字 · {activePost.metadata_json?.model_used || "template"} ·{" "}
-                        {formatRelativeTime(activePost.updated_at)}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <select
-                        value={editStatus}
-                        onChange={(e) => {
-                          setEditStatus(e.target.value);
-                          void handleSavePost(e.target.value);
-                        }}
-                        className="rounded-lg border border-line bg-subtle px-2 py-1 text-xs text-ink"
-                      >
-                        <option value="draft">草稿</option>
-                        <option value="ready">待发布</option>
-                        <option value="published">已发布</option>
-                        {!PUBLIC_SITE && <option value="archived">已归档知拾</option>}
-                      </select>
-
-                      <button
-                        type="button"
-                        onClick={() => void copyText("plain", `${editTitle}\n\n${toPlainPostText(editContent)}`)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1.5 text-xs font-semibold text-white hover:opacity-90"
-                        title="自动去除 Markdown 符号，适合直接粘贴发 X / 小红书 / 朋友圈"
-                      >
-                        {copiedKey === "plain" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                        {copiedKey === "plain" ? "已复制纯文本" : "复制纯文本发帖"}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void copyText("full", `# ${editTitle}\n\n${editContent}`)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-line bg-subtle px-2.5 py-1.5 text-xs font-medium text-ink hover:border-accent hover:text-accent-fg"
-                      >
-                        {copiedKey === "full" ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                        {copiedKey === "full" ? "已复制 MD" : "复制 Markdown"}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={savingPost}
-                        onClick={() => void handleSavePost()}
-                        className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-2 hover:text-ink"
-                      >
-                        <Save className="h-3.5 w-3.5" />
-                        保存
-                      </button>
-
-                      {PUBLIC_SITE ? (
-                        <button
-                          type="button"
-                          title="导出 Markdown"
-                          onClick={() => {
-                            const file = new Blob([`# ${editTitle}\n\n${editContent}`], { type: "text/markdown;charset=utf-8" });
-                            const link = document.createElement("a");
-                            link.href = URL.createObjectURL(file);
-                            link.download = `aihot-${activePost.id}.md`;
-                            link.click();
-                            URL.revokeObjectURL(link.href);
-                          }}
-                          className="rounded-lg border border-line p-1.5 text-ink-3 hover:text-accent-fg"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                        </button>
-                      ) : (
-                      <button
-                        type="button"
-                        disabled={archivingPost}
-                        onClick={() => void handleArchivePostGlean()}
-                        className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-2 hover:border-accent hover:text-accent-fg disabled:opacity-50"
-                      >
-                        <BookMarked className="h-3.5 w-3.5" />
-                        {archivingPost ? "归档中..." : "归档知拾"}
-                      </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => void handleDeletePost(activePost.id)}
-                        className="rounded-lg border border-line p-1.5 text-ink-3 hover:border-rose-400 hover:text-rose-600"
-                        title="删除稿件"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Editable Title */}
-                  <div>
-                    <label className="text-[11px] font-semibold text-ink-3">主标题（点击下方备选钩子可一键替换）</label>
-                    <input
-                      type="text"
-                      value={editTitle}
-                      onChange={(e) => setEditTitle(e.target.value)}
-                      className="font-editorial mt-1 w-full rounded-xl border border-line bg-subtle/50 px-3.5 py-2 text-lg font-bold text-ink focus:border-accent focus:bg-surface focus:outline-none"
-                    />
-                  </div>
-
-                  {/* Alternative Hooks */}
-                  {activePost.metadata_json?.hooks && activePost.metadata_json.hooks.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] font-semibold text-ink-3">备选标题：</span>
-                      {activePost.metadata_json.hooks.map((h, i) => (
-                        <button
-                          key={i}
-                          type="button"
-                          onClick={() => setEditTitle(h)}
-                          className="rounded-lg border border-line bg-subtle/80 px-2.5 py-1 text-[11px] text-ink-2 transition hover:border-accent hover:text-accent-fg"
-                        >
-                          {h}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Clean Preview / Edit Toggle */}
-                  <div>
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-[11px] font-semibold text-ink-3">正文内容</span>
-                      <div className="flex rounded-lg border border-line bg-subtle p-0.5 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setEditorMode("preview")}
-                          className={`rounded-md px-2.5 py-0.5 font-semibold transition ${
-                            editorMode === "preview" ? "bg-surface text-accent-fg shadow-sm" : "text-ink-3 hover:text-ink"
-                          }`}
-                        >
-                          成稿阅读预览
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditorMode("edit")}
-                          className={`rounded-md px-2.5 py-0.5 font-semibold transition ${
-                            editorMode === "edit" ? "bg-surface text-accent-fg shadow-sm" : "text-ink-3 hover:text-ink"
-                          }`}
-                        >
-                          编辑源码
-                        </button>
-                      </div>
-                    </div>
-
-                    {editorMode === "preview" ? (
-                      <div className="reading-prose space-y-3 rounded-xl border border-line bg-subtle/25 p-5 text-ink">
-                        {editContent.split(/\n{2,}/).map((block, idx) => {
-                          const trimmed = block.trim();
-                          if (!trimmed) return null;
-                          if (trimmed.startsWith("### ")) {
-                            return (
-                              <h4 key={idx} className="pt-2 text-sm font-bold text-accent-fg">
-                                {trimmed.replace(/^###\s+/, "")}
-                              </h4>
-                            );
-                          }
-                          if (trimmed.startsWith("## ")) {
-                            return (
-                              <h3 key={idx} className="font-editorial border-b border-line pb-1 pt-3 text-base font-bold text-ink">
-                                {trimmed.replace(/^##\s+/, "")}
-                              </h3>
-                            );
-                          }
-                          if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-                            const items = trimmed.split("\n").filter((l) => l.trim());
-                            return (
-                              <ul key={idx} className="list-disc space-y-1.5 pl-5 text-[14.5px] text-ink-2">
-                                {items.map((li, j) => (
-                                  <li key={j}>{li.replace(/^[-*]\s+/, "").replace(/\*\*(.+?)\*\*/g, "$1")}</li>
-                                ))}
-                              </ul>
-                            );
-                          }
-                          return (
-                            <p key={idx} className="whitespace-pre-line text-[15px] leading-relaxed text-ink">
-                              {trimmed.replace(/\*\*(.+?)\*\*/g, "$1")}
-                            </p>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <textarea
-                        rows={18}
-                        value={editContent}
-                        onChange={(e) => setEditContent(e.target.value)}
-                        className="reading-prose w-full rounded-xl border border-line bg-subtle/35 p-4 text-sm text-ink focus:border-accent focus:bg-surface focus:outline-none"
-                      />
-                    )}
-                  </div>
-
-                  {/* Hashtags + Cover Image Prompt */}
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    {activePost.metadata_json?.hashtags && activePost.metadata_json.hashtags.length > 0 && (
-                      <div className="rounded-xl border border-line bg-subtle/50 p-3">
-                        <div className="flex items-center justify-between text-[11px] font-bold text-ink-3">
-                          <span>推荐话题标签</span>
-                          <button
-                            type="button"
-                            onClick={() => void copyText("tags", (activePost.metadata_json.hashtags || []).join(" "))}
-                            className="text-accent-fg hover:underline"
-                          >
-                            {copiedKey === "tags" ? "已复制" : "复制标签"}
-                          </button>
-                        </div>
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {activePost.metadata_json.hashtags.map((t, i) => (
-                            <span key={i} className="rounded-md bg-surface px-2 py-0.5 text-xs font-medium text-accent-fg border border-line">
-                              {t}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {activePost.metadata_json?.cover_prompt && (
-                      <div className="rounded-xl border border-line bg-subtle/50 p-3">
-                        <div className="flex items-center justify-between text-[11px] font-bold text-ink-3">
-                          <span>封面配图 Prompt（可直接用于生图）</span>
-                          <button
-                            type="button"
-                            onClick={() => void copyText("cover", activePost.metadata_json.cover_prompt || "")}
-                            className="text-accent-fg hover:underline"
-                          >
-                            {copiedKey === "cover" ? "已复制" : "复制 Prompt"}
-                          </button>
-                        </div>
-                        <p className="mt-1.5 text-[11px] leading-relaxed text-ink-2">
-                          {activePost.metadata_json.cover_prompt}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Source Event Backlinks */}
-                  {activePost.source_event_ids_json.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3 text-[11px] text-ink-3">
-                      <span>素材溯源：</span>
-                      {activePost.source_event_ids_json.map((eid, idx) => (
-                        <Link
-                          key={eid}
-                          href={`/events/${eid}`}
-                          className="rounded-md border border-line bg-subtle px-2 py-0.5 font-medium text-ink-2 hover:text-accent-fg"
-                        >
-                          {activePost.metadata_json?.source_titles?.[idx] || `事件 #${idx + 1}`} →
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="flex min-h-[420px] flex-col items-center justify-center text-center">
-                  <PenTool className="h-9 w-9 text-accent/60" />
-                  <p className="font-editorial mt-3 text-lg font-bold text-ink">
-                    选好左侧热点素材与写作 Skill，一键生成高质感帖子
-                  </p>
-                  <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-3">
-                    系统会自动把事件全文事实、量化硬指标、GitHub README 能力与多立场开发者热评打包喂给你的 Skill，告别空洞水文。
-                  </p>
-                </div>
-              )}
-            </section>
-          </div>
+          </section>
         </div>
       ) : (
         /* ==================== TAB 2: CONFIGURABLE SKILLS CENTER ==================== */

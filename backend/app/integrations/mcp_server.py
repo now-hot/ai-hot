@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 from datetime import timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -652,10 +653,10 @@ def _tool_list_sources_health(db: Session, args: dict[str, Any]) -> dict[str, An
 def verify_mcp_bearer(authorization: str | None) -> bool:
     expected = settings.aihot_mcp_token.strip()
     if not expected:
-        return True
+        return not (settings.aihot_public_mode or settings.aihot_admin_origin)
     if not authorization or not authorization.startswith("Bearer "):
         return False
-    return authorization[7:].strip() == expected
+    return secrets.compare_digest(authorization[7:].strip().encode(), expected.encode())
 
 
 def handle_mcp_jsonrpc(db: Session, payload: Any) -> tuple[int, dict[str, Any] | None]:

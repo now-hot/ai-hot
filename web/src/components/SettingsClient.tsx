@@ -12,6 +12,11 @@ const PRESETS = [
   { id: "custom", label: "自定义 OpenAI 兼容", base_url: "", model: "" },
 ];
 
+const field = "mt-2 h-11 w-full min-w-0 rounded-xl border border-line-strong bg-surface px-3.5 text-sm text-ink placeholder:text-ink-3 transition-colors hover:border-accent focus:border-accent focus:outline-none focus:ring-4 focus:ring-accent-soft";
+const primary = "h-11 rounded-xl bg-accent px-4 text-sm font-semibold text-white shadow-[0_5px_16px_rgba(37,99,235,0.2)] transition hover:brightness-105 disabled:opacity-50";
+const secondary = "h-11 rounded-xl border border-line-strong bg-surface px-4 text-sm font-medium text-ink transition hover:border-accent hover:text-accent-fg disabled:opacity-50";
+const clear = "h-11 rounded-xl px-3 text-sm text-rose-600 transition hover:bg-rose-50 disabled:opacity-50 dark:text-rose-300 dark:hover:bg-rose-500/10";
+
 export function SettingsClient({
   initialAi,
   initialGlean,
@@ -209,33 +214,34 @@ export function SettingsClient({
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-ink">AI Provider 与知拾 (files-glean) 联动中心</h1>
-        <p className="mt-1 text-xs text-ink-2">
-          零 API Key 可完整运行采集、观点广场、多周期简报与只读 MCP；填入 DeepSeek Key 即刻启用多视角核查与中文解读。
+    <div className="mx-auto max-w-5xl pb-8 pt-4 sm:pt-8">
+      <header className="border-b border-line pb-6">
+        <p className="mb-3 text-xs font-semibold text-accent-fg">平台设置</p>
+        <h1 className="text-2xl font-bold text-ink sm:text-3xl">AI 与知拾</h1>
+        <p className="mt-3 text-sm leading-6 text-ink-2">
+          这里的配置由平台共用，与访客的个人 AI 设置相互独立。
         </p>
-      </div>
+      </header>
 
       {/* Section 1: Pluggable AI Provider */}
-      <section className="rounded-2xl border border-line bg-surface p-5 shadow-card sm:p-6">
+      <section className="border-b border-line py-7">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
+            <h2 className="flex items-center gap-2 text-lg font-semibold text-ink">
               <Sparkles className="h-4 w-4 text-accent" />
-              可插拔 AI 多视角分析引擎（BYOK）
+              平台模型
             </h2>
             <span
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+              className={`rounded-md border px-2 py-0.5 text-xs font-medium ${
                 aiEnabled && (hasApiKey || preset === "ollama")
                   ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                   : "border-line bg-subtle text-ink-3"
               }`}
             >
-              {aiEnabled && (hasApiKey || preset === "ollama") ? "已启用生效" : "未启用"}
+              {aiEnabled && (hasApiKey || preset === "ollama") ? "已启用" : "未启用"}
             </span>
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-ink">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-ink">
             <input
               type="checkbox"
               checked={aiEnabled}
@@ -245,22 +251,23 @@ export function SettingsClient({
                 setAiEnabled(checked);
                 void saveAi(false, checked);
               }}
-              className="h-4 w-4 accent-orange-600"
+              className="h-4 w-4 accent-accent"
             />
-            启用 AI 翻译、四维影响与反方视角核查（切换即保存）
+            启用翻译与事件分析（自动保存）
           </label>
         </div>
 
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="mt-5 flex flex-wrap gap-2">
           {PRESETS.map((p) => (
             <button
               key={p.id}
               type="button"
               onClick={() => selectPreset(p.id)}
-              className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+              aria-pressed={preset === p.id}
+              className={`rounded-lg border px-3 py-2 text-[13px] font-medium transition ${
                 preset === p.id
-                  ? "border-violet-400 bg-violet-50 text-violet-700 dark:border-violet-500/50 dark:bg-violet-500/15 dark:text-violet-200"
-                  : "border-line bg-subtle text-ink-2 hover:text-ink"
+                  ? "border-accent bg-accent-soft text-accent-fg"
+                  : "border-line bg-surface text-ink-2 hover:border-accent hover:text-accent-fg"
               }`}
             >
               {p.label}
@@ -268,50 +275,53 @@ export function SettingsClient({
           ))}
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div>
-            <label className="block text-[11px] font-medium text-ink-3">API Base URL</label>
+        <div className="mt-5 grid min-w-0 gap-5 sm:grid-cols-2">
+          <div className="min-w-0">
+            <label htmlFor="baseUrl" className="block text-sm font-medium text-ink-2">API Base URL</label>
             <input
               type="text"
+              id="baseUrl"
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               placeholder="https://api.deepseek.com"
-              className="mt-1 w-full rounded-xl border border-line bg-subtle px-3 py-2 text-xs text-ink focus:border-accent focus:bg-surface focus:outline-none"
+              className={field}
             />
           </div>
-          <div>
-            <label className="block text-[11px] font-medium text-ink-3">模型名称</label>
+          <div className="min-w-0">
+            <label htmlFor="model" className="block text-sm font-medium text-ink-2">模型名称</label>
             <input
               type="text"
+              id="model"
               value={model}
               onChange={(e) => setModel(e.target.value)}
               placeholder="deepseek-chat"
-              className="mt-1 w-full rounded-xl border border-line bg-subtle px-3 py-2 text-xs text-ink focus:border-accent focus:bg-surface focus:outline-none"
+              className={field}
             />
           </div>
-          <div>
-            <label className="block text-[11px] font-medium text-ink-3">
+          <div className="min-w-0 sm:col-span-2">
+            <label htmlFor="apiKey" className="block text-sm font-medium text-ink-2">
               API Key {hasApiKey ? `（已加密保存：${apiKeyPreview}）` : "（留空则仅运行零费用模式）"}
             </label>
             <input
               type="password"
+              id="apiKey"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               placeholder={hasApiKey ? "留空保持现有密钥不变" : "sk-..."}
-              className="mt-1 w-full rounded-xl border border-line bg-subtle px-3 py-2 text-xs text-ink focus:border-accent focus:bg-surface focus:outline-none"
+              className={field}
             />
           </div>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-subtle/70 px-3.5 py-2.5 text-xs">
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-4 text-[13px]">
           <label className="inline-flex cursor-pointer items-center gap-2 text-ink-2">
             <input
               type="checkbox"
               checked={autoAnalyze}
               onChange={(e) => setAutoAnalyze(e.target.checked)}
-              className="accent-violet-500"
+              className="h-4 w-4 accent-accent"
             />
-            采集入库后自动解读高优事件（默认关闭，严控费用）
+            采集后自动解读高优先级事件
           </label>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -326,27 +336,27 @@ export function SettingsClient({
                 className="font-mono-num w-20 rounded-lg border border-line bg-surface px-2 py-1 text-xs text-ink"
               />
             </label>
-            <span className="font-mono-num text-[11px] text-ink-3">
-              今日已用 <strong className="text-violet-600 dark:text-violet-300">{todayRequests}</strong>/{dailyLimit}
+            <span className="text-[13px] tabular-nums text-ink-2">
+              今日已用 <strong className="text-accent-fg">{todayRequests}</strong>/{dailyLimit}
             </span>
-            <span className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
-              Paid Fallback: 已禁用
+            <span className="text-xs text-ink-2">
+              已禁用付费回退
             </span>
           </div>
         </div>
 
         {aiStatus && (
-          <div className="mt-3 rounded-xl border border-violet-300 bg-violet-50 px-3.5 py-2 text-xs text-violet-800 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-200">
+          <div role="status" className="mt-4 break-words rounded-lg bg-subtle px-4 py-3 text-sm text-ink-2">
             {aiStatus}
           </div>
         )}
 
-        <div className="mt-4 flex flex-wrap items-center gap-2.5">
+        <div className="mt-6 flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             disabled={aiBusy}
             onClick={() => saveAi(false)}
-            className="rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+            className={primary}
           >
             保存 AI 配置
           </button>
@@ -354,24 +364,24 @@ export function SettingsClient({
             type="button"
             disabled={aiBusy}
             onClick={testAi}
-            className="rounded-xl border border-line bg-subtle px-3.5 py-2 text-xs font-medium text-ink hover:border-line-strong"
+            className={secondary}
           >
-            测试模型连通性
+            测试连接
           </button>
           <button
             type="button"
             disabled={aiBusy}
             onClick={analyzePending}
-            className="rounded-xl border border-violet-300 bg-violet-50 px-3.5 py-2 text-xs font-medium text-violet-700 hover:bg-violet-100 dark:border-violet-500/35 dark:bg-violet-500/10 dark:text-violet-200"
+            className={secondary}
           >
-            批量分析 Top 5 未解读事件
+            分析 5 条待处理事件
           </button>
           {hasApiKey && (
             <button
               type="button"
               disabled={aiBusy}
               onClick={() => saveAi(true)}
-              className="rounded-xl border border-rose-300 px-3 py-2 text-xs text-rose-600 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/10"
+              className={clear}
             >
               清除已存密钥
             </button>
@@ -380,12 +390,12 @@ export function SettingsClient({
       </section>
 
       {/* Section 2: Bidirectional files-glean MCP Integration */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="rounded-2xl border border-line bg-surface p-5 shadow-card">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-accent-fg">
-              <PlugZap className="h-4 w-4" />
-              方向 1：在知拾 AI 对话中实时查询新闻与观点
+      <div className="grid min-w-0 divide-y divide-line lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+        <section className="min-w-0 py-7 lg:pr-8">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-lg font-semibold text-ink">
+              <PlugZap className="h-4 w-4 text-accent-fg" />
+              知拾实时查询
             </h2>
             <button
               type="button"
@@ -394,77 +404,79 @@ export function SettingsClient({
                 setCopiedSnippet(true);
                 setTimeout(() => setCopiedSnippet(false), 1800);
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-line bg-subtle px-2 py-1 text-[11px] text-ink hover:border-line-strong"
+              className="inline-flex h-9 items-center gap-2 rounded-lg px-2 text-[13px] font-medium text-accent-fg hover:bg-accent-soft"
             >
               {copiedSnippet ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
               {copiedSnippet ? "已复制" : "复制白名单"}
             </button>
           </div>
-          <p className="mt-2 text-xs leading-relaxed text-ink-2">
-            本引擎已内置 6 个严格兼容知拾 <code className="rounded bg-subtle px-1 py-0.5 text-ink">mcp-client.ts</code> 的只读工具（含最新 <code className="rounded bg-subtle px-1 py-0.5 text-ink">get_community_discourse</code> 观点热评工具）。加入知拾 <code className="text-accent-fg">MCP_ALLOWED_SERVERS</code> 即可一键接入。
+          <p className="mt-3 break-words text-[13px] leading-6 text-ink-2">
+            只读 MCP 工具 · <code className="text-ink">MCP_ALLOWED_SERVERS</code>
           </p>
-          <pre className="mt-3 overflow-auto rounded-xl border border-line bg-subtle p-3 font-mono text-[11px] text-ink">
+          <pre className="mt-4 overflow-auto rounded-lg bg-subtle p-4 font-mono text-xs leading-5 text-ink">
             {mcpSnippet}
           </pre>
         </section>
 
-        <section className="rounded-2xl border border-line bg-surface p-5 shadow-card">
-          <div className="flex items-center justify-between">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
-              <BookMarked className="h-4 w-4" />
-              方向 2：一键归档简报/事件到知拾文档库
+        <section className="min-w-0 py-7 lg:pl-8">
+          <div className="flex flex-wrap items-center justify-between">
+            <h2 className="flex items-center gap-2 text-lg font-semibold text-ink">
+              <BookMarked className="h-4 w-4 text-accent-fg" />
+              归档至知拾
             </h2>
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
               <input
                 type="checkbox"
                 checked={gleanEnabled}
                 onChange={(e) => setGleanEnabled(e.target.checked)}
-                className="accent-emerald-500"
+                className="h-4 w-4 accent-accent"
               />
               启用归档
             </label>
           </div>
-          <p className="mt-2 text-xs leading-relaxed text-ink-2">
-            在知拾「设置 → MCP 工具 → 对外写入文件」生成写入令牌（<code className="rounded bg-subtle px-1 py-0.5 text-ink">fgmcp_...</code>），填入下方即可通过 <code className="rounded bg-subtle px-1 py-0.5 text-ink">/api/mcp/write</code> 幂等归档与更新文档。
+          <p className="mt-3 break-words text-[13px] leading-6 text-ink-2">
+            简报与事件归档 · <code className="text-ink">/api/mcp/write</code>
           </p>
 
-          <div className="mt-4 space-y-3">
-            <div>
-              <label className="block text-[11px] font-medium text-ink-3">知拾站点地址</label>
+          <div className="mt-4 space-y-5">
+            <div className="min-w-0">
+              <label htmlFor="gleanUrl" className="block text-sm font-medium text-ink-2">知拾站点地址</label>
               <input
                 type="text"
+                id="gleanUrl"
                 value={gleanUrl}
                 onChange={(e) => setGleanUrl(e.target.value)}
                 placeholder="https://files.toolscc.cn 或 http://127.0.0.1:3001"
-                className="mt-1 w-full rounded-xl border border-line bg-subtle px-3 py-2 text-xs text-ink focus:border-accent focus:bg-surface focus:outline-none"
+                className={field}
               />
             </div>
-            <div>
-              <label className="block text-[11px] font-medium text-ink-3">
+            <div className="min-w-0">
+              <label htmlFor="gleanToken" className="block text-sm font-medium text-ink-2">
                 知拾 MCP 写入令牌 {hasGleanToken ? `（已保存：${gleanTokenPreview}）` : ""}
               </label>
               <input
                 type="password"
+                id="gleanToken"
                 value={gleanToken}
                 onChange={(e) => setGleanToken(e.target.value)}
                 placeholder={hasGleanToken ? "留空保持现有令牌不变" : "fgmcp_..."}
-                className="mt-1 w-full rounded-xl border border-line bg-subtle px-3 py-2 text-xs text-ink focus:border-accent focus:bg-surface focus:outline-none"
+                className={field}
               />
             </div>
           </div>
 
           {gleanStatus && (
-            <div className="mt-3 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+            <div role="status" className="mt-4 break-words rounded-lg bg-subtle px-4 py-3 text-sm text-ink-2">
               {gleanStatus}
             </div>
           )}
 
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-6 flex flex-wrap gap-2.5">
             <button
               type="button"
               disabled={gleanBusy}
               onClick={() => saveGlean(false)}
-              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              className={primary}
             >
               保存知拾配置
             </button>
@@ -472,16 +484,16 @@ export function SettingsClient({
               type="button"
               disabled={gleanBusy}
               onClick={testGlean}
-              className="rounded-xl border border-line bg-subtle px-3.5 py-2 text-xs font-medium text-ink hover:border-line-strong"
+              className={secondary}
             >
-              测试知拾握手
+              测试连接
             </button>
             {hasGleanToken && (
               <button
                 type="button"
                 disabled={gleanBusy}
                 onClick={() => saveGlean(true)}
-                className="rounded-xl border border-rose-300 px-3 py-2 text-xs text-rose-600 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/10"
+                className={clear}
               >
                 清除令牌
               </button>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePageNavigation } from "@/components/PageNavigation";
 import {
   Activity,
   ArrowUpRight,
@@ -13,7 +13,9 @@ import {
   Radio,
   Search,
   Settings2,
-  Sparkles,
+  LoaderCircle,
+  Newspaper,
+  RefreshCw,
   X,
 } from "lucide-react";
 import { apiFetch, PUBLIC_SITE } from "@/lib/api";
@@ -25,207 +27,165 @@ interface CommandResult {
 }
 
 const QUICK_ROUTES = [
-  { href: "/", label: "今日双屏情报台", desc: "分屏精读、快捷键 J/K 切换", icon: Radio },
-  { href: "/repos", label: "GitHub 开源项目深挖", desc: "Trending + README 核心拆解与实测关联", icon: GitBranch },
-  { href: "/discourse", label: "观点热议与热评广场", desc: "多立场开发者实测与 HN 深度评论", icon: MessageSquareText },
-  { href: "/studio", label: "AI 内容工坊 & Skills", desc: PUBLIC_SITE ? "写作模板与本地稿件" : "按自定义 Skill 一键生成 X/公众号/小红书/短视频帖子", icon: PenTool },
-  { href: "/graph", label: "AI 行业知识图谱", desc: "实体共现网络与事件-观点联动", icon: Network },
-  { href: "/digest", label: "多周期行业简报", desc: "4h / 每日 / 每周 Markdown 简报", icon: FileText },
-  { href: "/sources", label: "信源主题包与健康监控", desc: PUBLIC_SITE ? "信源与采集状态" : "51 个免费信源与延迟指标", icon: Activity },
-  { href: "/settings", label: "AI 模型与知拾 MCP", desc: "DeepSeek BYOK 与双向知识库联动", icon: Settings2, privateOnly: true },
-].filter((route) => !PUBLIC_SITE || !route.privateOnly);
+  { href: "/", label: "今日情报", icon: Radio },
+  { href: "/repos", label: "开源热榜", icon: GitBranch },
+  { href: "/discourse", label: "社区热议", icon: MessageSquareText },
+  { href: "/graph", label: "知识图谱", icon: Network },
+  { href: "/digest", label: "情报简报", icon: FileText },
+  { href: "/studio", label: "发帖工坊", icon: PenTool },
+  { href: "/sources", label: "信源监控", icon: Activity, privateOnly: true },
+  { href: "/settings", label: PUBLIC_SITE ? "个人 AI" : "平台设置", icon: Settings2 },
+].filter(route => !PUBLIC_SITE || !route.privateOnly);
 
-export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const router = useRouter();
-  const inputRef = useRef<HTMLInputElement>(null);
+export function CommandPalette({ onClose }: { onClose: () => void }) {
+  const router = usePageNavigation();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const [q, setQ] = useState("");
   const [results, setResults] = useState<CommandResult | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const term = q.trim();
 
   useEffect(() => {
-    if (!open) {
-      setQ("");
-      return;
-    }
-    setTimeout(() => inputRef.current?.focus(), 30);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      setLoading(true);
-      try {
-        const res = await apiFetch(`/api/search/command?q=${encodeURIComponent(q.trim())}`, { cache: "no-store" });
-        if (!cancelled && res.ok) {
-          setResults(await res.json());
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }, q.trim() ? 180 : 0);
+    const element = dialog.current!;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    element.showModal();
+    input.current?.focus();
     return () => {
-      cancelled = true;
-      clearTimeout(timer);
+      element.close();
+      document.body.style.overflow = overflow;
     };
-  }, [open, q]);
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  if (!open) return null;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await apiFetch(`/api/search/command?q=${encodeURIComponent(term)}`, { cache: "no-store", signal });
+        if (!res.ok) throw new Error();
+        const data: CommandResult = await res.json();
+        if (!signal.aborted) setResults(data);
+      } catch {
+        if (!signal.aborted) setFailed(true);
+      }
+    }, term ? 180 : 0);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [term, retry]);
 
   function go(href: string) {
     onClose();
     router.push(href);
   }
 
+  const routes = QUICK_ROUTES.filter(route => route.label.toLowerCase().includes(term.toLowerCase()));
+  const empty = results && !routes.length && !results.entities.length && !results.events.length && !results.discourse.length;
+  const row = "flex w-full min-w-0 items-center gap-3 rounded-md px-2.5 py-2.5 text-left text-[13px] font-medium text-ink hover:bg-subtle focus-visible:bg-accent-soft focus-visible:text-accent-fg";
+  const heading = "mb-1 px-2.5 text-xs font-medium text-ink-3";
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-[11vh] backdrop-blur-sm"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-2xl overflow-hidden rounded-2xl border border-line-strong bg-surface shadow-elevated"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
-          <Search className="h-4 w-4 text-ink-3" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="全局检索新闻事件、GitHub 开源项目、观点热评、公司/模型实体..."
-            className="flex-1 bg-transparent text-sm text-ink placeholder:text-ink-3 focus:outline-none"
-          />
-          {loading && <span className="text-[11px] text-ink-3">检索中...</span>}
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-ink-3 hover:bg-subtle hover:text-ink"
-            aria-label="关闭"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="max-h-[62vh] overflow-y-auto p-3 space-y-4">
-          {/* Matched Entities */}
-          {results?.entities && results.entities.length > 0 && (
-            <div>
-              <div className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-3">
-                实体档案
-              </div>
-              <div className="flex flex-wrap gap-1.5 px-2">
-                {results.entities.map((ent) => (
-                  <button
-                    key={ent.name}
-                    type="button"
-                    onClick={() => go(`/entities/${encodeURIComponent(ent.name)}`)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-subtle px-2.5 py-1 text-xs font-medium text-ink transition hover:border-accent hover:bg-accent-soft hover:text-accent-fg"
-                  >
-                    <Sparkles className="h-3 w-3 text-accent" />
-                    <span>{ent.name}</span>
-                    <span className="font-mono-num text-[10px] text-ink-3">{ent.count}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Matched Events */}
-          {results?.events && results.events.length > 0 && (
-            <div>
-              <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-3">
-                {q.trim() ? "匹配热点事件" : "当前最热事件"}
-              </div>
-              <div className="space-y-0.5">
-                {results.events.map((ev) => (
-                  <button
-                    key={ev.id}
-                    type="button"
-                    onClick={() => go(`/events/${ev.id}`)}
-                    className="flex w-full items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-subtle"
-                  >
-                    <span className="line-clamp-1 text-sm font-medium text-ink">{ev.title_zh}</span>
-                    <span className="font-mono-num shrink-0 text-[11px] text-accent-fg">
-                      热度 {Math.round(ev.heat_score)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Matched Community Discourse */}
-          {results?.discourse && results.discourse.length > 0 && (
-            <div>
-              <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-3">
-                社区观点与热评
-              </div>
-              <div className="space-y-0.5">
-                {results.discourse.map((d) => (
-                  <a
-                    key={d.id}
-                    href={d.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={onClose}
-                    className="flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 transition hover:bg-subtle"
-                  >
-                    <span className="line-clamp-1 text-xs font-medium text-ink">{d.title_zh}</span>
-                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-ink-3">
-                      {d.source_name}
-                      <ArrowUpRight className="h-3 w-3" />
-                    </span>
-                  </a>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Quick Navigation */}
-          {!q.trim() && (
-            <div>
-              <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-3">
-                快速跳转工作区
-              </div>
-              <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-                {QUICK_ROUTES.map(({ href, label, desc, icon: Icon }) => (
-                  <button
-                    key={href}
-                    type="button"
-                    onClick={() => go(href)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-subtle"
-                  >
-                    <Icon className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-                    <div>
-                      <div className="text-xs font-semibold text-ink">{label}</div>
-                      <div className="text-[11px] text-ink-3">{desc}</div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center justify-between border-t border-line bg-subtle/50 px-4 py-2 text-[11px] text-ink-3">
-          <div className="flex items-center gap-3">
-            <span><kbd className="kbd-key">J</kbd> / <kbd className="kbd-key">K</kbd> 切换情报</span>
-            <span><kbd className="kbd-key">S</kbd> 收藏</span>
-            <span><kbd className="kbd-key">M</kbd> 已读</span>
-          </div>
-          <span><kbd className="kbd-key">ESC</kbd> 关闭</span>
-        </div>
+    <dialog ref={dialog} aria-label="全局搜索"
+      className="fixed inset-x-0 bottom-auto top-[8dvh] mx-auto my-0 w-[calc(100%-2rem)] max-w-2xl overflow-hidden rounded-lg border border-line bg-surface text-ink shadow-elevated backdrop:bg-black/35"
+      onCancel={onClose}
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      onKeyDown={e => {
+        if (e.nativeEvent.isComposing || !list.current) return;
+        const options = Array.from(list.current.querySelectorAll<HTMLElement>("button, a"));
+        const index = options.indexOf(document.activeElement as HTMLElement);
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const next = index + (e.key === "ArrowDown" ? 1 : -1);
+          if (index === -1 && e.key === "ArrowUp") options.at(-1)?.focus();
+          else (options[next] ?? input.current)?.focus();
+        } else if (e.target === input.current && e.key === "Enter" && term) {
+          e.preventDefault();
+          options[0]?.click();
+        }
+      }}>
+      <div className="flex items-center gap-2.5 border-b border-line px-3 py-2 sm:pl-5">
+        <Search size={18} className="shrink-0 text-ink-3" />
+        <input ref={input} type="text" maxLength={120} value={q} aria-label="全局搜索关键词"
+          onChange={e => {
+            if (term !== e.target.value.trim()) {
+              setResults(null);
+              setFailed(false);
+              list.current?.scrollTo({ top: 0 });
+            }
+            setQ(e.target.value);
+          }}
+          placeholder="搜索事件、实体、观点或页面"
+          className="h-10 min-w-0 flex-1 bg-transparent text-sm placeholder:text-ink-3 focus:outline-none" />
+        {!results && !failed && <LoaderCircle aria-label="检索中" size={16} className="shrink-0 animate-spin text-accent-fg" />}
+        <button type="button" onClick={onClose} className="tool-button" aria-label="关闭搜索" title="关闭搜索"><X size={18} /></button>
       </div>
-    </div>
+      <div ref={list} className="max-h-[min(68dvh,630px)] space-y-4 overflow-y-auto overscroll-contain p-3">
+        {routes.length > 0 && (
+          <section>
+            <h2 className={heading}>快速访问</h2>
+            <div className="grid grid-cols-2 sm:grid-cols-4">
+              {routes.map(({ href, label, icon: Icon }) => (
+                <button key={href} type="button" onClick={() => go(href)} className={row}>
+                  <Icon size={16} className="shrink-0 text-accent-fg" />{label}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+        {failed && (
+          <div role="alert" className="flex items-center justify-center gap-3 py-6 text-sm text-ink-2">
+            搜索暂时不可用
+            <button type="button" className="flex items-center gap-1 text-accent-fg" onClick={() => {
+              setFailed(false);
+              setRetry(n => n + 1);
+              input.current?.focus();
+            }}><RefreshCw size={14} />重试</button>
+          </div>
+        )}
+        {empty && <p role="status" className="py-8 text-center text-sm text-ink-3">没有找到相关内容</p>}
+        {!!results?.entities.length && (
+          <section>
+            <h2 className={heading}>实体档案</h2>
+            <div className="grid grid-cols-2 sm:grid-cols-3">
+              {results.entities.map(ent => (
+                <button key={ent.name} type="button" onClick={() => go(`/entities/${encodeURIComponent(ent.name)}`)} className={row}>
+                  <span className="truncate">{ent.name}</span>
+                  <span className="text-xs tabular-nums text-ink-3">{ent.count}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+        {!!results?.events.length && (
+          <section>
+            <h2 className={heading}>{term ? "相关事件" : "热门事件"}</h2>
+            {results.events.map(ev => (
+              <button key={ev.id} type="button" onClick={() => go(`/events/${ev.id}`)} className={row}>
+                <Newspaper size={15} className="shrink-0 text-ink-3" />
+                <span className="line-clamp-2 flex-1 break-words">{ev.title_zh}</span>
+                <span className="hidden shrink-0 text-xs font-normal tabular-nums text-ink-3 sm:block">热度 {Math.round(ev.heat_score)}</span>
+              </button>
+            ))}
+          </section>
+        )}
+        {!!results?.discourse.length && (
+          <section>
+            <h2 className={heading}>社区热议</h2>
+            {results.discourse.map(d => (
+              <a key={d.id} href={d.url} target="_blank" rel="noreferrer" onClick={onClose} className={row}>
+                <span className="line-clamp-2 flex-1 break-words">{d.title_zh}</span>
+                <span className="max-w-[30%] truncate text-xs text-ink-3">{d.source_name}</span>
+                <ArrowUpRight size={14} className="shrink-0 text-ink-3" />
+              </a>
+            ))}
+          </section>
+        )}
+      </div>
+    </dialog>
   );
 }

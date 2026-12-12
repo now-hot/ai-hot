@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import timedelta
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_, select
@@ -16,6 +15,7 @@ from app.models import Event, EventItem, GleanArchive, RawItem, Source
 from app.pipeline.clustering import compute_event_similarity, find_related_discussions, merge_events, split_item_from_event
 from app.pipeline.digest import build_event_markdown
 from app.pipeline.insight_engine import enrich_event_deep_brief
+from app.routers.admin_auth import guest_access
 from app.schemas import (
     EventCardOut,
     EventDetailOut,
@@ -29,7 +29,7 @@ from app.schemas import (
 router = APIRouter(prefix="/api/events", tags=["events"])
 
 
-def _serialize_event_card(ev: Event) -> EventCardOut:
+def _serialize_event_card(ev: Event, *, guest: bool = False) -> EventCardOut:
     source_names: list[str] = []
     seen: set[str] = set()
     has_repo = bool((ev.deep_brief_json or {}).get("repo_intel")) if isinstance(ev.deep_brief_json, dict) else False
@@ -54,8 +54,8 @@ def _serialize_event_card(ev: Event) -> EventCardOut:
         category=ev.category,
         content_kind=ev.content_kind or "news",
         credibility_status=ev.credibility_status,
-        bookmarked=bool(ev.bookmarked),
-        is_read=bool(ev.is_read),
+        bookmarked=not guest and bool(ev.bookmarked),
+        is_read=not guest and bool(ev.is_read),
         importance_score=ev.importance_score,
         heat_score=ev.heat_score,
         source_count=ev.source_count,
@@ -145,12 +145,13 @@ def _serialize_archive(arc: GleanArchive | None) -> dict | None:
 def get_radar_overview(
     hours: int = Query(default=48, ge=6, le=336),
     db: Session = Depends(get_db),
+    guest: bool = Depends(guest_access),
 ):
     now = utc_now()
     cutoff_24h = now - timedelta(hours=24)
     cutoff_window = now - timedelta(hours=hours)
 
-    total_sources = db.scalar(select(func.count(Source.id)).where(Source.enabled.is_(True))) or 0
+    total_sources = 0 if guest else db.scalar(select(func.count(Source.id)).where(Source.enabled.is_(True))) or 0
     items_24h = db.scalar(select(func.count(RawItem.id)).where(RawItem.first_seen_at >= cutoff_24h)) or 0
     total_items = db.scalar(select(func.count(RawItem.id))) or 0
     total_events = db.scalar(select(func.count(Event.id))) or 0
@@ -164,7 +165,7 @@ def get_radar_overview(
     )
     ai_analyzed_events = db.scalar(select(func.count(Event.id)).where(Event.ai_processed_at.is_not(None))) or 0
     discourse_count = db.scalar(select(func.count(RawItem.id)).where(RawItem.content_kind == "discourse")) or 0
-    bookmarked_count = db.scalar(select(func.count(Event.id)).where(Event.bookmarked.is_(True))) or 0
+    bookmarked_count = 0 if guest else db.scalar(select(func.count(Event.id)).where(Event.bookmarked.is_(True))) or 0
 
     window_events = (
         db.scalars(
@@ -189,7 +190,7 @@ def get_radar_overview(
         )
 
     diverse_top = _apply_source_diversity(list(window_events), max_per_source=2, head_window=5)
-    top_events = [_serialize_event_card(ev) for ev in diverse_top[:5]]
+    top_events = [_serialize_event_card(ev, guest=guest) for ev in diverse_top[:5]]
     top_ids = {ev.id for ev in top_events}
 
     rising_sorted = sorted(window_events, key=lambda e: (e.heat_score, e.source_count, e.last_activity_at), reverse=True)
@@ -197,7 +198,7 @@ def get_radar_overview(
     rising_candidates = [ev for ev in rising_diverse if ev.id not in top_ids][:3]
     if len(rising_candidates) < 3:
         rising_candidates = rising_diverse[:3]
-    rising_events = [_serialize_event_card(ev) for ev in rising_candidates]
+    rising_events = [_serialize_event_card(ev, guest=guest) for ev in rising_candidates]
 
     discourse_rows = (
         db.scalars(
@@ -232,7 +233,6 @@ def get_radar_overview(
             entity_counts[ent] += 1
     hot_entities = [{"name": name, "count": count} for name, count in entity_counts.most_common(12)]
 
-    ai_cfg = load_ai_config(db)
 
     return RadarOverviewOut(
         stats={
@@ -249,7 +249,7 @@ def get_radar_overview(
         rising_events=rising_events,
         hot_discussions=hot_discussions,
         hot_entities=hot_entities,
-        ai_enabled=ai_cfg.is_ready,
+        ai_enabled=not guest and load_ai_config(db).is_ready,
     )
 
 
@@ -267,7 +267,10 @@ def list_events(
     limit: int = Query(default=30, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
+    guest: bool = Depends(guest_access),
 ):
+    if guest:
+        unread_only = bookmarked_only = False
     stmt = select(Event).options(
         selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source)
     )
@@ -310,7 +313,7 @@ def list_events(
             for ev in rows
             if any(ent_lower == str(e).lower() or ent_lower in str(e).lower() for e in (ev.entities_json or []))
         ]
-        return [_serialize_event_card(ev) for ev in filtered[offset : offset + limit]]
+        return [_serialize_event_card(ev, guest=guest) for ev in filtered[offset : offset + limit]]
 
     # When browsing the unfiltered first page by heat/importance, apply a light per-source diversity cap
     use_diversity = (
@@ -326,7 +329,7 @@ def list_events(
         rows = _apply_source_diversity(list(pool), max_per_source=2, head_window=min(12, limit))[:limit]
     else:
         rows = db.scalars(stmt.offset(offset).limit(limit)).all()
-    return [_serialize_event_card(ev) for ev in rows]
+    return [_serialize_event_card(ev, guest=guest) for ev in rows]
 
 
 @router.get("/entities/{entity_name}")
@@ -335,6 +338,7 @@ def get_entity_profile(
     days: int = Query(default=30, ge=1, le=365),
     limit: int = Query(default=40, ge=1, le=100),
     db: Session = Depends(get_db),
+    guest: bool = Depends(guest_access),
 ):
     cutoff = utc_now() - timedelta(days=days)
     candidates = (
@@ -367,7 +371,7 @@ def get_entity_profile(
         "total_events": len(matched),
         "verified_events": verified_count,
         "distinct_sources": len(source_set),
-        "events": [_serialize_event_card(ev).model_dump() for ev in matched],
+        "events": [_serialize_event_card(ev, guest=guest).model_dump() for ev in matched],
     }
 
 
@@ -377,7 +381,7 @@ def merge_two_events(payload: EventMergeRequest, db: Session = Depends(get_db)):
         merged = merge_events(db, payload.target_event_id, payload.source_event_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return get_event_detail(merged.id, db)
+    return get_event_detail(merged.id, db, guest=False)
 
 
 @router.post("/{event_id}/split/{raw_item_id}")
@@ -394,7 +398,7 @@ def split_event_item(event_id: str, raw_item_id: str, db: Session = Depends(get_
     }
 
 
-def _find_related_events_and_repos(db: Session, ev: Event, limit_events: int = 5, limit_repos: int = 4):
+def _find_related_events_and_repos(db: Session, ev: Event, *, guest: bool, limit_events: int = 5, limit_repos: int = 4):
     cutoff = utc_now() - timedelta(days=14)
     candidates = (
         db.scalars(
@@ -451,13 +455,13 @@ def _find_related_events_and_repos(db: Session, ev: Event, limit_events: int = 5
 
     scored_events.sort(key=lambda pair: pair[0], reverse=True)
     return (
-        [_serialize_event_card(c) for _s, c in scored_events[:limit_events]],
+        [_serialize_event_card(c, guest=guest) for _s, c in scored_events[:limit_events]],
         related_repos[:limit_repos],
     )
 
 
 @router.get("/{event_id}", response_model=EventDetailOut)
-def get_event_detail(event_id: str, db: Session = Depends(get_db)):
+def get_event_detail(event_id: str, db: Session = Depends(get_db), guest: bool = Depends(guest_access)):
     ev = db.scalar(
         select(Event)
         .where(or_(Event.id == event_id, Event.slug == event_id))
@@ -466,11 +470,7 @@ def get_event_detail(event_id: str, db: Session = Depends(get_db)):
     if ev is None:
         raise HTTPException(status_code=404, detail="Event not found")
 
-    return _event_detail(db, ev, include_archive=True)
-
-
-def _event_detail(db: Session, ev: Event, *, include_archive: bool) -> EventDetailOut:
-    card = _serialize_event_card(ev)
+    card = _serialize_event_card(ev, guest=guest)
     timeline: list[EventTimelineItemOut] = []
     sorted_links = sorted(
         ev.item_links,
@@ -488,10 +488,10 @@ def _event_detail(db: Session, ev: Event, *, include_archive: bool) -> EventDeta
         )
 
     related_discourse = [_serialize_raw_item(d) for d in find_related_discussions(db, ev, limit=6)]
-    related_events, related_repos = _find_related_events_and_repos(db, ev, limit_events=5, limit_repos=4)
+    related_events, related_repos = _find_related_events_and_repos(db, ev, guest=guest)
 
     arc = None
-    if include_archive:
+    if not guest:
         arc = db.scalar(
             select(GleanArchive).where(GleanArchive.target_type == "event", GleanArchive.target_key == ev.id)
         )
@@ -505,45 +505,6 @@ def _event_detail(db: Session, ev: Event, *, include_archive: bool) -> EventDeta
     )
 
 
-def _public_event(event_id: str, db: Session = Depends(get_db)) -> Event:
-    ev = db.get(Event, event_id)
-    if ev is None:
-        raise HTTPException(status_code=404, detail="Event not found")
-    return ev
-
-
-@router.post("/{event_id}/public-analysis", response_model=EventDetailOut, response_model_exclude={"glean_archive"})
-async def public_event_analysis(ev: Event = Depends(_public_event), db: Session = Depends(get_db)):
-    if not ev.ai_analysis_json:
-        try:
-            cfg = load_ai_config(db)
-            if (
-                cfg.is_ready and cfg.provider_preset == "ollama" and not cfg.api_key
-                and urlsplit(cfg.base_url).hostname in {"localhost", "127.0.0.1", "::1"}
-                and "cloud" not in cfg.model.lower()
-            ):
-                await analyze_event_with_ai(db, ev.id, cfg=cfg)
-        except Exception:
-            db.rollback()
-        if not ev.ai_analysis_json and not ev.deep_brief_json:
-            brief = await enrich_event_deep_brief(db, ev, fetch_remote=False)
-            # A local rule brief must not suppress the first explicit remote enrichment.
-            ev.deep_brief_json = {**brief, "local_only": True}
-            db.commit()
-    return _event_detail(db, ev, include_archive=False)
-
-
-@router.post("/{event_id}/public-enrich", response_model=EventDetailOut, response_model_exclude={"glean_archive"})
-async def public_event_enrich(ev: Event = Depends(_public_event), db: Session = Depends(get_db)):
-    if not ev.deep_brief_json or ev.deep_brief_json.get("local_only"):
-        try:
-            await enrich_event_deep_brief(db, ev, fetch_remote=True)
-        except Exception as exc:
-            db.rollback()
-            raise HTTPException(status_code=503, detail="Event enrichment unavailable") from exc
-    return _event_detail(db, ev, include_archive=False)
-
-
 @router.post("/{event_id}/enrich-deep", response_model=EventDetailOut)
 async def trigger_event_deep_enrichment(event_id: str, db: Session = Depends(get_db)):
     """On-demand zero-key full-article, GitHub README & multi-stance community opinion deep enrichment."""
@@ -555,7 +516,7 @@ async def trigger_event_deep_enrichment(event_id: str, db: Session = Depends(get
     if ev is None:
         raise HTTPException(status_code=404, detail="Event not found")
     await enrich_event_deep_brief(db, ev, fetch_remote=True)
-    return get_event_detail(ev.id, db)
+    return get_event_detail(ev.id, db, guest=False)
 
 
 @router.patch("/{event_id}/state", response_model=EventCardOut)
@@ -584,7 +545,7 @@ async def trigger_event_ai_analysis(event_id: str, db: Session = Depends(get_db)
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return get_event_detail(event_id, db)
+    return get_event_detail(event_id, db, guest=False)
 
 
 @router.post("/{event_id}/archive-glean")

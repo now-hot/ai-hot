@@ -185,14 +185,10 @@ export function SourcesClient({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-line bg-surface p-5 shadow-card sm:flex-row sm:items-center">
+      <div className="page-heading">
         <div>
-          <h1 className="text-xl font-bold text-ink">信源主题包与健康监控台</h1>
-          {!PUBLIC_SITE && (
-            <p className="mt-1 text-xs text-ink-2">
-              借鉴 ClawFeed Source Packs：一键启停主题信源包，支持自定义添加 RSS / GitHub / Lobste.rs / Dev.to / 官网监控
-            </p>
-          )}
+          <div className="text-xs font-semibold text-accent-fg">平台管理</div>
+          <h1 className="mt-2 text-[26px] font-bold leading-tight text-ink">信源监控</h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

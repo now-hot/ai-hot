@@ -1,298 +1,228 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
-import { ArrowUpRight, MessageSquare, MessageSquareText, PenTool, Search, ThumbsUp } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { PageLink as Link } from "@/components/PageNavigation";
+import {
+  ArrowRight, ArrowUpRight, ChevronDown, Languages, LoaderCircle, MessageSquare, PenLine,
+  RefreshCw, Search, ThumbsUp,
+} from "lucide-react";
 import { apiFetch, CREDIBILITY_META, STANCE_META, formatRelativeTime } from "@/lib/api";
-import type { DiscourseResponse } from "@/lib/types";
+import type { DiscoursePost, DiscourseResponse } from "@/lib/types";
 
-export function DiscourseClient({ initialData }: { initialData: DiscourseResponse }) {
-  const [data, setData] = useState<DiscourseResponse>(initialData);
+const compactCount = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
+
+function Discussion({ post }: { post: DiscoursePost }) {
+  const [original, setOriginal] = useState(false);
+  const translated = (post.title_zh && post.title_zh !== post.title)
+    || (post.excerpt_zh && post.excerpt_zh !== post.excerpt)
+    || post.top_comments.some(c => c.text_zh && c.text_zh !== c.text);
+  const topic = post.source_slug === "xbangdan-topics";
+
+  return (
+    <article className="min-w-0 space-y-4 break-words pb-6">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-ink-3">
+        <span className="hidden font-medium text-accent-fg lg:block">{post.source_name}</span>
+        {post.author && <span className="break-all">@{post.author}</span>}
+        <span className="hidden lg:block">{formatRelativeTime(post.published_at)}</span>
+        {!!post.reading_time_minutes && <span>{post.reading_time_minutes} 分钟阅读</span>}
+        {translated && (
+          <button type="button" className="ml-auto flex items-center gap-1 font-medium text-ink-2 hover:text-accent-fg"
+            aria-pressed={original} onClick={() => setOriginal(!original)}>
+            <Languages size={15} />{original ? "看译文" : "看原文"}
+          </button>
+        )}
+      </div>
+      <h2 className={`text-lg font-bold leading-snug text-ink sm:text-xl ${original && post.title_zh !== post.title ? "" : "hidden lg:block"}`}>
+        <a href={post.canonical_url} target="_blank" rel="noreferrer" className="hover:text-accent-fg">
+          {(!original && post.title_zh) || post.title}
+        </a>
+      </h2>
+      {(post.excerpt_zh || post.excerpt) && (
+        <p className="whitespace-pre-line text-sm leading-7 text-ink-2">{(original && post.excerpt) || post.excerpt_zh || post.excerpt}</p>
+      )}
+      {post.entities.length > 0 && (
+        <div className="flex flex-wrap gap-x-3 gap-y-2 text-xs text-ink-3">
+          {post.entities.map(ent => (
+            <Link key={ent} href={`/entities/${encodeURIComponent(ent)}`} className="hover:text-accent-fg">#{ent}</Link>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 text-[13px] font-medium text-accent-fg">
+        {post.event_id && <>
+          <Link href={`/events/${post.event_id}`} className="inline-flex items-center gap-1 hover:underline">
+            深度精读 <ArrowRight size={14} />
+          </Link>
+          <Link href={`/studio?event=${encodeURIComponent(post.event_id)}&skill=x-growth-content-engine`}
+            className="inline-flex items-center gap-1 hover:underline"><PenLine size={14} />借观点写帖</Link>
+        </>}
+        {post.discussion_url && post.discussion_url !== post.canonical_url && (
+          <a href={post.discussion_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-ink-2 hover:text-accent-fg">
+            {topic ? "代表帖" : "原讨论区"} <ArrowUpRight size={14} />
+          </a>
+        )}
+        <a href={post.canonical_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-ink-2 hover:text-accent-fg">
+          {topic ? "查看话题" : "原文链接"} <ArrowUpRight size={14} />
+        </a>
+      </div>
+      {post.top_comments.length > 0 && (
+        <section className="border-t border-line pt-5">
+          <h3 className="mb-4 text-sm font-semibold text-ink">精选评论 <span className="ml-1 text-xs text-ink-3">{post.top_comments.length}</span></h3>
+          <div className="space-y-5">
+            {post.top_comments.map((c, index) => (
+              <div key={index} className="border-l-2 border-line pl-3 sm:pl-4">
+                <div className="mb-1.5 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="break-all font-semibold text-ink">@{c.author}</span>
+                  {c.stance && <span className={`rounded border px-1.5 py-0.5 text-[11px] ${STANCE_META[c.stance] || STANCE_META["社区观点"]}`}>{c.stance}</span>}
+                  {!!c.replies && <span className="ml-auto text-ink-3">{c.replies} 回复</span>}
+                </div>
+                <p className="whitespace-pre-line text-[13px] leading-6 text-ink-2">{(original && c.text) || c.text_zh || c.text}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {post.related_events.length > 0 && (
+        <section className="space-y-3 border-t border-line pt-5">
+          <h3 className="text-sm font-semibold text-ink">关联事件</h3>
+          {post.related_events.map(ev => (
+            <Link key={ev.id} href={`/events/${ev.id}`} className="flex items-start justify-between gap-3 text-[13px] text-ink-2 hover:text-accent-fg">
+              <span>{ev.title}</span>
+              <span className="shrink-0 text-xs text-ink-3">{(CREDIBILITY_META[ev.credibility_status] || CREDIBILITY_META.unverified).label}</span>
+            </Link>
+          ))}
+        </section>
+      )}
+    </article>
+  );
+}
+
+export function DiscourseClient({ initialData }: { initialData: DiscourseResponse | null }) {
+  const [data, setData] = useState(initialData);
   const [sourceSlug, setSourceSlug] = useState("");
   const [sort, setSort] = useState<"hot" | "recent">("hot");
   const [q, setQ] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(!initialData);
+  const list = useRef<HTMLDivElement>(null);
+  const params = new URLSearchParams({ sort, limit: "50" });
+  if (sourceSlug) params.set("source_slug", sourceSlug);
+  if (q.trim()) params.set("q", q.trim());
+  const query = params.toString();
+  const loaded = useRef({ query, revision });
+  const posts = data?.posts ?? [];
+  const current = posts.find(post => post.id === selected) ?? posts[0];
 
-  async function reload(overrides?: { sourceSlug?: string; sort?: "hot" | "recent"; q?: string }) {
-    const nextSource = overrides?.sourceSlug ?? sourceSlug;
-    const nextSort = overrides?.sort ?? sort;
-    const nextQ = overrides?.q ?? q;
-
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({ sort: nextSort, limit: "50" });
-      if (nextSource) params.set("source_slug", nextSource);
-      if (nextQ.trim()) params.set("q", nextQ.trim());
-      const res = await apiFetch(`/api/discourse?${params.toString()}`, { cache: "no-store" });
-      if (res.ok) setData(await res.json());
-    } finally {
+  useEffect(() => {
+    if (loaded.current.query === query && loaded.current.revision === revision) {
       setLoading(false);
+      setFailed(!data);
+      return;
     }
-  }
+    const controller = new AbortController();
+    setLoading(true);
+    setFailed(false);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await apiFetch(`/api/discourse?${query}`, { cache: "no-store", signal: controller.signal });
+        if (!res.ok) throw new Error();
+        const next: DiscourseResponse = await res.json();
+        if (controller.signal.aborted) return;
+        if (loaded.current.query !== query) {
+          setSelected(null);
+          list.current?.scrollTo({ top: 0 });
+        }
+        loaded.current = { query, revision };
+        setData(next);
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }, query.includes("&q=") ? 260 : 0);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query, revision, data]);
 
   return (
-    <div className="space-y-5">
-      <section className="rounded-2xl border border-line bg-surface p-5 shadow-card sm:p-6">
-        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-          <div>
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-600 dark:text-amber-300">
-              <MessageSquareText className="h-4 w-4" />
-              COMMUNITY DISCOURSE &amp; DEVELOPER REVIEWS
-            </div>
-            <h1 className="font-editorial mt-1 text-2xl font-bold text-ink">AI 圈观点热议与开发者深评广场</h1>
-            <p className="mt-1 text-xs text-ink-2">
-              聚合 Hacker News 高赞评论、Lobste.rs、Dev.to、smol.ai AINews (X/Discord 消化)、Reddit 与独立评测，并自动关联站内热点新闻事件
-            </p>
-          </div>
-
-          <div className="flex rounded-xl border border-line bg-subtle p-0.5 text-xs">
-            {(
-              [
-                ["hot", "热议优先"],
-                ["recent", "最新发布"],
-              ] as const
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => {
-                  setSort(val);
-                  void reload({ sort: val });
-                }}
-                className={`rounded-lg px-3 py-1.5 font-medium transition ${
-                  sort === val ? "bg-surface text-accent-fg shadow-card" : "text-ink-3 hover:text-ink"
-                }`}
-              >
+    <div className="flex flex-col lg:h-[calc(100dvh-9rem)] lg:min-h-[540px]">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-baseline gap-4">
+          <h1 className="text-2xl font-bold text-ink">社区热议</h1>
+          {data && <span className="text-xs tabular-nums text-ink-3">已载入 {posts.length} 条讨论</span>}
+        </div>
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
+          <label className="relative w-full sm:w-48">
+            <Search size={16} className="pointer-events-none absolute left-3 top-2.5 text-ink-3" />
+            <input type="search" aria-label="搜索讨论" value={q} maxLength={160} onChange={e => setQ(e.target.value)}
+              placeholder="搜索讨论、模型或工具" className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-2 text-[13px] placeholder:text-ink-3" />
+          </label>
+          <select aria-label="选择社区" value={sourceSlug} onChange={e => setSourceSlug(e.target.value)}
+            className="h-9 min-w-0 flex-1 truncate rounded-lg border border-line bg-surface px-2 text-xs text-ink-2 sm:w-44 sm:flex-none">
+            <option value="">全部社区</option>
+            {data?.sources.map(src => <option key={src.slug} value={src.slug}>{src.name} · {src.total_items}</option>)}
+          </select>
+          <div role="group" aria-label="排序" className="flex shrink-0 rounded-lg border border-line bg-subtle p-0.5">
+            {([["hot", "热门"], ["recent", "最新"]] as const).map(([value, label]) => (
+              <button type="button" key={value} onClick={() => setSort(value)} aria-pressed={sort === value}
+                className={`h-[30px] rounded-md px-3 text-xs font-medium sm:px-4 ${sort === value ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"}`}>
                 {label}
               </button>
             ))}
           </div>
+          <button type="button" className="tool-button" title="刷新讨论" aria-label="刷新讨论" disabled={loading} onClick={() => setRevision(v => v + 1)}>
+            {loading ? <LoaderCircle size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+          </button>
         </div>
-
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void reload();
-            }}
-            className="relative min-w-[220px] flex-1"
-          >
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-ink-3" />
-            <input
-              type="text"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="搜索社区观点、模型吐槽、工具实测（回车筛选）..."
-              className="w-full rounded-xl border border-line bg-subtle py-2 pl-8 pr-3 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none"
-            />
-          </form>
-
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setSourceSlug("");
-                void reload({ sourceSlug: "" });
-              }}
-              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                sourceSlug === ""
-                  ? "border-sky-400/50 bg-accent-soft text-accent-fg"
-                  : "border-line bg-subtle text-ink-2 hover:text-ink"
-              }`}
-            >
-              全部社区
-            </button>
-            {data.sources.map((src) => (
-              <button
-                key={src.slug}
-                type="button"
-                onClick={() => {
-                  setSourceSlug(src.slug);
-                  void reload({ sourceSlug: src.slug });
-                }}
-                className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                  sourceSlug === src.slug
-                    ? "border-sky-400/50 bg-accent-soft text-accent-fg"
-                    : "border-line bg-subtle text-ink-2 hover:text-ink"
-                }`}
-              >
-                {src.name}
-                <span className="font-mono-num ml-1 text-[10px] opacity-65">{src.total_items}</span>
-              </button>
-            ))}
-          </div>
+      </div>
+      {failed && <div className="mb-4 flex items-center gap-3 text-sm text-ink-2" role="alert">
+        {data ? "更新失败，仍显示上次结果。" : "讨论暂时无法加载。"}
+        <button type="button" className="text-accent-fg" onClick={() => setRevision(v => v + 1)}>重试</button>
+      </div>}
+      {!posts.length && !failed && (
+        <div className="border-t border-line py-16 text-center text-sm text-ink-3" role="status">
+          {loading ? "正在加载讨论…" : sourceSlug || q ? "没有符合条件的讨论" : "暂无讨论"}
+          {(sourceSlug || q) && !loading && <button type="button" onClick={() => { setQ(""); setSourceSlug(""); }} className="ml-3 text-accent-fg">清除筛选</button>}
         </div>
-      </section>
-
-      {loading ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {[1, 2, 3, 4].map((n) => (
-            <div key={n} className="h-48 animate-pulse rounded-2xl border border-line bg-surface" />
-          ))}
-        </div>
-      ) : data.posts.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-line-strong bg-surface p-12 text-center text-xs text-ink-3">
-          当前筛选下暂无社区观点帖，可点击「今日雷达 → 立即抓取全网信源」拉取最新讨论。
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {data.posts.map((post) => (
-            <article
-              key={post.id}
-              className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-4 shadow-card transition hover:border-line-strong hover:shadow-elevated"
-            >
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-md border border-amber-300/80 bg-amber-50 px-2 py-0.5 font-semibold text-amber-800 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-300">
-                      {post.source_name}
+      )}
+      {current && (
+        <div aria-busy={loading} className="grid min-h-0 flex-1 grid-cols-1 border-t border-line lg:grid-cols-[43%_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
+          <div ref={list} className="min-w-0 divide-y divide-line lg:overflow-y-auto lg:border-r lg:border-line">
+            {posts.map((post, index) => {
+              const active = post.id === current.id;
+              const expanded = post.id === selected;
+              return (
+                <div key={post.id}>
+                  <button type="button" onClick={() => setSelected(expanded && !window.matchMedia("(min-width:1024px)").matches ? null : post.id)}
+                    aria-pressed={active} className={`group flex w-full items-start gap-3 border-l-[3px] py-4 pl-1 pr-1 text-left transition-colors hover:bg-subtle lg:gap-4 lg:px-4 ${active ? "border-transparent lg:border-accent lg:bg-accent-soft" : "border-transparent"}`}>
+                    <span className={`mt-0.5 text-[13px] font-semibold tabular-nums ${sort === "hot" && index < 3 ? "text-accent-fg" : "text-ink-3"}`}>
+                      {String(index + 1).padStart(2, "0")}
                     </span>
-                    {post.author && <span className="text-ink-3">@{post.author}</span>}
-                  </div>
-                  <div className="font-mono-num flex items-center gap-2.5 text-ink-3">
-                    {post.points != null && (
-                      <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-300">
-                        <ThumbsUp className="h-3 w-3" />
-                        {post.points}
+                    <span className="min-w-0 flex-1">
+                      <span className={`break-words text-[15px] font-semibold leading-[22px] text-ink group-hover:text-accent-fg ${expanded ? "block lg:line-clamp-2" : "line-clamp-2"}`}>
+                        {post.title_zh || post.title}
                       </span>
-                    )}
-                    {post.num_comments != null && (
-                      <span className="inline-flex items-center gap-1">
-                        <MessageSquare className="h-3 w-3" />
-                        {post.num_comments}
+                      <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-ink-3">
+                        <span className="truncate text-ink-2">{post.source_name}</span>
+                        <span>{formatRelativeTime(post.published_at)}</span>
+                        {post.points != null && <span className="inline-flex items-center gap-1" title="社区得分"><ThumbsUp size={13} />{compactCount.format(post.points)}</span>}
+                        {post.num_comments != null && <span className="inline-flex items-center gap-1" title="评论数"><MessageSquare size={13} />{compactCount.format(post.num_comments)}</span>}
+                        {post.impressions != null && <span>{compactCount.format(post.impressions)} 曝光</span>}
+                        {post.impressions_per_hour != null && <span>{compactCount.format(post.impressions_per_hour)} 曝光/时</span>}
+                        {post.post_count != null && <span>{compactCount.format(post.post_count)} 帖</span>}
+                        {post.participants != null && <span>{compactCount.format(post.participants)} 人参与</span>}
                       </span>
-                    )}
-                    <span>{formatRelativeTime(post.published_at)}</span>
-                  </div>
+                    </span>
+                    <ChevronDown size={16} className={`mt-1 shrink-0 text-ink-3 lg:hidden ${expanded ? "rotate-180" : ""}`} />
+                  </button>
+                  {expanded && <div className="lg:hidden"><Discussion post={post} /></div>}
                 </div>
-
-                <a
-                  href={post.canonical_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-2.5 block text-[15px] font-semibold leading-snug text-ink hover:text-accent-fg"
-                >
-                  {post.title_zh || post.title}
-                </a>
-                {post.title_zh && post.title_zh !== post.title && (
-                  <p className="mt-0.5 text-[11px] text-ink-3">{post.title}</p>
-                )}
-
-                {(post.excerpt_zh || post.excerpt) && (
-                  <p className="mt-2 line-clamp-3 text-xs leading-relaxed text-ink-2">
-                    {post.excerpt_zh || post.excerpt}
-                  </p>
-                )}
-
-                {/* Real Developer Top Comments (HN / community excerpts with stance badges & Chinese translation) */}
-                {post.top_comments.length > 0 && (
-                  <div className="mt-3 space-y-2">
-                    {post.top_comments.slice(0, 4).map((c, idx) => (
-                      <div
-                        key={idx}
-                        className="rounded-xl border border-line bg-subtle/65 px-3 py-2.5 text-xs leading-relaxed text-ink-2"
-                      >
-                        <div className="mb-1 flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            {c.stance && (
-                              <span
-                                className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
-                                  STANCE_META[c.stance] || STANCE_META["社区观点"]
-                                }`}
-                              >
-                                {c.stance}
-                              </span>
-                            )}
-                            <span className="font-semibold text-ink">@{c.author}</span>
-                          </div>
-                          {c.replies ? (
-                            <span className="font-mono-num text-[10px] text-ink-3">{c.replies} 回复</span>
-                          ) : null}
-                        </div>
-                        <p className="text-ink">{c.text_zh || c.text}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Auto-linked News Events */}
-                {post.related_events.length > 0 && (
-                  <div className="mt-3 space-y-1 rounded-xl border border-accent/25 bg-accent-soft/60 p-2.5">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-accent-fg">
-                      关联站内热点事件
-                    </div>
-                    {post.related_events.map((ev) => {
-                      const cred = CREDIBILITY_META[ev.credibility_status] || CREDIBILITY_META.unverified;
-                      return (
-                        <Link
-                          key={ev.id}
-                          href={`/events/${ev.id}`}
-                          className="flex items-center justify-between gap-2 text-xs font-medium text-ink hover:text-accent-fg"
-                        >
-                          <span className="truncate">{ev.title}</span>
-                          <span className="shrink-0 text-[10px] text-ink-3">{cred.label} →</span>
-                        </Link>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5">
-                <div className="flex flex-wrap gap-1.5">
-                  {post.entities.slice(0, 4).map((ent) => (
-                    <Link
-                      key={ent}
-                      href={`/entities/${encodeURIComponent(ent)}`}
-                      className="rounded-md bg-subtle px-2 py-0.5 text-[11px] font-medium text-ink-2 hover:bg-accent-soft hover:text-accent-fg"
-                    >
-                      {ent}
-                    </Link>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-3 text-xs font-medium">
-                  {post.event_id && (
-                    <>
-                      <Link
-                        href={`/studio?event=${encodeURIComponent(post.event_id)}&skill=x-growth-content-engine`}
-                        className="inline-flex items-center gap-1 rounded-lg border border-accent/35 bg-accent-soft px-2 py-0.5 font-semibold text-accent-fg transition hover:bg-accent hover:text-white"
-                      >
-                        <PenTool className="h-3 w-3" />
-                        借观点写帖
-                      </Link>
-                      <Link
-                        href={`/events/${post.event_id}`}
-                        className="inline-flex items-center gap-1 font-semibold text-ink-2 hover:text-accent-fg"
-                      >
-                        深度精读 →
-                      </Link>
-                    </>
-                  )}
-                  {post.discussion_url && post.discussion_url !== post.canonical_url && (
-                    <a
-                      href={post.discussion_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-amber-700 hover:underline dark:text-amber-300"
-                    >
-                      查看原讨论区
-                      <ArrowUpRight className="h-3.5 w-3.5" />
-                    </a>
-                  )}
-                  <a
-                    href={post.canonical_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-accent-fg hover:underline"
-                  >
-                    阅读原文
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  </a>
-                </div>
-              </div>
-            </article>
-          ))}
+              );
+            })}
+          </div>
+          <div key={current.id} className="hidden min-w-0 overflow-y-auto pl-7 pr-3 pt-5 lg:block xl:pl-9">
+            <Discussion post={current} />
+          </div>
         </div>
       )}
     </div>

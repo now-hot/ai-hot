@@ -1,5 +1,6 @@
 import { StudioClient } from "@/components/StudioClient";
-import { PUBLIC_SITE, serverFetchJson } from "@/lib/api";
+import { PUBLIC_SITE } from "@/lib/api";
+import { serverFetchJson } from "@/lib/serverApi";
 import type { AiSettings, ContentSkill, EventCard, GeneratedPost } from "@/lib/types";
 
 export const dynamic = "force-dynamic";

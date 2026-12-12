@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { EventDetailClient } from "@/components/EventDetailClient";
-import { serverFetchJson } from "@/lib/api";
+import { serverFetchJson } from "@/lib/serverApi";
 import type { EventDetail } from "@/lib/types";
 
 export const dynamic = "force-dynamic";

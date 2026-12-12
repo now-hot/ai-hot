@@ -55,6 +55,10 @@ uv run pytest -v
 
 ## 文档
 
+- [生产部署与升级：公开站、管理员入口、备份与回滚](docs/DEPLOYMENT.md)
+- 公开站允许免登录浏览。个人 AI 的密钥只存在当前标签页内存中，刷新后清除；模型服务需支持浏览器跨域请求。个人简报和工坊草稿保存在当前浏览器，共用设备时请使用独立浏览器配置。
+- 本地开发模式保留完整权限，不要直接暴露到公网。生产 Compose 要求设置 `POSTGRES_PASSWORD` 和 `AIHOT_SECRET_KEY`，升级已有实例时须沿用原值。
+
 - [架构选型决策记录 (ADR-001)](docs/DECISION_RECORD.md)
 - [架构设计与知拾双向 MCP 契约](docs/ARCHITECTURE.md)
 - [首批 28 个免费信源清单](docs/SOURCES.md)

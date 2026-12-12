@@ -27,6 +27,7 @@ _SKIP_ARTICLE_HOSTS = {
     "news.ycombinator.com",
     "github.com",
     "x.com",
+    "xbangdan.com",
     "twitter.com",
     "reddit.com",
     "www.reddit.com",

@@ -39,6 +39,7 @@ app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     lifespan=lifespan,
+    dependencies=[Depends(admin_auth.guest_access)],
 )
 
 origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]

@@ -172,9 +172,21 @@ def compute_scores(
     return importance, heat
 
 
+def x_engagement(metrics: dict) -> int:
+    # X impressions are reach, not votes. Compress their scale for mixed community feeds.
+    return min(350, round(
+        math.sqrt(metrics.get("points") or 0)
+        + math.sqrt((metrics.get("impressions") or 0) / 100)
+        + math.sqrt((metrics.get("impressions_per_hour") or 0) / 10)
+        + 2 * math.sqrt(metrics.get("post_count") or 0)
+    ))
+
+
 def _extract_engagement(raw_metrics: dict | None) -> int:
     if not raw_metrics:
         return 0
+    if raw_metrics.get("platform") == "X":
+        return x_engagement(raw_metrics)
     total = 0
     for key in ("points", "num_comments", "upvotes", "likes"):
         val = raw_metrics.get(key)

@@ -1,43 +1,27 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
 import { usePathname } from "next/navigation";
-import {
-  Activity,
-  FileText,
-  GitBranch,
-  LogOut,
-  MessageSquareText,
-  Network,
-  PenTool,
-  Radio,
-  Search,
-  Settings2,
-} from "lucide-react";
+import { Activity, Flame, LogOut, Search, Settings2, Sparkles } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { CommandPalette } from "@/components/CommandPalette";
 import { PUBLIC_SITE } from "@/lib/api";
 
 const adminMode = process.env.NEXT_PUBLIC_ADMIN_MODE === "true";
 
-// 5 calm primary workspaces — secondary operational tools live neatly as utility icons on the right
 const PRIMARY_NAV = [
-  { href: "/", label: "今日情报", icon: Radio },
-  { href: "/repos", label: "开源热榜", icon: GitBranch },
-  { href: "/discourse", label: "社区热议", icon: MessageSquareText },
-  { href: "/studio", label: "发帖工坊", icon: PenTool },
-  { href: "/graph", label: "知识图谱", icon: Network },
+  { href: "/", label: "今日情报" },
+  { href: "/repos", label: "开源热榜" },
+  { href: "/discourse", label: "社区热议" },
+  { href: "/graph", label: "知识图谱" },
+  { href: "/digest", label: "简报" },
+  { href: "/studio", label: "发帖工坊" },
 ];
-
-const UTILITY_NAV = [
-  { href: "/digest", label: "多周期简报", icon: FileText },
-  { href: "/sources", label: "信源监控", icon: Activity },
-  { href: "/settings", label: "AI 与知拾设置", icon: Settings2, privateOnly: true },
-].filter((route) => !PUBLIC_SITE || !route.privateOnly);
 
 export function Navbar() {
   const pathname = usePathname();
+  const { destination } = usePageNavigation();
   const [cmdOpen, setCmdOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const loginPage = adminMode && pathname === "/login";
@@ -73,88 +57,58 @@ export function Navbar() {
 
   return (
     <>
-      <header className="sticky top-0 z-40 border-b border-line bg-surface/92 backdrop-blur-md">
-        <div className={`mx-auto flex max-w-[1440px] items-center justify-between sm:px-6 ${adminMode ? "flex-wrap gap-1 px-2 py-2 lg:h-14 lg:flex-nowrap lg:gap-4 lg:px-6 lg:py-0" : "h-14 gap-4 px-4"}`}>
-          {/* Calm Editorial Brand */}
-          <Link href="/" className="flex shrink-0 items-center gap-2.5" aria-label={adminMode ? "AI HOT 管理员首页" : "AI HOT"}>
-            <span className="font-editorial flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-xs font-bold text-white shadow-sm">
-              热
-            </span>
-            <span className={`font-editorial text-[16px] font-bold tracking-tight text-ink ${adminMode ? "hidden sm:inline" : ""}`}>
-              AI HOT
-            </span>
-            {adminMode && <span className="text-xs font-semibold text-accent-fg">管理员</span>}
-          </Link>
-
-          {/* 5 Focused Primary Destinations */}
-          <nav className={`flex items-center gap-1 overflow-x-auto ${adminMode ? "order-last w-full lg:order-none lg:w-auto" : ""}`}>
-            {PRIMARY_NAV.map(({ href, label, icon: Icon }) => {
-              const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
-              return (
-                <Link
-                  key={href}
-                  href={href}
-                  className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
-                    active
-                      ? "bg-accent-soft text-accent-fg font-semibold"
-                      : "text-ink-2 hover:bg-subtle hover:text-ink"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" strokeWidth={active ? 2.1 : 1.75} />
-                  <span>{label}</span>
-                </Link>
-              );
-            })}
-          </nav>
-
-          {/* Right Quiet Utility Bar */}
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setCmdOpen(true)}
-              className="hidden items-center gap-2 rounded-lg border border-line bg-subtle/70 px-2.5 py-1.5 text-xs text-ink-3 transition hover:border-line-strong hover:text-ink lg:inline-flex"
-              title="全局搜索与快速跳转 (Ctrl+K)"
-            >
-              <Search className="h-3.5 w-3.5" />
-              <span>搜索...</span>
-              <kbd className="kbd-key">⌘K</kbd>
-            </button>
-
-            <div className="hidden h-4 w-px bg-line sm:block mx-0.5" />
-
-            {UTILITY_NAV.map(({ href, label, icon: Icon }) => {
-              const active = pathname.startsWith(href);
-              return (
-                <Link
-                  key={href}
-                  href={href}
-                  title={label}
-                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                    active
-                      ? "bg-accent-soft text-accent-fg"
-                      : "text-ink-3 hover:bg-subtle hover:text-ink"
-                  }`}
-                >
-                  <Icon className="h-4 w-4" strokeWidth={1.8} />
-                </Link>
-              );
-            })}
-
-            <div className="ml-1">
-              <ThemeToggle />
-            </div>
-            {adminMode && (
-              <button type="button" onClick={logout} disabled={loggingOut} title="退出登录" aria-label="退出登录"
-                className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-ink-2 hover:bg-subtle hover:text-ink disabled:opacity-50">
-                <LogOut size={16} />
-                <span className="hidden sm:inline">退出</span>
+      <header className="sticky top-0 z-40 bg-canvas/95 backdrop-blur-xl">
+        <div className="site-width">
+          <div className="flex flex-wrap items-center gap-x-1 border-b border-line sm:gap-x-5 lg:h-[72px] lg:flex-nowrap xl:gap-x-10">
+            <Link href="/" className="flex h-14 shrink-0 items-center gap-2.5" aria-label={adminMode ? "AI HOT 管理员首页" : "AI HOT"}>
+              <span className="grid h-9 w-9 place-items-center rounded-[10px] bg-accent-soft text-accent-fg">
+                <Flame size={23} strokeWidth={2.1} />
+              </span>
+              <span className="text-lg font-bold text-ink min-[360px]:text-xl">AI HOT</span>
+              {adminMode && <span className="text-xs font-medium text-accent-fg">管理</span>}
+            </Link>
+            <nav aria-label="主导航" className="order-last flex h-11 min-w-0 basis-full items-stretch justify-between gap-2 overflow-x-auto sm:justify-start sm:gap-5 [scrollbar-width:none] lg:order-none lg:h-full lg:basis-auto xl:gap-7">
+              {PRIMARY_NAV.map(({ href, label }) => {
+                const active = href === "/" ? destination === "/" || destination.startsWith("/events/") : destination.startsWith(href);
+                return (
+                  <Link
+                    key={href}
+                    href={href}
+                    aria-label={label}
+                    aria-current={active ? "page" : undefined}
+                    className={`flex shrink-0 items-center border-b-2 text-sm transition-colors ${active ? "border-accent font-semibold text-accent-fg" : "border-transparent font-medium text-ink-2 hover:text-accent-fg"}`}
+                  >
+                    <span className="sm:hidden">{href === "/graph" ? "图谱" : href === "/studio" ? "工坊" : label.slice(0, 2)}</span><span className="hidden sm:block">{label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+            <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-2 max-[359px]:[&_.tool-button]:w-8">
+              <button type="button" onClick={() => setCmdOpen(true)}
+                className="tool-button xl:mr-1 xl:w-40 xl:justify-start xl:gap-2 xl:bg-subtle xl:px-3 xl:text-ink-3"
+                aria-label="全局搜索" title="全局搜索">
+                <Search size={17} />
+                <span className="hidden text-[13px] xl:inline">搜索情报</span>
               </button>
-            )}
+              {!PUBLIC_SITE && (
+                <Link href="/sources" className="tool-button" title="信源监控" aria-label="信源监控"><Activity size={18} /></Link>
+              )}
+              <ThemeToggle />
+              <Link href="/settings" title={PUBLIC_SITE ? "个人 AI" : "AI 与知拾设置"} aria-label={PUBLIC_SITE ? "个人 AI" : "AI 与知拾设置"}
+                className={PUBLIC_SITE ? "ml-1 inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-[13px] font-semibold text-white shadow-action transition hover:brightness-95 sm:px-4" : "tool-button"}>
+                {PUBLIC_SITE ? <><Sparkles size={15} /><span className="max-[359px]:hidden">个人 AI</span></> : <Settings2 size={18} />}
+              </Link>
+              {adminMode && (
+                <button type="button" onClick={logout} disabled={loggingOut} title="退出登录" aria-label="退出登录" className="tool-button disabled:opacity-50">
+                  <LogOut size={17} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </header>
 
-      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
+      {cmdOpen && <CommandPalette onClose={() => setCmdOpen(false)} />}
     </>
   );
 }

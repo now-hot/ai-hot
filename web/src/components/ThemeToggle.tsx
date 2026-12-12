@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { applyTheme, getThemePref, THEME_EVENT, type ThemePref } from "@/lib/theme";
 
@@ -12,10 +12,10 @@ const OPTIONS: { id: ThemePref; label: string; icon: typeof Sun }[] = [
 
 export function ThemeToggle() {
   const [pref, setPref] = useState<ThemePref>("system");
-  const [mounted, setMounted] = useState(false);
+  const menu = useRef<HTMLDetailsElement>(null);
+  const Icon = OPTIONS.find((o) => o.id === pref)?.icon ?? Monitor;
 
   useEffect(() => {
-    setMounted(true);
     const initial = getThemePref();
     setPref(initial);
     applyTheme(initial);
@@ -40,33 +40,26 @@ export function ThemeToggle() {
   function select(next: ThemePref) {
     setPref(next);
     applyTheme(next);
+    if (menu.current) menu.current.open = false;
   }
 
   return (
-    <div
-      className="inline-flex items-center rounded-lg border border-line bg-subtle p-0.5"
-      role="group"
-      aria-label="切换明暗主题"
-    >
-      {OPTIONS.map(({ id, label, icon: Icon }) => {
-        const active = mounted && pref === id;
-        return (
-          <button
-            key={id}
-            type="button"
-            onClick={() => select(id)}
-            title={`切换为${label}模式`}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
-              active
-                ? "bg-surface text-accent-fg shadow-card"
-                : "text-ink-3 hover:text-ink"
-            }`}
-          >
-            <Icon className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{label}</span>
+    <details ref={menu} className="relative" onBlur={(ev) => {
+      if (!ev.currentTarget.contains(ev.relatedTarget)) ev.currentTarget.open = false;
+    }} onKeyDown={(ev) => {
+      if (ev.key === "Escape") ev.currentTarget.open = false;
+    }}>
+      <summary className="tool-button cursor-pointer list-none [&::-webkit-details-marker]:hidden" title="切换主题" aria-label="切换主题">
+        <Icon size={18} />
+      </summary>
+      <div className="absolute right-0 top-11 z-50 w-32 rounded-lg border border-line bg-surface p-1 shadow-elevated">
+        {OPTIONS.map(({ id, label, icon: OptionIcon }) => (
+          <button type="button" key={id} aria-pressed={id === pref} onClick={() => select(id)}
+            className={`flex h-9 w-full items-center gap-3 rounded-md px-3 text-sm ${id === pref ? "bg-accent-soft text-accent-fg" : "text-ink-2 hover:bg-subtle"}`}>
+            <OptionIcon size={16} />{label}
           </button>
-        );
-      })}
-    </div>
+        ))}
+      </div>
+    </details>
   );
 }

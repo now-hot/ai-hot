@@ -22,10 +22,11 @@ from app.crawler.reddit import fetch_reddit
 from app.crawler.rss import fetch_rss_source
 from app.crawler.social import fetch_bluesky, fetch_mastodon
 from app.crawler.webpage import fetch_webpage_newsroom
+from app.crawler.x_rankings import fetch_x_rankings
 from app.database import ensure_utc, utc_now
 from app.models import FetchRun, RawItem, Source
 from app.pipeline.classifier import classify_category, extract_entities
-from app.pipeline.clustering import cluster_item_into_event
+from app.pipeline.clustering import cluster_item_into_event, recompute_event_aggregates
 from app.pipeline.extractor import canonicalize_url, compute_content_hash, detect_language
 from app.pipeline.insight_engine import enrich_top_recent_events
 from app.pipeline.translator import translate_untranslated_records
@@ -55,6 +56,8 @@ async def _dispatch_crawler(source: Source, known_urls: set[str]) -> CrawlResult
         return await fetch_webpage_newsroom(source, known_urls=known_urls)
     if stype == "reddit":
         return await fetch_reddit(source)
+    if stype == "x_rankings":
+        return await fetch_x_rankings(source)
     if stype == "bluesky":
         return await fetch_bluesky(source)
     if stype == "mastodon":
@@ -142,9 +145,18 @@ def _ingest_crawl_result(db: Session, source: Source, result: CrawlResult, durat
         if pub_ts < freshness_cutoff:
             continue
 
-        # Exact URL deduplication
-        existing_url = db.scalar(select(RawItem.id).where(RawItem.canonical_url == canon_url))
-        if existing_url is not None:
+        # Refresh X snapshots without treating an updated counter as a new publication.
+        if source.source_type == "x_rankings":
+            existing = db.scalar(select(RawItem).where(RawItem.canonical_url == canon_url))
+            if existing is not None:
+                snapshot = {**existing.raw_metrics_json, **entry.raw_metrics}
+                if existing.external_id == entry.external_id and existing.raw_metrics_json != snapshot:
+                    existing.raw_metrics_json = snapshot
+                    for link in existing.event_links:
+                        recompute_event_aggregates(db, link.event)
+                        touched_event_ids.add(link.event_id)
+                continue
+        elif db.scalar(select(RawItem.id).where(RawItem.canonical_url == canon_url)) is not None:
             continue
 
         chash = compute_content_hash(entry.title, canon_url)
@@ -276,13 +288,16 @@ async def fetch_sources_batch(
     }
 
 
-def select_due_sources(db: Session) -> list[Source]:
+def select_due_sources(db: Session, *, source_type: str | None = None, force_all: bool = False) -> list[Source]:
     now = utc_now()
-    enabled_sources = db.scalars(select(Source).where(Source.enabled.is_(True)).order_by(Source.priority.desc())).all()
+    stmt = select(Source).where(Source.enabled.is_(True))
+    if source_type:
+        stmt = stmt.where(Source.source_type == source_type)
+    enabled_sources = db.scalars(stmt.order_by(Source.priority.desc())).all()
     due: list[Source] = []
     for src in enabled_sources:
         last = ensure_utc(src.last_fetched_at)
-        if last is None:
+        if force_all or last is None:
             due.append(src)
             continue
         if now - last >= timedelta(minutes=effective_poll_interval_minutes(src)):

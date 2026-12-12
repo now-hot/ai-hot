@@ -20,16 +20,10 @@ logging.basicConfig(
 logger = logging.getLogger("aihot.worker")
 
 
-async def run_once(force_all: bool = False) -> dict:
-    from sqlalchemy import select
-    from app.models import Source
-
+async def run_once(force_all: bool = False, source_type: str | None = None) -> dict:
     db = SessionLocal()
     try:
-        if force_all:
-            targets = db.scalars(select(Source).where(Source.enabled.is_(True)).order_by(Source.priority.desc())).all()
-        else:
-            targets = select_due_sources(db)
+        targets = select_due_sources(db, source_type=source_type, force_all=force_all)
 
         if not targets:
             logger.info("No due sources to fetch right now.")
@@ -54,7 +48,7 @@ async def run_once(force_all: bool = False) -> dict:
         db.close()
 
 
-async def run_daemon(run_immediately: bool = True) -> None:
+async def run_daemon(run_immediately: bool = True, source_type: str | None = None) -> None:
     init_db()
     db = SessionLocal()
     try:
@@ -65,9 +59,9 @@ async def run_daemon(run_immediately: bool = True) -> None:
         db.close()
 
     if run_immediately:
-        await run_once(force_all=False)
+        await run_once(source_type=source_type)
 
-    start_scheduler()
+    start_scheduler(source_type=source_type)
     stop_event = asyncio.Event()
 
     def _signal_handler(*_args):
@@ -93,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="Run a single collection cycle and exit")
     parser.add_argument("--all", action="store_true", help="With --once, fetch all enabled sources regardless of interval")
     parser.add_argument("--skip-initial", action="store_true", help="In daemon mode, wait for first scheduler tick")
+    parser.add_argument("--source-type", help="Only poll enabled sources of this type (e.g. x_rankings)")
     args = parser.parse_args(argv)
 
     init_db()
@@ -103,9 +98,9 @@ def main(argv: list[str] | None = None) -> int:
         db.close()
 
     if args.once:
-        asyncio.run(run_once(force_all=args.all))
+        asyncio.run(run_once(force_all=args.all, source_type=args.source_type))
     else:
-        asyncio.run(run_daemon(run_immediately=not args.skip_initial))
+        asyncio.run(run_daemon(run_immediately=not args.skip_initial, source_type=args.source_type))
     return 0
 
 

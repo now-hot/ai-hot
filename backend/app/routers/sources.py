@@ -11,7 +11,7 @@ from app.crawler.security import UnsafeUrlError, validate_public_http_url
 from app.database import ensure_utc, get_db
 from app.models import FetchRun, RawItem, Source
 from app.schemas import FetchTriggerResult, SourceCreate, SourceOut, SourceUpdate
-from app.seed_sources import INITIAL_SOURCES, SOURCE_PACKS
+from app.seed_sources import SOURCE_PACKS
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
 
@@ -22,27 +22,8 @@ def list_sources(db: Session = Depends(get_db)):
     return [SourceOut.model_validate(s) for s in rows]
 
 
-@router.get("/public", response_model=list[SourceOut])
-def public_source_status(db: Session = Depends(get_db)):
-    # Never publish operator-supplied feed URLs, request options or error details.
-    specs = {s["slug"]: s for s in INITIAL_SOURCES}
-    rows = db.scalars(select(Source).where(Source.slug.in_(specs)).order_by(Source.priority.desc(), Source.name))
-    return [
-        SourceOut(
-            **{k: v for k, v in specs[row.slug].items() if k not in {"config_json", "enabled"}},
-            id=row.id,
-            enabled=row.enabled,
-            last_fetched_at=row.last_fetched_at,
-            last_success_at=row.last_success_at,
-            consecutive_failures=row.consecutive_failures,
-            total_items=row.total_items,
-        )
-        for row in rows
-    ]
-
-
 @router.get("/metrics")
-def get_source_metrics(db: Session = Depends(get_db), public_only: bool = False):
+def get_source_metrics(db: Session = Depends(get_db)):
     runs = db.scalars(select(FetchRun).order_by(FetchRun.started_at.desc()).limit(200)).all()
     sources_map = {s.id: s for s in db.scalars(select(Source)).all()}
 
@@ -71,22 +52,19 @@ def get_source_metrics(db: Session = Depends(get_db), public_only: bool = False)
                 proc_ms.append(pdiff)
 
     recent_run_rows = []
-    public_names = {s["slug"]: s["name"] for s in INITIAL_SOURCES}
     for r in runs[:25]:
         src = sources_map.get(r.source_id)
-        if public_only and (not src or src.slug not in public_names):
-            continue
         recent_run_rows.append({
             "id": r.id,
             "source_id": r.source_id,
-            "source_name": public_names[src.slug] if public_only else (src.name if src else "已删除信源"),
+            "source_name": src.name if src else "已删除信源",
             "source_slug": src.slug if src else "",
             "started_at": ensure_utc(r.started_at).isoformat() if r.started_at else None,
             "status": r.status,
             "fetched_count": r.fetched_count,
             "new_items_count": r.new_items_count,
             "duration_ms": r.duration_ms,
-            "error_message": None if public_only else r.error_message,
+            "error_message": r.error_message,
         })
 
     return {

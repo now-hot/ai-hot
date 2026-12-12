@@ -1,5 +1,5 @@
 import { GraphClient } from "@/components/GraphClient";
-import { serverFetchJson } from "@/lib/api";
+import { serverFetchJson } from "@/lib/serverApi";
 import type { KnowledgeGraphResponse } from "@/lib/types";
 
 export const dynamic = "force-dynamic";

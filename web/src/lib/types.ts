@@ -209,6 +209,10 @@ export interface DiscoursePost {
   tags: string[];
   points: number | null;
   num_comments: number | null;
+  impressions?: number | null;
+  impressions_per_hour?: number | null;
+  post_count?: number | null;
+  participants?: number | null;
   reading_time_minutes: number | null;
   top_comments: TopComment[];
   published_at: string;

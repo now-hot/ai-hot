@@ -1,11 +1,13 @@
 from sqlalchemy import select
 
+from app.config import settings
 from app.database import utc_now
-from app.models import ContentSkill, Digest, Event, GeneratedPost, GleanArchive, Source
+from app.models import ContentSkill, Digest, Event, GeneratedPost, GleanArchive
 from app.pipeline.content_skills import seed_builtin_content_skills
 
 
 def test_public_studio_uses_only_original_enabled_templates(client, db_session, monkeypatch):
+    monkeypatch.setattr(settings, "aihot_public_mode", True)
     seed_builtin_content_skills(db_session)
     edited, disabled = db_session.scalars(select(ContentSkill).limit(2)).all()
     edited.name = edited.system_prompt = "private-edits"
@@ -50,6 +52,7 @@ def test_public_studio_uses_only_original_enabled_templates(client, db_session, 
 
 
 def test_digest_preview_does_not_use_ai_or_saved_digest(client, db_session, monkeypatch):
+    monkeypatch.setattr(settings, "aihot_public_mode", True)
     today = utc_now().date().isoformat()
     saved = Digest(digest_date=today, title="private-digest", markdown_content="private-content")
     archive = GleanArchive(target_type="digest", target_key=today, title="private-doc", request_id="req",
@@ -75,42 +78,25 @@ def test_digest_preview_does_not_use_ai_or_saved_digest(client, db_session, monk
     assert saved.markdown_content == "private-content"
 
 
-def test_public_source_status_uses_seed_metadata(client, db_session):
-    source = db_session.scalar(select(Source).limit(1))
-    source.url = "https://example.org/private-endpoint"
-    source.config_json = {"token": "private-token"}
-    source.last_error = "private-message"
-    db_session.commit()
-    res = client.get("/api/sources/public")
-    assert res.status_code == 200
-    assert "private-" not in res.text
-    assert any(row["id"] == source.id for row in res.json())
-
-
-def test_public_event_rules_and_enrichment_cache(client, db_session, monkeypatch):
-    from app.ai.provider import AiProviderConfig
-    from app.routers import events
-
-    ev = Event(slug="demo", title="Public headline", summary="Public details")
+def test_guest_reads_exclude_private_state_and_never_trigger_enrichment(client, db_session, monkeypatch):
+    monkeypatch.setattr(settings, "aihot_public_mode", True)
+    ev = Event(slug="demo", title="Public headline", bookmarked=True, is_read=True, entities_json=["Demo"])
     db_session.add(ev)
+    db_session.flush()
+    db_session.add(GleanArchive(target_type="event", target_key=ev.id, title="private-doc", request_id="test"))
     db_session.commit()
-    cfg = AiProviderConfig(True, "custom", "https://example.org", "paid", "private-key")
-    monkeypatch.setattr(events, "load_ai_config", lambda db: cfg)
-    calls = []
 
-    async def analyze(*args, **kwargs):
-        calls.append("paid")
-
-    async def enrich(db, event, *, fetch_remote):
-        calls.append(fetch_remote)
-        event.deep_brief_json = {"mode": "deep_rule_v2"}
-        return event.deep_brief_json
-
-    monkeypatch.setattr(events, "analyze_event_with_ai", analyze)
-    monkeypatch.setattr(events, "enrich_event_deep_brief", enrich)
-    for action in ("public-analysis", "public-enrich", "public-enrich"):
-        res = client.post(f"/api/events/{ev.id}/{action}")
-        assert res.status_code == 200
-        assert "glean_archive" not in res.json()
-        assert res.json()["ai_analysis_json"] is None
-    assert calls == [False, True]
+    detail = client.get(f"/api/events/{ev.id}").json()
+    assert detail["glean_archive"] is None
+    overview = client.get("/api/events/overview").json()
+    assert overview["stats"]["bookmarked_events"] == 0
+    results = client.get("/api/events?unread_only=true&bookmarked_only=true").json()
+    entity = client.get("/api/events/entities/Demo").json()
+    for card in (detail, results[0], entity["events"][0]):
+        assert card["id"] == ev.id
+        assert not card["bookmarked"] and not card["is_read"]
+    for action in ("public-analysis", "public-enrich"):
+        assert client.post(f"/api/events/{ev.id}/{action}").status_code == 404
+    db_session.refresh(ev)
+    assert ev.bookmarked and ev.is_read
+    assert ev.ai_analysis_json is None and ev.deep_brief_json is None

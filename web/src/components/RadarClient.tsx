@@ -1,42 +1,36 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
+import { usePageNavigation } from "@/components/PageNavigation";
 import {
   Bookmark,
   Check,
-  GitBranch,
-  MessageSquareQuote,
-  PenTool,
+  AlignJustify,
+  Rows2,
+  Inbox,
   RefreshCw,
   Search,
-  ShieldCheck,
-  Sparkles,
   X,
 } from "lucide-react";
-import { ADMIN_BASE, apiFetch, CREDIBILITY_META, PUBLIC_SITE, formatRelativeTime } from "@/lib/api";
+import { ADMIN_BASE, apiFetch, CATEGORY_LABELS, CREDIBILITY_META, PUBLIC_SITE, formatRelativeTime } from "@/lib/api";
 import { saveReadingState, useReadingState } from "@/lib/reading";
-import type { EventCard, EventDetail, RadarOverview } from "@/lib/types";
+import type { EventCard, EventDetail } from "@/lib/types";
 import { EventReaderPane } from "@/components/EventReaderPane";
 
 type ViewTab = "all" | "news" | "repos" | "discourse" | "bookmarked";
 
-export function RadarClient({
-  initialOverview,
-  initialEvents,
-  initialSelectedDetail,
-}: {
-  initialOverview: RadarOverview | null;
-  initialEvents: EventCard[];
-  initialSelectedDetail: EventDetail | null;
-}) {
-  const [overview, setOverview] = useState<RadarOverview | null>(initialOverview);
-  const [feed, setEvents] = useState<EventCard[]>(initialEvents);
-  const [selectedId, setSelectedId] = useState<string | null>(
-    initialSelectedDetail?.id || initialEvents[0]?.id || null
-  );
-  const [selectedDetail, setSelectedDetail] = useState<EventDetail | null>(initialSelectedDetail);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | null }) {
+  const feedRequest = useRef<AbortController | null>(null);
+  const appliedQuery = useRef("");
+  const [feed, setEvents] = useState<EventCard[]>(initialEvents ?? []);
+  const [selectedId, setSelectedId] = useState<string | null>(initialEvents?.[0]?.id ?? null);
+  const [selectedDetail, setSelectedDetail] = useState<EventDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(!!selectedId);
+  const [detailError, setDetailError] = useState(false);
+  const [feedError, setFeedError] = useState(initialEvents === null);
+  const [compact, setCompact] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const [viewTab, setViewTab] = useState<ViewTab>("all");
   const [query, setQuery] = useState("");
@@ -75,46 +69,64 @@ export function RadarClient({
     });
   }, [feed, reading, localBookmarks, hours, query, entity, sort]);
 
-  const detailCacheRef = useRef<Map<string, EventDetail>>(
-    initialSelectedDetail ? new Map([[initialSelectedDetail.id, initialSelectedDetail]]) : new Map()
-  );
+  const detailCacheRef = useRef(new Map<string, EventDetail>());
+  const detailRequest = useRef<AbortController | null>(null);
   const readerScrollRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef(selectedId);
 
-  async function selectEvent(eventId: string) {
+  async function selectEvent(eventId: string | null) {
+    detailRequest.current?.abort();
+    detailRequest.current = null;
     selectedRef.current = eventId;
     setSelectedId(eventId);
+    setDetailError(false);
+    if (!eventId || !window.matchMedia("(min-width: 1024px)").matches) {
+      setSelectedDetail(null);
+      setLoadingDetail(false);
+      return;
+    }
+    readerScrollRef.current?.scrollTo({ top: 0 });
     const cached = detailCacheRef.current.get(eventId);
     if (cached) {
       setLoadingDetail(false);
       setSelectedDetail(cached);
-      readerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
+    const controller = new AbortController();
+    detailRequest.current = controller;
     setLoadingDetail(true);
+    setSelectedDetail(null);
     try {
-      const res = await apiFetch(`/api/events/${eventId}`, { cache: "no-store" });
-      if (res.ok) {
-        const detail: EventDetail = await res.json();
-        detailCacheRef.current.set(detail.id, detail);
-        if (selectedRef.current !== eventId) return;
-        setSelectedDetail(detail);
-        readerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-      }
+      const res = await apiFetch(`/api/events/${eventId}`, { cache: "no-store", signal: controller.signal });
+      if (!res.ok) throw new Error();
+      const detail: EventDetail = await res.json();
+      if (controller.signal.aborted || selectedRef.current !== eventId) return;
+      detailCacheRef.current.set(detail.id, detail);
+      setSelectedDetail(detail);
+    } catch {
+      if (!controller.signal.aborted) setDetailError(true);
     } finally {
-      if (selectedRef.current === eventId) setLoadingDetail(false);
+      if (detailRequest.current === controller) setLoadingDetail(false);
     }
   }
 
   useEffect(() => {
-    if (!localBookmarks || events.some((item) => item.id === selectedId)) return;
-    if (events.length) void selectEvent(events[0].id);
-    else {
-      selectedRef.current = null;
-      setSelectedId(null);
-      setSelectedDetail(null);
-      setLoadingDetail(false);
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    function loadReader() {
+      if (desktop.matches && selectedRef.current) void selectEvent(selectedRef.current);
     }
+    loadReader();
+    desktop.addEventListener("change", loadReader);
+    return () => {
+      desktop.removeEventListener("change", loadReader);
+      detailRequest.current?.abort();
+      feedRequest.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!localBookmarks || events.some((item) => item.id === selectedId)) return;
+    void selectEvent(events[0]?.id ?? null);
   }, [localBookmarks, events, selectedId]);
 
   async function reloadData(overrides?: {
@@ -123,17 +135,27 @@ export function RadarClient({
     entity?: string;
     hours?: number | null;
     sort?: "heat" | "recent" | "importance";
-  }) {
+  }, preserveReader = false) {
     const nextTab = overrides?.tab ?? viewTab;
-    if (PUBLIC_SITE && nextTab === "bookmarked") return;
-    const nextQ = overrides?.q ?? query;
+    if (preserveReader && feedRequest.current) return false;
+    feedRequest.current?.abort();
+    if (!preserveReader) setFeedError(false);
+    if (PUBLIC_SITE && nextTab === "bookmarked") {
+      feedRequest.current = null;
+      setLoadingEvents(false);
+      return true;
+    }
+    const controller = new AbortController();
+    feedRequest.current = controller;
+    const nextQ = preserveReader ? appliedQuery.current : overrides?.q ?? query;
+    appliedQuery.current = nextQ;
     const nextEnt = overrides?.entity ?? entity;
     const nextHours = overrides && "hours" in overrides ? overrides.hours : hours;
     const nextSort = overrides?.sort ?? sort;
 
-    setLoadingEvents(true);
+    setLoadingEvents(!preserveReader);
     try {
-      const params = new URLSearchParams({ sort: nextSort, limit: "40" });
+      const params = new URLSearchParams({ sort: nextSort, limit: PUBLIC_SITE ? "45" : "40" });
       if (nextHours !== null) params.set("hours", String(nextHours));
       if (nextTab === "news") params.set("content_kind", "news");
       if (nextTab === "discourse") params.set("content_kind", "discourse");
@@ -142,20 +164,33 @@ export function RadarClient({
       if (nextQ.trim()) params.set("q", nextQ.trim());
       if (nextEnt) params.set("entity", nextEnt);
 
-      const [ovRes, evRes] = await Promise.all([
-        apiFetch(`/api/events/overview?hours=${nextHours || 48}`, { cache: "no-store" }),
-        apiFetch(`/api/events?${params.toString()}`, { cache: "no-store" }),
-      ]);
-      if (ovRes.ok) setOverview(await ovRes.json());
-      if (evRes.ok) {
-        const list: EventCard[] = await evRes.json();
-        setEvents(list);
-        if (list.length > 0 && !list.some((item) => item.id === selectedId)) {
-          void selectEvent(list[0].id);
-        }
+      const evRes = await apiFetch(`/api/events?${params}`, { cache: "no-store", signal: controller.signal });
+      if (!evRes.ok) throw new Error();
+      const list: EventCard[] = await evRes.json();
+      if (controller.signal.aborted) return false;
+      const active = selectedRef.current;
+      if (preserveReader && active && !list.some((item) => item.id === active)) {
+        const current = feed.find((item) => item.id === active);
+        if (current) list.push(current);
       }
+      setEvents(list);
+      setFeedError(false);
+      if (!preserveReader) listRef.current?.scrollTo({ top: 0 });
+      if (!active || !list.some((item) => item.id === active)) {
+        void selectEvent(list[0]?.id ?? null);
+      }
+      return true;
+    } catch {
+      if (!controller.signal.aborted) {
+        if (preserveReader) setLiveConnected(false);
+        else setFeedError(true);
+      }
+      return false;
     } finally {
-      setLoadingEvents(false);
+      if (feedRequest.current === controller) {
+        feedRequest.current = null;
+        setLoadingEvents(false);
+      }
     }
   }
 
@@ -199,6 +234,7 @@ export function RadarClient({
   }
 
   async function handleFetchAll() {
+    if (PUBLIC_SITE) return;
     setFetchingNow(true);
     setStatusBanner("正在抓取全网信源与最新讨论...");
     try {
@@ -225,36 +261,59 @@ export function RadarClient({
   }
 
   async function loadPendingUpdates() {
-    setPendingNew(0);
-    detailCacheRef.current.clear();
-    if (localBookmarks) {
-      if (selectedId) await selectEvent(selectedId);
+    if (PUBLIC_SITE) {
+      setFetchingNow(true);
+      setStatusBanner(null);
+      const ok = await reloadData(undefined, true);
+      setFetchingNow(false);
+      if (!ok && !feedRequest.current) setStatusBanner("刷新失败，已保留原列表。");
+      if (ok) setLiveConnected(true);
       return;
     }
+    setPendingNew(0);
+    detailCacheRef.current.clear();
     await reloadData();
-    if (PUBLIC_SITE && selectedId && selectedId === selectedRef.current) await selectEvent(selectedId);
   }
+
+  const latestReload = useRef(reloadData);
+  useEffect(() => {
+    latestReload.current = reloadData;
+  });
+
+  useEffect(() => {
+    if (composing || localBookmarks || query === appliedQuery.current) return;
+    const timer = window.setTimeout(() => {
+      if (query !== appliedQuery.current) void latestReload.current({ q: query });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [query, composing, localBookmarks]);
 
   // Real-time push: backend SSE notifies when the worker ingests new items
   useEffect(() => {
     if (PUBLIC_SITE) {
-      let last = initialOverview?.stats.total_items;
+      let last: number | undefined;
+      let lastEvents: number | undefined;
+      let checking = false;
       const controller = new AbortController();
       async function checkUpdates() {
-        if (document.hidden) return;
+        if (document.hidden || checking || feedRequest.current) return;
+        checking = true;
         try {
           const res = await apiFetch("/api/stream/status", { cache: "no-store", signal: controller.signal });
           if (!res.ok) throw new Error();
-          const { raw_items } = await res.json();
+          const { raw_items, events } = await res.json();
+          if (controller.signal.aborted) return;
           if (!Number.isFinite(raw_items)) throw new Error();
-          if (last !== undefined && raw_items > last) {
-            const delta = raw_items - last;
-            setPendingNew((n) => n + delta);
+          if (last !== undefined && (last !== raw_items || lastEvents !== events)) {
+            if (!(await latestReload.current(undefined, true))) return;
           }
           last = raw_items;
+          lastEvents = events;
           setLiveConnected(true);
         } catch {
           if (!controller.signal.aborted) setLiveConnected(false);
+        } finally {
+          checking = false;
         }
       }
       void checkUpdates();
@@ -262,6 +321,7 @@ export function RadarClient({
       document.addEventListener("visibilitychange", checkUpdates);
       return () => {
         controller.abort();
+        feedRequest.current?.abort();
         window.clearInterval(timer);
         document.removeEventListener("visibilitychange", checkUpdates);
       };
@@ -286,7 +346,9 @@ export function RadarClient({
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) {
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.metaKey || e.ctrlKey || e.altKey ||
+          e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]") ||
+          !window.matchMedia("(min-width: 1024px)").matches || feedError || loadingEvents) {
         return;
       }
       const k = e.key.toLowerCase();
@@ -299,6 +361,7 @@ export function RadarClient({
             ? Math.min(events.length - 1, curIdx < 0 ? 0 : curIdx + 1)
             : Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
         void selectEvent(events[nextIdx].id);
+        listRef.current?.children[nextIdx]?.scrollIntoView({ block: "nearest" });
       } else if (k === "s" && selectedId) {
         e.preventDefault();
         const cur = events.find((item) => item.id === selectedId);
@@ -316,70 +379,65 @@ export function RadarClient({
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  // Top 3 editorial focus headlines — lets the user grasp today's biggest stories in 3 seconds
-  const spotlightEvents = events.slice(0, 3);
-  const refreshing = PUBLIC_SITE ? loadingEvents : fetchingNow;
+  const router = usePageNavigation();
+  function openArticle(id: string) {
+    if (window.matchMedia("(max-width: 1023px)").matches) {
+      router.push(`/events/${encodeURIComponent(id)}?from=feed`);
+      return;
+    }
+    void selectEvent(id);
+  }
+  function switchTab(tab: ViewTab) {
+    setViewTab(tab);
+    if (PUBLIC_SITE && (tab === "bookmarked" || localBookmarks)) {
+      const nextHours = tab === "bookmarked" ? null : 48;
+      setHours(nextHours);
+      setQuery("");
+      setEntity("");
+      void reloadData({ tab, hours: nextHours, q: "", entity: "" });
+    } else {
+      void reloadData({ tab });
+    }
+  }
+  const refreshing = fetchingNow || loadingEvents;
+  const preview = events.find(event => event.id === selectedId);
+  const filtered = !!(query || entity || hours !== (localBookmarks ? null : 48));
+  function clearFilters() {
+    const nextHours = localBookmarks ? null : 48;
+    setQuery("");
+    setEntity("");
+    setHours(nextHours);
+    void reloadData({ q: "", entity: "", hours: nextHours });
+  }
 
   return (
-    <div className="space-y-4">
-      {/* ==================== CALM SINGLE-BAR TODAY'S SPOTLIGHT ==================== */}
-      <section className="rounded-2xl border border-line bg-surface px-4 py-3 shadow-card sm:px-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-bold text-accent-fg">
-              <span className="h-2 w-2 rounded-full bg-accent" />
-              今日必看
+    <div className="grid min-w-0 grid-cols-1 lg:h-[calc(100dvh-9rem)] lg:min-h-[480px] lg:grid-cols-[36%_minmax(0,1fr)] xl:grid-cols-[34%_minmax(0,1fr)]">
+      <section className="flex min-h-0 min-w-0 flex-col lg:border-r lg:border-line lg:pr-6 xl:pr-8">
+        <div className="mb-4 flex items-center justify-between">
+          <h1 className="text-2xl font-bold leading-8 text-ink">今日情报</h1>
+          <div className="flex items-center gap-2">
+            <span role="status" className="inline-flex items-center gap-1.5 text-xs text-ink-3">
+              <span className={`h-1.5 w-1.5 rounded-full ${liveConnected ? "bg-emerald-500" : "bg-ink-3"}`} />
+              {liveConnected ? PUBLIC_SITE ? "自动更新" : "实时更新" : "未连接"}
             </span>
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              {spotlightEvents.map((ev, idx) => {
-                const active = ev.id === selectedId;
-                return (
-                  <button
-                    key={ev.id}
-                    type="button"
-                    onClick={() => void selectEvent(ev.id)}
-                    className={`inline-flex max-w-[310px] items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition ${
-                      active
-                        ? "border-accent bg-accent-soft font-semibold text-accent-fg"
-                        : "border-line bg-subtle/60 text-ink-2 hover:border-line-strong hover:text-ink"
-                    }`}
-                  >
-                    <span className="font-mono-num text-[10px] font-bold opacity-65">0{idx + 1}</span>
-                    <span className="truncate">{ev.title_zh || ev.title}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
-            <span
-              title={liveConnected ? "实时推送已连接" : "实时推送未连接（自动重连中）"}
-              className="inline-flex items-center gap-1 text-[11px] text-ink-3"
-            >
-              <span className={`h-1.5 w-1.5 rounded-full ${liveConnected ? "bg-emerald-500" : "bg-stone-400"}`} />
-              {liveConnected ? "实时" : "离线"}
-            </span>
-            <button
-              type="button"
-              disabled={refreshing}
-              onClick={PUBLIC_SITE ? loadPendingUpdates : handleFetchAll}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-subtle/70 px-3 py-1.5 text-xs font-medium text-ink-2 transition hover:border-line-strong hover:text-ink disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              {fetchingNow ? "抓取中..." : "刷新"}
+            <button type="button" className="tool-button" aria-pressed={compact} aria-label="紧凑列表"
+              title={compact ? "显示摘要" : "紧凑列表"} onClick={() => setCompact(!compact)}>
+              {compact ? <Rows2 size={16} /> : <AlignJustify size={16} />}
             </button>
-
-            <Link
-              href="/studio"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-90"
-            >
-              <PenTool className="h-3.5 w-3.5" />
-              发帖工坊
-            </Link>
+            {!localBookmarks && (
+              <button
+                type="button"
+                title={PUBLIC_SITE ? "刷新列表" : "同步信源"}
+                aria-label={PUBLIC_SITE ? "刷新列表" : "同步信源"}
+                disabled={refreshing}
+                onClick={PUBLIC_SITE ? loadPendingUpdates : handleFetchAll}
+                className="tool-button disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+              </button>
+            )}
           </div>
         </div>
-
         {pendingNew > 0 && !localBookmarks && (
           <button
             type="button"
@@ -392,23 +450,16 @@ export function RadarClient({
         )}
 
         {statusBanner && (
-          <div className="mt-2.5 flex items-center justify-between rounded-xl border border-accent/25 bg-accent-soft px-3 py-1.5 text-xs text-accent-fg">
+          <div role="status" className="mb-3 flex items-center justify-between rounded-lg border border-accent/25 bg-accent-soft px-3 py-1.5 text-xs text-accent-fg">
             <span>{statusBanner}</span>
-            <button type="button" onClick={() => setStatusBanner(null)}>
+            <button type="button" aria-label="关闭提示" onClick={() => setStatusBanner(null)}>
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
         )}
-      </section>
-
-      {/* ==================== MASTER-DETAIL SPLIT-PANE READER ==================== */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[395px_minmax(0,1fr)] xl:grid-cols-[420px_minmax(0,1fr)]">
-        {/* LEFT: UNCLUTTERED EDITORIAL LIST */}
-        <section className="flex flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-card lg:sticky lg:top-[4.25rem] lg:h-[calc(100vh-5.5rem)]">
-          {/* Calm 2-Row Filter Header */}
-          <div className="shrink-0 space-y-2.5 border-b border-line px-3.5 py-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
+          <div className="flex shrink-0 flex-col-reverse gap-3 border-b border-line">
+            <div className="flex items-center justify-between gap-1">
+              <div className="flex min-w-0 items-center gap-3.5 overflow-x-auto sm:gap-5 lg:gap-3.5 xl:gap-5">
                 {(
                   [
                     ["all", "全部"],
@@ -421,19 +472,12 @@ export function RadarClient({
                   <button
                     key={key}
                     type="button"
-                    onClick={() => {
-                      setViewTab(key);
-                      if (PUBLIC_SITE && key === "bookmarked") {
-                        setHours(null);
-                        setQuery("");
-                        setEntity("");
-                      }
-                      void reloadData({ tab: key });
-                    }}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                    onClick={() => switchTab(key)}
+                    aria-pressed={viewTab === key}
+                    className={`shrink-0 border-b-2 pb-2.5 pt-1.5 text-[13px] font-medium transition-colors ${
                       viewTab === key
-                        ? "bg-accent-soft text-accent-fg"
-                        : "text-ink-2 hover:bg-subtle hover:text-ink"
+                        ? "border-accent font-semibold text-accent-fg"
+                        : "border-transparent text-ink-2 hover:text-accent-fg"
                     }`}
                   >
                     {label}
@@ -448,7 +492,7 @@ export function RadarClient({
                   setHours(val);
                   void reloadData({ hours: val });
                 }}
-                className="rounded-lg border border-line bg-subtle/70 px-2 py-1 text-[11px] font-medium text-ink-2 focus:border-accent focus:outline-none"
+                aria-label="时间范围" className="mb-1.5 shrink-0 bg-transparent text-xs font-medium text-ink-2"
               >
                 <option value="24">24h</option>
                 <option value="48">48h</option>
@@ -465,14 +509,20 @@ export function RadarClient({
                 }}
                 className="relative flex-1"
               >
-                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-3" />
+                <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-ink-3" />
                 <input
-                  type="text"
+                  type="text" maxLength={160}
+                  onCompositionStart={() => setComposing(true)}
+                  onCompositionEnd={() => setComposing(false)}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索关键词、模型或公司..."
-                  className="w-full rounded-lg border border-line bg-subtle/60 py-1.5 pl-8 pr-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none"
+                  aria-label="筛选情报" placeholder="搜索标题、模型或公司"
+                  className="h-10 w-full rounded-lg border border-line bg-subtle/75 pl-9 pr-9 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none"
                 />
+                {query && (
+                  <button type="button" aria-label="清空搜索" title="清空搜索" className="tool-button absolute right-0.5 top-0.5"
+                    onClick={() => { setQuery(""); void reloadData({ q: "" }); }}><X size={15} /></button>
+                )}
               </form>
 
               <select
@@ -482,7 +532,7 @@ export function RadarClient({
                   setSort(next);
                   void reloadData({ sort: next });
                 }}
-                className="rounded-lg border border-line bg-subtle/60 px-2 py-1.5 text-[11px] font-medium text-ink-2 focus:border-accent focus:outline-none"
+                aria-label="排序" className="h-10 rounded-lg border border-line bg-canvas px-2 text-[13px] font-medium text-ink-2 focus:border-accent focus:outline-none"
               >
                 <option value="heat">按热度</option>
                 <option value="recent">按最新</option>
@@ -500,145 +550,108 @@ export function RadarClient({
             )}
           </div>
 
-          {/* Spacious, Calm Scannable Rows (4 Signals Only!) */}
-          <div className="min-h-0 flex-1 divide-y divide-line/80 overflow-y-auto overscroll-contain">
+          <div ref={listRef} aria-label="情报列表" aria-busy={loadingEvents}
+            className="min-h-0 flex-1 divide-y divide-line lg:overflow-y-auto lg:overscroll-contain">
             {loadingEvents ? (
-              <div className="space-y-3 p-3.5">
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <div key={n} className="h-20 animate-pulse rounded-xl bg-subtle/60" />
+              <div role="status" aria-label="正在加载情报" className="space-y-6 px-3 py-5 motion-safe:animate-pulse">
+                {[1, 2, 3, 4, 5].map(n => (
+                  <div key={n} className="space-y-3">
+                    <div className="h-2.5 w-1/3 rounded bg-line" />
+                    <div className="h-4 w-full rounded bg-subtle" />
+                    {!compact && <div className="h-3 w-3/4 rounded bg-subtle" />}
+                  </div>
                 ))}
               </div>
-            ) : events.length === 0 ? (
-              <div className="p-10 text-center">
-                <ShieldCheck className="mx-auto h-7 w-7 text-ink-3" />
-                <p className="mt-2 text-xs font-medium text-ink">当前筛选暂无内容</p>
+            ) : feedError || !events.length ? (
+              <div className="flex flex-col items-center gap-3 py-12 text-sm text-ink-2">
+                <Inbox size={26} className="text-ink-3" />
+                <p role="status">{feedError ? "情报加载失败" : localBookmarks && !filtered ? "还没有收藏的情报" : "没有符合条件的情报"}</p>
+                {feedError || filtered ? (
+                  <button type="button" onClick={feedError ? () => void reloadData() : clearFilters}
+                    className="font-medium text-accent-fg hover:underline">{feedError ? "重试" : "重置筛选"}</button>
+                ) : (
+                  <button type="button" onClick={() => switchTab("all")} className="text-accent-fg hover:underline">查看全部情报</button>
+                )}
               </div>
-            ) : (
-              events.map((ev) => {
-                const isSelected = ev.id === selectedId;
-                const cred = CREDIBILITY_META[ev.credibility_status] || CREDIBILITY_META.unverified;
-                const primarySource = ev.source_names?.[0] || "AI HOT";
-                const lead =
-                  ev.ai_analysis_json?.one_liner_zh ||
-                  ev.deep_brief_json?.one_liner_zh ||
-                  ev.summary_zh ||
-                  ev.summary;
-
-                return (
-                  <div
-                    key={ev.id}
-                    onClick={() => void selectEvent(ev.id)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        void selectEvent(ev.id);
-                      }
-                    }}
-                    className={`group relative cursor-pointer px-4 py-3.5 transition-colors ${
-                      isSelected ? "bg-accent-soft/60" : "hover:bg-surface-hover"
-                    } ${ev.is_read && !isSelected ? "opacity-65" : ""}`}
-                  >
-                    {isSelected && (
-                      <span className="absolute bottom-2.5 left-0 top-2.5 w-[3px] rounded-r-full bg-accent" />
+            ) : events.map((ev, index) => {
+              const selected = ev.id === selectedId;
+              const cred = CREDIBILITY_META[ev.credibility_status] ?? CREDIBILITY_META.unverified;
+              const title = ev.title_zh || ev.title;
+              const lead = ev.ai_analysis_json?.one_liner_zh || ev.deep_brief_json?.one_liner_zh || ev.summary_zh || ev.summary;
+              return (
+                <article key={ev.id}
+                  className={`group relative px-2 sm:px-3.5 ${compact ? "py-2.5" : "pb-2 pt-3.5"} ${selected ? "lg:bg-accent-soft" : "hover:bg-subtle"}`}>
+                  {selected && <span className="absolute inset-y-0 left-0 hidden w-[3px] bg-accent lg:block" />}
+                  <div className={`flex items-center justify-between gap-2 text-xs text-ink-3 ${compact ? "pr-16" : ""}`}>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {sort === "heat" && index < 3 && !localBookmarks && <span className="mr-1 font-semibold tabular-nums text-accent-fg">0{index + 1}</span>}
+                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${cred.dotClass}`} />
+                      <span className="truncate">{ev.source_names?.[0] || "AI HOT"}</span>
+                    </span>
+                    <time className="shrink-0 tabular-nums" dateTime={ev.last_activity_at}>{formatRelativeTime(ev.last_activity_at)}</time>
+                  </div>
+                  <h3 className={`mt-1 font-semibold leading-relaxed ${compact ? "text-sm" : "text-[15px]"} ${selected ? "text-ink lg:text-accent-fg" : ev.is_read ? "text-ink-3" : "text-ink group-hover:text-accent-fg"}`}>
+                    <button type="button" aria-current={selected ? "true" : undefined} onClick={() => openArticle(ev.id)}
+                      className="w-full text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent">
+                      <span className="line-clamp-2 break-words">{title}</span>
+                    </button>
+                  </h3>
+                  {!compact && lead && lead !== title && (
+                    <p className="mt-1 line-clamp-1 break-words text-[13px] leading-5 text-ink-2">{lead}</p>
+                  )}
+                  <div className={compact ? "absolute right-1 top-0.5 sm:right-2" : "mt-1 flex items-center justify-between gap-2"}>
+                    {!compact && (
+                      <div className="flex min-w-0 items-center gap-2 truncate text-xs text-ink-3">
+                        <span className="truncate">{ev.has_repo_intel ? "开源项目" : CATEGORY_LABELS[ev.category] || cred.label}</span>
+                        {!!ev.discussion_count && <span className="shrink-0">· {ev.discussion_count} 观点</span>}
+                        {ev.ai_analysis_json && <span className="truncate text-accent-fg">已精炼</span>}
+                      </div>
                     )}
-
-                    {/* Line 1: Quiet Meta */}
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-ink-3">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${cred.dotClass}`} />
-                        <span className="truncate font-medium text-ink-2">{primarySource}</span>
-                      </div>
-                      <span className="font-mono-num shrink-0">{formatRelativeTime(ev.last_activity_at)}</span>
-                    </div>
-
-                    {/* Line 2: Crisp Headline */}
-                    <h3
-                      className={`mt-1.5 line-clamp-2 text-[14px] font-semibold leading-snug ${
-                        isSelected ? "text-accent-fg" : "text-ink group-hover:text-accent-fg"
-                      }`}
-                    >
-                      {ev.title_zh || ev.title}
-                    </h3>
-
-                    {/* Line 3: 1-Line Focus Summary */}
-                    {lead && (
-                      <p className="mt-1 line-clamp-1 text-[12px] text-ink-2">{lead}</p>
-                    )}
-
-                    {/* Line 4: Minimal Signal Chips + Hover Actions */}
-                    <div className="mt-2 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-[10px]">
-                        {ev.ai_analysis_json && (
-                          <span className="inline-flex items-center gap-0.5 font-semibold text-accent-fg">
-                            <Sparkles className="h-2.5 w-2.5" />
-                            已精炼
-                          </span>
-                        )}
-                        {ev.has_repo_intel && (
-                          <span className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-300">
-                            <GitBranch className="h-2.5 w-2.5" />
-                            开源
-                          </span>
-                        )}
-                        {(ev.discussion_count || 0) > 0 && (
-                          <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-300">
-                            <MessageSquareQuote className="h-2.5 w-2.5" />
-                            {ev.discussion_count} 观点
-                          </span>
-                        )}
-                        {!ev.ai_analysis_json && !ev.has_repo_intel && !(ev.discussion_count || 0) && (
-                          <span className="text-ink-3">{cred.label}</span>
-                        )}
-                      </div>
-
-                      <div
-                        className={`flex items-center gap-1 transition-opacity ${
-                          ev.bookmarked || ev.is_read ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-                        }`}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void handleQuickToggle(ev.id, { bookmarked: !ev.bookmarked })}
-                          className={`rounded p-1 ${
-                            ev.bookmarked ? "text-amber-600" : "text-ink-3 hover:text-ink"
-                          }`}
-                          title="收藏"
-                        >
-                          <Bookmark className={`h-3 w-3 ${ev.bookmarked ? "fill-current" : ""}`} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleQuickToggle(ev.id, { is_read: !ev.is_read })}
-                          className={`rounded p-1 ${
-                            ev.is_read ? "text-emerald-600" : "text-ink-3 hover:text-ink"
-                          }`}
-                          title="已读"
-                        >
-                          <Check className="h-3 w-3" />
-                        </button>
-                      </div>
+                    <div className="relative flex shrink-0">
+                      <button type="button" onClick={() => void handleQuickToggle(ev.id, { bookmarked: !ev.bookmarked })}
+                        aria-pressed={ev.bookmarked} aria-label="收藏情报" title={ev.bookmarked ? "取消收藏" : "收藏"}
+                        className={`tool-button h-8 w-8 ${ev.bookmarked ? "text-amber-600 dark:text-amber-400" : "text-ink-3 hover:text-accent-fg"}`}>
+                        <Bookmark size={15} className={ev.bookmarked ? "fill-current" : ""} />
+                      </button>
+                      <button type="button" onClick={() => void handleQuickToggle(ev.id, { is_read: !ev.is_read })}
+                        aria-pressed={ev.is_read} aria-label="标记已读" title={ev.is_read ? "标为未读" : "标为已读"}
+                        className={`tool-button h-8 w-8 ${ev.is_read ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "text-ink-3 hover:text-accent-fg"}`}>
+                        <Check size={16} />
+                      </button>
                     </div>
                   </div>
-                );
-              })
-            )}
+                </article>
+              );
+            })}
           </div>
         </section>
 
-        {/* RIGHT: SPACIOUS, 4-TAB LAYERED DEEP READER */}
         <section
           ref={readerScrollRef}
-          className="rounded-2xl border border-line bg-surface p-5 shadow-card sm:p-7 lg:h-[calc(100vh-5.5rem)] lg:overflow-y-auto"
+          className="hidden min-w-0 overflow-y-auto pb-6 lg:block lg:pl-8 xl:pl-12 xl:pr-4"
         >
-          {loadingDetail ? (
-            <div className="space-y-4">
-              <div className="h-5 w-40 animate-pulse rounded bg-subtle" />
-              <div className="h-8 w-4/5 animate-pulse rounded bg-subtle" />
-              <div className="h-20 animate-pulse rounded-xl bg-subtle/70" />
-              <div className="h-44 animate-pulse rounded-xl bg-subtle/50" />
+          {feedError || !events.length ? (
+            <div className="grid h-full place-items-center text-sm text-ink-3">
+              {feedError ? "暂时无法读取情报" : "暂无可阅读的情报"}
+            </div>
+          ) : loadingDetail || detailError ? (
+            <div className="pt-2">
+              <div className="text-sm text-ink-3">{preview?.source_names?.[0]}</div>
+              <h2 className="mt-5 text-2xl font-bold leading-snug text-ink">{preview?.title_zh || preview?.title}</h2>
+              <p className="mt-4 break-words text-[15px] leading-7 text-ink-2">{preview?.summary_zh || preview?.summary}</p>
+              {detailError && selectedId ? (
+                <div role="alert" className="mt-6 flex items-center gap-3 border-t border-line pt-5 text-sm text-ink-2">
+                  完整内容暂时无法加载
+                  <button type="button" onClick={() => void selectEvent(selectedId)}
+                    className="flex items-center gap-1.5 font-medium text-accent-fg"><RefreshCw size={14} />重试</button>
+                </div>
+              ) : (
+                <div role="status" aria-label="正在加载详情" className="mt-6 space-y-4 motion-safe:animate-pulse">
+                  <div className="h-5 w-40 rounded bg-line" />
+                  <div className="h-4 w-4/5 rounded bg-subtle" />
+                  <div className="h-4 rounded bg-subtle" />
+                </div>
+              )}
             </div>
           ) : selectedDetail ? (
             <EventReaderPane
@@ -649,17 +662,8 @@ export function RadarClient({
               onSelectEntity={applyEntity}
               showStandaloneLink
             />
-          ) : (
-            <div className="flex h-full min-h-[380px] flex-col items-center justify-center text-center">
-              <Sparkles className="h-8 w-8 text-accent/60" />
-              <p className="font-editorial mt-3 text-lg font-bold text-ink">在左侧选择一条情报开始阅读</p>
-              <p className="mt-1 text-xs text-ink-3">
-                事实原文 · 社区正反观点 · 可一键复制的原创感悟，清晰分层互不干扰
-              </p>
-            </div>
-          )}
+          ) : null}
         </section>
-      </div>
     </div>
   );
 }

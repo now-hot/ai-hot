@@ -19,6 +19,22 @@ router = APIRouter(prefix="/admin/auth", include_in_schema=False)
 USERNAME = "admin"
 COOKIE = "__Host-aihot-admin"
 
+# Match FastAPI route templates, never URL prefixes. New routes default to private.
+GUEST_ROUTES = {
+    ("GET", "/api/health"),
+    ("GET", "/api/events"),
+    ("GET", "/api/events/overview"),
+    ("GET", "/api/events/entities/{entity_name}"),
+    ("GET", "/api/events/{event_id}"),
+    ("GET", "/api/discourse"),
+    ("GET", "/api/graph"),
+    ("GET", "/api/repos"),
+    ("GET", "/api/search/command"),
+    ("GET", "/api/studio/public-skills"),
+    ("POST", "/api/studio/preview"),
+    ("POST", "/api/digests/preview"),
+}
+
 
 class Credentials(BaseModel):
     username: str
@@ -101,17 +117,38 @@ def login(payload: Credentials = Depends(_credentials), db: Session = Depends(ge
     return _start_session(db, payload.remember)
 
 
-@router.get("/check")
-def check(request: Request, db: Session = Depends(get_db)):
+def _valid_session(request: Request, db: Session) -> bool:
     token = request.cookies.get(COOKIE)
     if not settings.aihot_admin_origin.startswith("https://") or not token:
-        raise HTTPException(401, "Authentication required")
-    valid = db.scalar(select(AdminSession.username).where(
+        return False
+    return db.scalar(select(AdminSession.username).where(
         AdminSession.token_hash == _digest(token),
         AdminSession.username == USERNAME,
         AdminSession.expires_at > utc_now(),
-    ))
-    if not valid:
+    )) is not None
+
+
+def guest_access(request: Request, response: Response, db: Session = Depends(get_db)) -> bool:
+    """Authorize workspace requests and identify reads that need public projections."""
+    if not (settings.aihot_public_mode or settings.aihot_admin_origin):
+        return False
+    route = request.scope["route"].path
+    # Authentication endpoints and MCP apply their own authentication protocols.
+    if route in {"/mcp", "/admin/auth/activate", "/admin/auth/login", "/admin/auth/check", "/admin/auth/logout"}:
+        return False
+    if not _valid_session(request, db):
+        if (request.method, route) in GUEST_ROUTES:
+            return True
+        raise HTTPException(401, "Authentication required")
+    if request.method not in {"GET", "HEAD"} and (request.method, route) not in GUEST_ROUTES:
+        _require_origin(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    return False
+
+
+@router.get("/check")
+def check(request: Request, db: Session = Depends(get_db)):
+    if not _valid_session(request, db):
         raise HTTPException(401, "Authentication required")
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 

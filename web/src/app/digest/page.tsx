@@ -1,5 +1,6 @@
 import { DigestClient } from "@/components/DigestClient";
-import { PUBLIC_SITE, serverFetchJson } from "@/lib/api";
+import { PUBLIC_SITE } from "@/lib/api";
+import { serverFetchJson } from "@/lib/serverApi";
 import type { DigestRecord } from "@/lib/types";
 
 export const dynamic = "force-dynamic";

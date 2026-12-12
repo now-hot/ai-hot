@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     aihot_secret_key: str = "dev-aihot-secret-change-in-production"
 
     # Browser administration is disabled until an exact HTTPS origin is configured.
+    aihot_public_mode: bool = False
     aihot_admin_origin: str = ""
     aihot_admin_activation_sha256: str = ""
     aihot_admin_activation_expires: int = 0
@@ -48,7 +49,7 @@ class Settings(BaseSettings):
     # Optional free GitHub personal access token to increase Releases API quota (60 -> 5000/hr)
     github_token: str = ""
 
-    # Read-only MCP Server optional bearer token (recommended for production)
+    # Read-only MCP: a token is mandatory in public and admin deployments.
     aihot_mcp_token: str = ""
 
     # Optional initial AI Provider overrides (can also be configured in /settings UI)

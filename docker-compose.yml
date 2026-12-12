@@ -1,3 +1,25 @@
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql+psycopg://aihot:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/aihot
+  AIHOT_SECRET_KEY: ${AIHOT_SECRET_KEY:?Set AIHOT_SECRET_KEY in .env}
+  ENABLE_EMBEDDED_SCHEDULER: "false"
+  GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+  ALLOW_PRIVATE_SOURCE_URLS: ${ALLOW_PRIVATE_SOURCE_URLS:-false}
+  MAX_FETCH_BYTES: ${MAX_FETCH_BYTES:-5242880}
+  HTTP_TIMEOUT_SECONDS: ${HTTP_TIMEOUT_SECONDS:-20}
+  CRAWLER_PROXY: ${CRAWLER_PROXY:-}
+  CRAWLER_MAX_RETRIES: ${CRAWLER_MAX_RETRIES:-2}
+  CRAWLER_FAILURE_BACKOFF_MAX_MINUTES: ${CRAWLER_FAILURE_BACKOFF_MAX_MINUTES:-360}
+  ENABLE_FREE_TRANSLATION: ${ENABLE_FREE_TRANSLATION:-true}
+  MAX_ITEM_AGE_DAYS_DEFAULT: ${MAX_ITEM_AGE_DAYS_DEFAULT:-7}
+  MAX_ITEM_AGE_DAYS_OFFICIAL: ${MAX_ITEM_AGE_DAYS_OFFICIAL:-21}
+  AI_DAILY_REQUEST_LIMIT: ${AI_DAILY_REQUEST_LIMIT:-50}
+  AI_ENABLED: ${AI_ENABLED:-false}
+  AI_BASE_URL: ${AI_BASE_URL:-https://api.deepseek.com}
+  AI_API_KEY: ${AI_API_KEY:-}
+  AI_MODEL: ${AI_MODEL:-deepseek-chat}
+  GLEAN_BASE_URL: ${GLEAN_BASE_URL:-}
+  GLEAN_MCP_WRITE_TOKEN: ${GLEAN_MCP_WRITE_TOKEN:-}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -5,7 +27,7 @@ services:
     environment:
       POSTGRES_DB: aihot
       POSTGRES_USER: aihot
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aihot_change_me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - aihot_pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -22,17 +44,22 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+psycopg://aihot:${POSTGRES_PASSWORD:-aihot_change_me}@postgres:5432/aihot
-      AIHOT_SECRET_KEY: ${AIHOT_SECRET_KEY:-change-me-in-production}
+      <<: *backend-env
+      AIHOT_PUBLIC_MODE: "true"
+      AIHOT_ADMIN_ORIGIN: ${AIHOT_ADMIN_ORIGIN:-}
+      AIHOT_ADMIN_ACTIVATION_SHA256: ${AIHOT_ADMIN_ACTIVATION_SHA256:-}
+      AIHOT_ADMIN_ACTIVATION_EXPIRES: ${AIHOT_ADMIN_ACTIVATION_EXPIRES:-0}
       AIHOT_MCP_TOKEN: ${AIHOT_MCP_TOKEN:-}
-      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
-      ENABLE_EMBEDDED_SCHEDULER: "false"
-      ALLOW_PRIVATE_SOURCE_URLS: ${ALLOW_PRIVATE_SOURCE_URLS:-false}
-      AI_DAILY_REQUEST_LIMIT: ${AI_DAILY_REQUEST_LIMIT:-50}
-      CRAWLER_PROXY: ${CRAWLER_PROXY:-}
+      STREAM_POLL_SECONDS: ${STREAM_POLL_SECONDS:-5}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3002,http://127.0.0.1:3002}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4).close()"]
+      interval: 30s
+      start_period: 20s
+      timeout: 5s
+      retries: 3
 
   worker:
     build:
@@ -40,21 +67,18 @@ services:
     command: ["uv", "run", "--no-sync", "python", "-m", "app.worker"]
     restart: unless-stopped
     depends_on:
-      postgres:
+      api:
         condition: service_healthy
-    environment:
-      DATABASE_URL: postgresql+psycopg://aihot:${POSTGRES_PASSWORD:-aihot_change_me}@postgres:5432/aihot
-      AIHOT_SECRET_KEY: ${AIHOT_SECRET_KEY:-change-me-in-production}
-      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
-      ALLOW_PRIVATE_SOURCE_URLS: ${ALLOW_PRIVATE_SOURCE_URLS:-false}
-      AI_DAILY_REQUEST_LIMIT: ${AI_DAILY_REQUEST_LIMIT:-50}
-      CRAWLER_PROXY: ${CRAWLER_PROXY:-}
+    environment: *backend-env
 
   web:
     build:
       context: ./web
       args:
         BACKEND_INTERNAL_URL: http://api:8000
+        NEXT_PUBLIC_SITE_NAME: ${NEXT_PUBLIC_SITE_NAME:-AI HOT}
+        NEXT_PUBLIC_READ_ONLY: "true"
+        NEXT_PUBLIC_ADMIN_MODE: "false"
     restart: unless-stopped
     depends_on:
       - api
@@ -62,7 +86,25 @@ services:
       BACKEND_INTERNAL_URL: http://api:8000
       NEXT_PUBLIC_SITE_NAME: ${NEXT_PUBLIC_SITE_NAME:-AI HOT}
     ports:
-      - "3002:3002"
+      - "127.0.0.1:3002:3002"
+
+  admin:
+    profiles: ["admin"]
+    build:
+      context: ./web
+      args:
+        BACKEND_INTERNAL_URL: http://api:8000
+        NEXT_PUBLIC_SITE_NAME: ${NEXT_PUBLIC_SITE_NAME:-AI HOT}
+        NEXT_PUBLIC_READ_ONLY: "false"
+        NEXT_PUBLIC_ADMIN_MODE: "true"
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      BACKEND_INTERNAL_URL: http://api:8000
+      NEXT_PUBLIC_SITE_NAME: ${NEXT_PUBLIC_SITE_NAME:-AI HOT}
+    ports:
+      - "127.0.0.1:3003:3002"
 
 volumes:
   aihot_pg_data:

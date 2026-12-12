@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { PageLink as Link } from "@/components/PageNavigation";
 import { ArrowUpRight, Bookmark, Check, Flame, Layers, MessageSquareText, Sparkles } from "lucide-react";
 import { CATEGORY_LABELS, CREDIBILITY_META, PUBLIC_SITE, formatRelativeTime, importanceStars } from "@/lib/api";
 import { saveReadingState, useReadingState } from "@/lib/reading";

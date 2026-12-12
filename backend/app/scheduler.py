@@ -13,10 +13,10 @@ logger = logging.getLogger("aihot.scheduler")
 scheduler = AsyncIOScheduler(timezone="UTC")
 
 
-async def _scheduled_poll_job() -> None:
+async def _scheduled_poll_job(source_type: str | None = None) -> None:
     db = SessionLocal()
     try:
-        due = select_due_sources(db)
+        due = select_due_sources(db, source_type=source_type)
         if not due:
             return
         logger.info("Polling %d due sources...", len(due))
@@ -38,11 +38,12 @@ async def _scheduled_poll_job() -> None:
         db.close()
 
 
-def start_scheduler() -> None:
+def start_scheduler(*, source_type: str | None = None) -> None:
     if scheduler.running:
         return
     scheduler.add_job(
         _scheduled_poll_job,
+        kwargs={"source_type": source_type},
         trigger="interval",
         minutes=2,
         id="poll_due_sources",

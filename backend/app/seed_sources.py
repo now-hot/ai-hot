@@ -35,7 +35,7 @@ SOURCE_PACKS: list[dict[str, str]] = [
     {
         "slug": "social-video",
         "name": "社交平台与音视频",
-        "description": "Bluesky、Mastodon、Reddit、V2EX 热榜、掘金 AI 热榜、YouTube AI 频道与 AI 播客",
+        "description": "X榜单、X排名、Bluesky、Mastodon、Reddit、V2EX 热榜、掘金 AI 热榜、YouTube AI 频道与 AI 播客",
     },
 ]
 
@@ -896,6 +896,28 @@ INITIAL_SOURCES: list[dict] = [
         "poll_interval_minutes": 30,
         "config_json": {"tags": ["LLM", "AI", "MachineLearning"], "include_trends": True, "max_items": 12},
     },
+    *[
+        {
+            "slug": slug,
+            "name": name,
+            "source_type": "x_rankings",
+            "url": url,
+            "group_name": "community",
+            "content_kind": "discourse",
+            "pack_slug": "social-video",
+            "credibility_tier": "community",
+            "default_category": "industry",
+            "language": language,
+            "priority": 78,
+            "poll_interval_minutes": 30,
+            "config_json": {"ai_filter_only": True, "max_items": 20, "max_age_days": 2},
+        }
+        for slug, name, url, language in [
+            ("xbangdan-topics", "X榜单 · 热门话题", "https://xbangdan.com/words/", "zh"),
+            ("xbangdan-posts", "X榜单 · 中文热帖", "https://xbangdan.com/posts/", "zh"),
+            ("xpaiming-posts", "X排名 · 全球热帖", "https://xpaiming.com/tweets", "en"),
+        ]
+    ],
     {
         "slug": "reddit-ai-json",
         "name": "Reddit AI 社区 (JSON，可选)",
