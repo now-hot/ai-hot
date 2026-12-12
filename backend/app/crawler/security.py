@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 from urllib.parse import urljoin, urlsplit
@@ -83,7 +84,57 @@ def validate_public_http_url(
     return url
 
 
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+def _retry_delay_seconds(resp: httpx.Response | None, attempt: int) -> float:
+    if resp is not None:
+        retry_after = (resp.headers.get("retry-after") or "").strip()
+        if retry_after.isdigit():
+            return min(float(retry_after), 20.0)
+    return min(1.5 * (2**attempt), 10.0)
+
+
 async def safe_http_get(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: dict | None = None,
+    max_bytes: int | None = None,
+    max_redirects: int = 5,
+    allow_private: bool | None = None,
+    max_retries: int | None = None,
+) -> httpx.Response:
+    """SSRF-safe GET that retries transient failures (network errors, 429, 5xx) with backoff.
+
+    SSRF / size violations (UnsafeUrlError) are never retried.
+    """
+    retries = settings.crawler_max_retries if max_retries is None else max(0, max_retries)
+    attempt = 0
+    while True:
+        try:
+            resp = await _safe_http_get_once(
+                client,
+                url,
+                params=params,
+                max_bytes=max_bytes,
+                max_redirects=max_redirects,
+                allow_private=allow_private,
+            )
+        except httpx.TransportError:
+            if attempt >= retries:
+                raise
+            await asyncio.sleep(_retry_delay_seconds(None, attempt))
+            attempt += 1
+            continue
+        if resp.status_code in RETRYABLE_STATUS and attempt < retries:
+            await asyncio.sleep(_retry_delay_seconds(resp, attempt))
+            attempt += 1
+            continue
+        return resp
+
+
+async def _safe_http_get_once(
     client: httpx.AsyncClient,
     url: str,
     *,

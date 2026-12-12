@@ -36,7 +36,7 @@ class SourceCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=160)
     source_type: str = Field(
         ...,
-        pattern="^(rss|github_release|github_trending|huggingface_models|huggingface_papers|arxiv|hackernews|lobsters|devto|webpage)$",
+        pattern="^(rss|github_release|github_trending|huggingface_models|huggingface_papers|arxiv|hackernews|lobsters|devto|webpage|reddit|bluesky|mastodon|v2ex|juejin|youtube|podcast)$",
     )
     url: str = Field(..., min_length=8, max_length=1024)
     group_name: str = Field(default="media")

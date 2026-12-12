@@ -322,6 +322,13 @@ export function SourcesClient({
             <option value="github_trending">GitHub Trending</option>
             <option value="huggingface_models">Hugging Face Models</option>
             <option value="arxiv">arXiv API</option>
+            <option value="bluesky">Bluesky 公开 API</option>
+            <option value="mastodon">Mastodon 实例 API</option>
+            <option value="reddit">Reddit JSON / RSS</option>
+            <option value="v2ex">V2EX API</option>
+            <option value="juejin">掘金热榜 API</option>
+            <option value="youtube">YouTube 频道 RSS</option>
+            <option value="podcast">播客 RSS</option>
           </select>
           <input
             required

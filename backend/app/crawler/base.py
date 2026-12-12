@@ -77,4 +77,5 @@ def build_http_client(
         timeout=httpx.Timeout(timeout_seconds or settings.http_timeout_seconds),
         follow_redirects=True,
         headers=headers,
+        proxy=settings.crawler_proxy or None,
     )

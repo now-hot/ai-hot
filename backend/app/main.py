@@ -12,7 +12,7 @@ from app.config import settings
 from app.database import SessionLocal, engine, get_db, init_db
 from app.models import Event, RawItem, Source
 from app.pipeline.content_skills import seed_builtin_content_skills
-from app.routers import digest, discourse, events, graph, items, mcp, settings as settings_router, sources, studio
+from app.routers import digest, discourse, events, graph, items, mcp, settings as settings_router, sources, stream, studio
 from app.scheduler import start_scheduler, stop_scheduler
 from app.seed_sources import seed_initial_sources
 
@@ -59,6 +59,7 @@ app.include_router(digest.router)
 app.include_router(studio.router)
 app.include_router(settings_router.router)
 app.include_router(mcp.router)
+app.include_router(stream.router)
 
 
 @app.get("/api/health", tags=["system"])

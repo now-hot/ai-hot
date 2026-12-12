@@ -45,6 +45,8 @@ export function RadarClient({
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [fetchingNow, setFetchingNow] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [pendingNew, setPendingNew] = useState(0);
+  const [liveConnected, setLiveConnected] = useState(false);
 
   const detailCacheRef = useRef<Map<string, EventDetail>>(
     initialSelectedDetail ? new Map([[initialSelectedDetail.id, initialSelectedDetail]]) : new Map()
@@ -174,6 +176,30 @@ export function RadarClient({
     void reloadData({ entity: val });
   }
 
+  async function loadPendingUpdates() {
+    setPendingNew(0);
+    detailCacheRef.current.clear();
+    await reloadData();
+  }
+
+  // Real-time push: backend SSE notifies when the worker ingests new items
+  useEffect(() => {
+    if (typeof window === "undefined" || !("EventSource" in window)) return;
+    const es = new EventSource("/api/stream/events");
+    es.addEventListener("ready", () => setLiveConnected(true));
+    es.addEventListener("update", (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as { new_items?: number };
+        if (data.new_items) setPendingNew((n) => n + data.new_items!);
+      } catch {
+        /* ignore malformed payload */
+      }
+    });
+    es.onerror = () => setLiveConnected(false);
+    es.onopen = () => setLiveConnected(true);
+    return () => es.close();
+  }, []);
+
   // Keyboard reading shortcuts: J / K / S / M / O
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -244,6 +270,13 @@ export function RadarClient({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <span
+              title={liveConnected ? "实时推送已连接" : "实时推送未连接（自动重连中）"}
+              className="inline-flex items-center gap-1 text-[11px] text-ink-3"
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${liveConnected ? "bg-emerald-500" : "bg-stone-400"}`} />
+              {liveConnected ? "实时" : "离线"}
+            </span>
             <button
               type="button"
               disabled={fetchingNow}
@@ -263,6 +296,17 @@ export function RadarClient({
             </Link>
           </div>
         </div>
+
+        {pendingNew > 0 && (
+          <button
+            type="button"
+            onClick={() => void loadPendingUpdates()}
+            className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-600/25 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-500/15 dark:text-emerald-300"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            有 {pendingNew} 条新内容，点击加载
+          </button>
+        )}
 
         {statusBanner && (
           <div className="mt-2.5 flex items-center justify-between rounded-xl border border-accent/25 bg-accent-soft px-3 py-1.5 text-xs text-accent-fg">

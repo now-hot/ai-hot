@@ -15,8 +15,12 @@ from app.crawler.github import fetch_github_releases
 from app.crawler.github_trending import fetch_github_trending_ai
 from app.crawler.hackernews import fetch_hackernews_ai
 from app.crawler.huggingface import fetch_huggingface_models, fetch_huggingface_papers
+from app.crawler.cn_community import fetch_juejin, fetch_v2ex
 from app.crawler.lobsters import fetch_lobsters_ai
+from app.crawler.media import fetch_podcast, fetch_youtube_channel
+from app.crawler.reddit import fetch_reddit
 from app.crawler.rss import fetch_rss_source
+from app.crawler.social import fetch_bluesky, fetch_mastodon
 from app.crawler.webpage import fetch_webpage_newsroom
 from app.database import ensure_utc, utc_now
 from app.models import FetchRun, RawItem, Source
@@ -49,6 +53,20 @@ async def _dispatch_crawler(source: Source, known_urls: set[str]) -> CrawlResult
         return await fetch_github_trending_ai(source)
     if stype == "webpage":
         return await fetch_webpage_newsroom(source, known_urls=known_urls)
+    if stype == "reddit":
+        return await fetch_reddit(source)
+    if stype == "bluesky":
+        return await fetch_bluesky(source)
+    if stype == "mastodon":
+        return await fetch_mastodon(source)
+    if stype == "v2ex":
+        return await fetch_v2ex(source)
+    if stype == "juejin":
+        return await fetch_juejin(source)
+    if stype == "youtube":
+        return await fetch_youtube_channel(source)
+    if stype == "podcast":
+        return await fetch_podcast(source)
     return CrawlResult(status="error", error=f"Unsupported source_type: {stype}")
 
 
@@ -267,6 +285,15 @@ def select_due_sources(db: Session) -> list[Source]:
         if last is None:
             due.append(src)
             continue
-        if now - last >= timedelta(minutes=max(2, src.poll_interval_minutes)):
+        if now - last >= timedelta(minutes=effective_poll_interval_minutes(src)):
             due.append(src)
     return due
+
+
+def effective_poll_interval_minutes(src: Source) -> int:
+    """Base interval, doubled per consecutive failure (capped) so broken sources don't hammer upstreams."""
+    base = max(2, src.poll_interval_minutes or 20)
+    failures = min(src.consecutive_failures or 0, 8)
+    if failures <= 0:
+        return base
+    return max(base, min(base * (2**failures), settings.crawler_failure_backoff_max_minutes))

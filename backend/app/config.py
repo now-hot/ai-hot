@@ -59,6 +59,14 @@ class Settings(BaseSettings):
     # Networking & crawler defaults
     http_timeout_seconds: float = 20.0
     crawler_user_agent: str = "AIHOT-Bot/0.1 (+https://github.com/aihot; polite-feed-reader)"
+    # Optional outbound proxy for all crawlers (e.g. http://127.0.0.1:7890); empty = direct / HTTP(S)_PROXY env
+    crawler_proxy: str = ""
+    # Transient failure retries (429 / 5xx / network errors) per request, with exponential backoff
+    crawler_max_retries: int = 2
+    # Sources failing consecutively are polled less often: interval * 2^failures, capped at this many minutes
+    crawler_failure_backoff_max_minutes: int = 360
+    # Server-Sent Events: how often the stream checks the database for newly ingested items
+    stream_poll_seconds: float = 5.0
     cors_origins: str = "http://127.0.0.1:3002,http://localhost:3002,http://127.0.0.1:3000,http://localhost:3000"
 
     def ensure_sqlite_dir(self) -> None:

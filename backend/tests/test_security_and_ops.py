@@ -216,8 +216,9 @@ def test_source_packs_discourse_matching_and_triage_state(client, db_session):
     r_packs = client.get("/api/sources/packs")
     assert r_packs.status_code == 200
     packs = r_packs.json()
-    assert len(packs) == 5
+    assert len(packs) == 6
     assert any(p["slug"] == "community-discourse" for p in packs)
+    assert any(p["slug"] == "social-video" for p in packs)
 
     r_toggle = client.post("/api/sources/packs/community-discourse/toggle?enabled=false")
     assert r_toggle.status_code == 200
