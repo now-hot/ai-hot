@@ -272,7 +272,11 @@ async def enrich_event_deep_brief(
 
     existing_text_len = sum(len(p) for p in raw_paras_zh) + sum(len(p) for p in raw_paras_en)
     looks_truncated = any(p.endswith(("...", "…")) for p in raw_paras_zh + raw_paras_en)
-    if fetch_remote and not repo_slug and (existing_text_len < 420 or looks_truncated):
+    metadata_only = any(
+        ri.canonical_url == event.primary_url and (ri.raw_metrics_json or {}).get("metadata_only")
+        for ri in raw_items
+    )
+    if fetch_remote and not metadata_only and not repo_slug and (existing_text_len < 420 or looks_truncated):
         article = await fetch_full_article_paragraphs(event.primary_url, max_paragraphs=5)
         if article.get("ok") and article.get("paragraphs"):
             full_text_fetched = True

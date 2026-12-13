@@ -53,7 +53,7 @@ INITIAL_SOURCES: list[dict] = [
         "default_category": "model_release",
         "language": "en",
         "priority": 100,
-        "poll_interval_minutes": 10,
+        "poll_interval_minutes": 5,
         "config_json": {"default_entities": ["OpenAI"]},
     },
     {
@@ -89,7 +89,7 @@ INITIAL_SOURCES: list[dict] = [
     {
         "slug": "anthropic-news",
         "name": "Anthropic News",
-        "source_type": "webpage",
+        "source_type": "official",
         "url": "https://www.anthropic.com/news",
         "group_name": "official",
         "content_kind": "news",
@@ -98,10 +98,10 @@ INITIAL_SOURCES: list[dict] = [
         "default_category": "model_release",
         "language": "en",
         "priority": 100,
-        "poll_interval_minutes": 15,
+        "poll_interval_minutes": 10,
         "config_json": {
-            "link_pattern": "/news/",
-            "max_items": 15,
+            "format": "anthropic_html",
+            "metadata_only": True,
             "default_entities": ["Anthropic", "Claude"],
         },
     },
@@ -128,8 +128,8 @@ INITIAL_SOURCES: list[dict] = [
     {
         "slug": "xai-news",
         "name": "xAI News",
-        "source_type": "webpage",
-        "url": "https://x.ai/news",
+        "source_type": "official",
+        "url": "https://spacexsi.com/news",
         "group_name": "official",
         "content_kind": "news",
         "pack_slug": "official-labs",
@@ -137,10 +137,10 @@ INITIAL_SOURCES: list[dict] = [
         "default_category": "model_release",
         "language": "en",
         "priority": 92,
-        "poll_interval_minutes": 20,
+        "poll_interval_minutes": 30,
         "config_json": {
-            "link_pattern": "/news/",
-            "max_items": 12,
+            "format": "xai_html",
+            "metadata_only": True,
             "default_entities": ["xAI", "Grok"],
         },
     },
@@ -1095,6 +1095,97 @@ INITIAL_SOURCES: list[dict] = [
 ]
 
 
+def _official_update(
+    slug: str,
+    name: str,
+    url: str,
+    entities: list[str],
+    interval: int,
+    *,
+    enabled: bool = True,
+    format: str | None = None,
+    changelog: bool = True,
+    day_only: bool = False,
+) -> dict:
+    config: dict = {"metadata_only": True, "default_entities": entities, "max_items": 40, "max_age_days": 7}
+    if format:
+        config["format"] = format
+    if changelog:
+        config["preserve_fragment"] = True
+    if day_only:
+        config["day_only"] = True
+    return {
+        "slug": slug,
+        "name": name,
+        "url": url,
+        "source_type": "official" if format else "rss",
+        "group_name": "official",
+        "content_kind": "news",
+        "pack_slug": "official-labs",
+        "credibility_tier": "official",
+        "default_category": "product",
+        "language": "en",
+        "priority": 98,
+        "poll_interval_minutes": interval,
+        "enabled": enabled,
+        "config_json": config,
+    }
+
+
+INITIAL_SOURCES.extend([
+    _official_update(
+        "openai-product-release-notes", "OpenAI Product Release Notes",
+        "https://openai.com/products/release-notes/rss.xml", ["OpenAI", "ChatGPT"], 5, day_only=True,
+    ),
+    _official_update(
+        "claude-product-changelog", "Claude Product Changelog",
+        "https://claude.com/changelog/rss.xml", ["Anthropic", "Claude"], 5,
+    ),
+    _official_update(
+        "google-gemini-blog", "Google Gemini Blog",
+        "https://blog.google/products-and-platforms/products/gemini/rss/", ["Google", "Gemini"], 10, changelog=False,
+    ),
+    # Keep endpoints with failed or deferred live checks ready for manual verification.
+    _official_update(
+        "claude-platform-release-notes", "Claude Platform Release Notes",
+        "https://platform.claude.com/docs/en/release-notes/feed.xml", ["Anthropic", "Claude"], 10,
+        enabled=False, day_only=True,
+    ),
+    _official_update(
+        "openai-codex-changelog", "OpenAI Codex Changelog",
+        "https://learn.chatgpt.com/docs/changelog/rss.xml", ["OpenAI", "Codex"], 15,
+        enabled=False, day_only=True,
+    ),
+    _official_update(
+        "openai-api-changelog", "OpenAI API Changelog",
+        "https://developers.openai.com/api/docs/changelog.md", ["OpenAI"], 5,
+        enabled=False, format="openai_md",
+    ),
+    _official_update(
+        "gemini-api-changelog", "Gemini API Changelog",
+        "https://aistudio.google.com/docs/changelog.md", ["Google", "Gemini"], 5,
+        enabled=False, format="gemini_md",
+    ),
+    _official_update(
+        "grok-api-release-notes", "Grok API Release Notes",
+        "https://docs.grok.com/developers/release-notes", ["xAI", "Grok"], 10,
+        enabled=False, format="grok_html",
+    ),
+    _official_update(
+        "grok-agent-sdk-changelog", "Grok Agent SDK Changelog",
+        "https://docs.grok.com/build/agents-window/agent-sdk/changelog.md", ["xAI", "Grok"], 60,
+        enabled=False, format="agent_md",
+    ),
+])
+
+
+# Only upgrade the old built-in endpoints, preserving admin-set URLs, enablement and intervals.
+_NEWSROOM_UPGRADES = {
+    "anthropic-news": ("https://www.anthropic.com/news", 15),
+    "xai-news": ("https://x.ai/news", 20),
+}
+
+
 def seed_initial_sources(db: Session) -> int:
     existing_map = {s.slug: s for s in db.scalars(select(Source)).all()}
     added = 0
@@ -1107,6 +1198,23 @@ def seed_initial_sources(db: Session) -> int:
         else:
             # Keep pack_slug, content_kind, and safety/diversity defaults aligned when upgrading older DBs
             changed = False
+            upgrade = _NEWSROOM_UPGRADES.get(spec["slug"])
+            if upgrade and existing.source_type == "webpage" and existing.url == upgrade[0]:
+                existing.url = spec["url"]
+                existing.source_type = spec["source_type"]
+                existing.config_json = {**(existing.config_json or {}), **spec["config_json"]}
+                if existing.poll_interval_minutes == upgrade[1]:
+                    existing.poll_interval_minutes = spec["poll_interval_minutes"]
+                existing.etag = None
+                existing.last_modified = None
+                existing.last_fetched_at = None
+                existing.last_success_at = None
+                existing.last_error = None
+                existing.consecutive_failures = 0
+                changed = True
+            if spec["slug"] == "openai-news" and existing.url == spec["url"] and existing.poll_interval_minutes == 10:
+                existing.poll_interval_minutes = spec["poll_interval_minutes"]
+                changed = True
             if existing.pack_slug != spec["pack_slug"]:
                 existing.pack_slug = spec["pack_slug"]
                 changed = True

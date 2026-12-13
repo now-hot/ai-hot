@@ -27,7 +27,7 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
-def canonicalize_url(raw_url: str) -> str:
+def canonicalize_url(raw_url: str, *, preserve_fragment: bool = False) -> str:
     url = (raw_url or "").strip()
     if not url:
         return ""
@@ -51,7 +51,8 @@ def canonicalize_url(raw_url: str) -> str:
     filtered_query.sort(key=lambda pair: pair[0])
     query = urlencode(filtered_query)
 
-    return urlunsplit((scheme, netloc, path, query, ""))
+    fragment = parts.fragment if preserve_fragment else ""
+    return urlunsplit((scheme, netloc, path, query, fragment))
 
 
 def clean_html_to_excerpt(raw_text: str | None, max_chars: int = 560) -> str:

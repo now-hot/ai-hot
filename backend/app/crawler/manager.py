@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import defaultdict
+from copy import deepcopy
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,6 +21,7 @@ from app.crawler.huggingface import fetch_huggingface_models, fetch_huggingface_
 from app.crawler.cn_community import fetch_juejin, fetch_v2ex
 from app.crawler.lobsters import fetch_lobsters_ai
 from app.crawler.media import fetch_podcast, fetch_youtube_channel
+from app.crawler.official import fetch_official_source
 from app.crawler.reddit import fetch_reddit
 from app.crawler.rss import fetch_rss_source
 from app.crawler.social import fetch_bluesky, fetch_mastodon
@@ -36,6 +40,8 @@ async def _dispatch_crawler(source: Source, known_urls: set[str]) -> CrawlResult
     stype = source.source_type
     if stype == "rss":
         return await fetch_rss_source(source)
+    if stype == "official":
+        return await fetch_official_source(source)
     if stype == "github_release":
         return await fetch_github_releases(source)
     if stype == "huggingface_models":
@@ -134,10 +140,12 @@ def _ingest_crawl_result(db: Session, source: Source, result: CrawlResult, durat
 
     new_items = 0
     touched_event_ids: set[str] = set()
+    anchored = bool(cfg.get("preserve_fragment"))
+    metadata_only = bool(cfg.get("metadata_only"))
 
     for entry in result.entries:
-        canon_url = canonicalize_url(entry.url)
-        if not canon_url:
+        canon_url = canonicalize_url(entry.url, preserve_fragment=anchored)
+        if not canon_url or len(canon_url) > 1024:
             continue
 
         pub_ts = ensure_utc(entry.published_at) or now
@@ -159,12 +167,18 @@ def _ingest_crawl_result(db: Session, source: Source, result: CrawlResult, durat
         elif db.scalar(select(RawItem.id).where(RawItem.canonical_url == canon_url)) is not None:
             continue
 
-        chash = compute_content_hash(entry.title, canon_url)
-        existing_hash = db.scalar(
-            select(RawItem.id).where(RawItem.source_id == source.id, RawItem.content_hash == chash)
-        )
-        if existing_hash is not None:
+        if anchored and entry.external_id and db.scalar(select(RawItem.id).where(
+            RawItem.source_id == source.id, RawItem.external_id == entry.external_id,
+        )) is not None:
             continue
+
+        chash = compute_content_hash(entry.title, canon_url)
+        if not anchored:
+            existing_hash = db.scalar(
+                select(RawItem.id).where(RawItem.source_id == source.id, RawItem.content_hash == chash)
+            )
+            if existing_hash is not None:
+                continue
 
         lang = entry.language or detect_language(f"{entry.title} {entry.excerpt}")
         entities = extract_entities(entry.title, entry.excerpt, default_entities=default_entities)
@@ -187,7 +201,10 @@ def _ingest_crawl_result(db: Session, source: Source, result: CrawlResult, durat
             category=category,
             entities_json=entities,
             tags_json=entry.tags[:10],
-            raw_metrics_json=entry.raw_metrics or {},
+            raw_metrics_json={
+                **entry.raw_metrics,
+                **({"metadata_only": True} if metadata_only else {}),
+            },
             content_hash=chash,
             published_at=pub_ts,
             first_seen_at=now,
@@ -232,7 +249,7 @@ async def fetch_sources_batch(
     sources: list[Source],
     max_concurrency: int = 5,
 ) -> dict:
-    """Fetch multiple sources concurrently over network, then persist sequentially on the DB session."""
+    """Fetch from distinct hosts concurrently and persist each result as soon as it is ready."""
     if not sources:
         return {
             "sources_processed": 0,
@@ -243,36 +260,62 @@ async def fetch_sources_batch(
             "touched_event_ids": [],
         }
 
+    if max_concurrency < 1:
+        raise ValueError("max_concurrency must be at least 1")
+
     known_by_source: dict[str, set[str]] = {}
+    # Network tasks use private snapshots so a commit or rollback cannot expire their inputs.
+    snapshots: list[Source] = []
+    by_id = {src.id: src for src in sources}
     for src in sources:
+        snapshots.append(Source(**{key: deepcopy(getattr(src, key)) for key in Source.__table__.columns.keys()}))
         if src.source_type == "webpage":
             known_by_source[src.id] = set(
                 db.scalars(select(RawItem.canonical_url).where(RawItem.source_id == src.id).limit(200)).all()
             )
 
     sem = asyncio.Semaphore(max_concurrency)
+    host_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def _run_one(src: Source) -> tuple[Source, CrawlResult, int]:
-        async with sem:
-            t0 = time.monotonic()
-            res = await _dispatch_crawler(src, known_by_source.get(src.id, set()))
-            return src, res, int((time.monotonic() - t0) * 1000)
-
-    network_results = await asyncio.gather(*[_run_one(s) for s in sources])
+        t0 = time.monotonic()
+        try:
+            async with host_locks[urlsplit(src.url).hostname or ""], sem:
+                t0 = time.monotonic()
+                res = await _dispatch_crawler(src, known_by_source.get(src.id, set()))
+        except Exception as exc:
+            res = CrawlResult(status="error", error=f"Crawler failed ({type(exc).__name__})")
+        return src, res, int((time.monotonic() - t0) * 1000)
 
     total_fetched = 0
     total_new = 0
     all_touched: set[str] = set()
     errors: list[dict[str, str]] = []
 
-    for src, res, dur_ms in network_results:
-        outcome = _ingest_crawl_result(db, src, res, dur_ms)
-        total_fetched += outcome["fetched"]
-        total_new += outcome["new_items"]
-        for eid in outcome.get("event_ids", []):
-            all_touched.add(eid)
-        if outcome["error"]:
-            errors.append({"source": src.name, "slug": src.slug, "error": outcome["error"]})
+    tasks = [asyncio.create_task(_run_one(src)) for src in snapshots]
+    try:
+        for completed in asyncio.as_completed(tasks):
+            snapshot, res, dur_ms = await completed
+            try:
+                outcome = _ingest_crawl_result(db, by_id[snapshot.id], res, dur_ms)
+            except Exception as exc:
+                db.rollback()
+                errors.append({
+                    "source": snapshot.name,
+                    "slug": snapshot.slug,
+                    "error": f"Could not persist crawl ({type(exc).__name__})",
+                })
+                continue
+            total_fetched += outcome["fetched"]
+            total_new += outcome["new_items"]
+            all_touched.update(outcome.get("event_ids", []))
+            if outcome["error"]:
+                errors.append({"source": snapshot.name, "slug": snapshot.slug, "error": outcome["error"]})
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     if total_new > 0 and settings.enable_free_translation:
         await translate_untranslated_records(db, event_limit=150, discourse_limit=100)

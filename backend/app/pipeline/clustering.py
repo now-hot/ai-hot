@@ -229,6 +229,10 @@ def cluster_item_into_event(
     item_tag = (item.raw_metrics_json or {}).get("tag") if source.source_type == "github_release" else None
 
     for ev in candidates:
+        if (source.config_json or {}).get("preserve_fragment") and any(
+            link.raw_item.source_id == item.source_id for link in ev.item_links
+        ):
+            continue
         # Prevent merging distinct GitHub repositories or distinct release versions into a single event
         if source.source_type in ("github_release", "github_trending"):
             existing_repos = [
