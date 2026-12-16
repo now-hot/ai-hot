@@ -46,6 +46,21 @@ npm run dev
 
 打开浏览器访问：http://127.0.0.1:3002
 
+在 [Agent 接入](http://127.0.0.1:3002/agent) 预览新闻、搜索、热点与滚动简报，复制订阅地址或下载本站的 `now-aihot` Skill。解压到客户端的 skills 目录后应得到 `now-aihot/SKILL.md`。本机安装包指向本机服务，远程客户端需要可达的 HTTPS 站点。
+
+| 公开 GET 路径 | 内容 |
+|---|---|
+| `/api/v1/agent` | Markdown 查询说明和分类表 |
+| `/api/v1/agent/featured` | 新闻精选，按重要度、来源和材料质量筛选并合并重复标题和内容 |
+| `/api/v1/agent/edition` | 最新一期公开日报。网页在 `/digest` 展示最近 30 期，与个人简报隔离 |
+| `/api/v1/agent/latest`、`/hot`、`/search` | 最新、热点、关键词查询，后两项同属 `/api/v1/agent` |
+| `/api/v1/agent/events/{uuid}` | 最近 30 条新闻报道及原文，按发布时间升序 |
+| `/api/v1/agent/daily`、`/weekly`、`/monthly` | 过去 24 小时、7 天、30 天的重要事件，实时选取，不读取或保存个人简报 |
+| `/api/v1/agent/rss.xml` | 以事件链接为稳定标识的 RSS 2.0 订阅 |
+| `/api/v1/agent/skill.zip` | 绑定本站公开地址的 Skill |
+
+最新、热点、搜索和 RSS 支持 `window=24h|7d|30d`、`category`、`limit=1..30` 与 `q`。搜索必填关键词，默认 7 天，其余默认 24 小时。按原始新闻发布时间筛选，同一事件只返回一次。热点只计每个信源最近一次报道，权重每 24 小时减半。信源数不代表独立核实次数。公开查询无需模型或 MCP 令牌。
+
 ### 4. 运行测试
 
 ```powershell
@@ -54,6 +69,8 @@ uv run pytest -v
 ```
 
 ## 文档
+
+- [发帖工坊写作技能、个人导入与开源参考](docs/WRITING_SKILLS.md)
 
 - [生产部署与升级：公开站、管理员入口、备份与回滚](docs/DEPLOYMENT.md)
 - 公开站允许免登录浏览。个人 AI 的密钥只存在当前标签页内存中，刷新后清除；模型服务需支持浏览器跨域请求。个人简报和工坊草稿保存在当前浏览器，共用设备时请使用独立浏览器配置。

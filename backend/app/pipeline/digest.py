@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -93,6 +93,21 @@ PERIOD_META = {
 }
 
 
+def brief_events_query(now: datetime, window_hours: int, limit: int, *, with_sources: bool = False):
+    stmt = (
+        select(Event)
+        .where(
+            Event.content_kind == "news",
+            Event.last_activity_at.between(now - timedelta(hours=window_hours), now),
+        )
+        .order_by(Event.importance_score.desc(), Event.last_activity_at.desc(), Event.id)
+        .limit(limit)
+    )
+    if with_sources:
+        stmt = stmt.options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
+    return stmt
+
+
 def generate_digest_markdown(
     db: Session,
     window_hours: int = 24,
@@ -101,36 +116,19 @@ def generate_digest_markdown(
     period_type: str = "daily",
     *,
     preview: bool = False,
+    as_of: datetime | None = None,
+    events: list[Event] | None = None,
 ) -> Digest:
-    now = utc_now()
+    now = as_of or utc_now()
     cutoff = now - timedelta(hours=window_hours)
 
-    events = (
-        db.scalars(
-            select(Event)
-            .where(Event.last_activity_at >= cutoff, Event.content_kind == "news")
-            .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
-            .order_by(Event.importance_score.desc(), Event.last_activity_at.desc())
-            .limit(limit)
-        )
-        .all()
-    )
-
-    if not events:
-        events = (
-            db.scalars(
-                select(Event)
-                .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
-                .order_by(Event.last_activity_at.desc(), Event.importance_score.desc())
-                .limit(limit)
-            )
-            .all()
-        )
+    if events is None:
+        events = list(db.scalars(brief_events_query(now, window_hours, limit, with_sources=True)))
 
     discourse_items = (
         db.scalars(
             select(RawItem)
-            .where(RawItem.content_kind == "discourse", RawItem.published_at >= cutoff)
+            .where(RawItem.content_kind == "discourse", RawItem.published_at.between(cutoff, now))
             .options(selectinload(RawItem.source))
             .order_by(RawItem.published_at.desc())
             .limit(30)
@@ -167,7 +165,7 @@ def generate_digest_markdown(
 
     if ai_overview:
         lines.extend([
-            "## 今日趋势总览（AI 提炼）",
+            "## 本期趋势总览（AI 提炼）",
             "",
             ai_overview.strip(),
             "",
@@ -175,7 +173,7 @@ def generate_digest_markdown(
 
     lines.extend(["## 重点事件速览", ""])
     if not events:
-        lines.append("当前时间窗口内尚无采集事件，请先在信源监控台执行一次抓取。")
+        lines.extend([f"最近 {window_hours} 小时暂无新闻事件。", ""])
     else:
         for idx, ev in enumerate(events, start=1):
             ev_title = ev.title_zh or ev.title

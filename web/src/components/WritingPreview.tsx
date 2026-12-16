@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { memo } from "react";
+import { PageLink } from "@/components/PageNavigation";
 
 const Markdown = dynamic(() => import("react-markdown"), {
   loading: () => <div role="status" className="py-8 text-sm text-ink-3">正在排版…</div>,
@@ -34,9 +35,14 @@ export const WritingPreview = memo(function WritingPreview({ content, digest = f
             <h3 id={`section-${node?.position?.start.line}`} className="scroll-mt-32 border-t border-line pt-5 text-base font-semibold leading-7 text-ink">{children}</h3>
           ),
           ul: ({ children }) => <ul className="list-disc pl-5">{children}</ul>,
-          a: ({ href, children }) => href && /^https?:\/\//i.test(href)
-            ? <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>
-            : <span>{children}</span>,
+          a: ({ href, children }) => {
+            if (digest && href && /^\/events\/[a-f0-9-]{36}$/i.test(href)) {
+              return <PageLink href={href} prefetch={false}>{children}</PageLink>;
+            }
+            return href && /^https?:\/\//i.test(href)
+              ? <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>
+              : <span>{children}</span>;
+          },
         }}
       >
         {content}

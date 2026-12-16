@@ -7,9 +7,11 @@ export interface TopComment {
 }
 
 export interface OpinionQuote {
+  key?: string;
   stance: string;
   author: string;
   source: string;
+  platform?: string;
   quote_zh: string;
   quote_en?: string;
   url: string;
@@ -38,12 +40,15 @@ export interface RepoIntel {
 export interface OriginalReflection {
   angle: string;
   text: string;
+  source?: "rule_hint" | "ai_hint" | string;
 }
 
 export interface DeepBrief {
   mode: string;
   one_liner_zh?: string;
   detailed_paragraphs_zh: string[];
+  detailed_paragraphs_original?: string[];
+  original_language?: string;
   key_takeaways_zh: string[];
   hard_signals: string[];
   core_value_zh: string;
@@ -61,6 +66,7 @@ export interface DeepBrief {
 
 export interface EventCard {
   id: string;
+  selection_reason?: string | null;
   slug: string;
   title: string;
   title_zh: string | null;
@@ -140,6 +146,7 @@ export interface RawItem {
 }
 
 export interface EventTimelineItem {
+  progress?: "first" | "update" | "coverage" | null;
   role: string;
   similarity_score: number;
   added_at: string;
@@ -165,12 +172,31 @@ export interface RelatedRepoMini {
   about_zh: string;
 }
 
+export interface EventNote {
+  event_id: string;
+  my_reflection: string;
+  selected_fact_indices: number[];
+  selected_quote_keys: string[];
+  updated_at: string;
+}
+
+export interface LinkedPostSummary {
+  id: string;
+  title: string;
+  platform: string;
+  skill_name: string;
+  status: string;
+  updated_at: string;
+}
+
 export interface EventDetail extends EventCard {
   timeline: EventTimelineItem[];
   related_discussions: RawItem[];
   related_events: EventCard[];
   related_repos: RelatedRepoMini[];
   glean_archive: GleanArchiveReceipt | null;
+  user_note?: EventNote | null;
+  linked_posts?: LinkedPostSummary[];
 }
 
 export interface RadarOverview {
@@ -330,6 +356,13 @@ export interface SourcePack {
   all_enabled: boolean;
 }
 
+export interface DailyEdition {
+  edition_date: string;
+  markdown: string;
+  event_ids: string[];
+  created_at: string;
+}
+
 export interface DigestRecord {
   id: string;
   digest_date: string;
@@ -400,6 +433,8 @@ export interface GleanSettings {
 }
 
 export interface ContentSkillRules {
+  outline?: [string, string][];
+  reference_url?: string;
   max_length?: number;
   include_sources?: boolean;
   include_opinions?: boolean;
@@ -414,7 +449,7 @@ export interface ContentSkill {
   slug: string;
   name: string;
   description: string;
-  platform: "x_thread" | "wechat" | "xiaohongshu" | "short_video" | "newsletter" | "custom" | string;
+  platform: "x_post" | "x_thread" | "wechat" | "toutiao" | "xiaohongshu" | "short_video" | "newsletter" | "custom" | string;
   tone: string;
   target_audience: string;
   system_prompt: string;
@@ -440,10 +475,13 @@ export interface GeneratedPost {
     hooks?: string[];
     hashtags?: string[];
     cover_prompt?: string;
+    handwritten?: boolean;
     word_count?: number;
     ai_enhanced?: boolean;
     model_used?: string;
     source_titles?: string[];
+    source_urls?: string[];
+    summary?: string;
   };
   extra_instruction: string;
   status: "draft" | "ready" | "published" | "archived" | string;

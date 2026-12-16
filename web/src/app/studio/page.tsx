@@ -8,13 +8,13 @@ export const dynamic = "force-dynamic";
 export default async function StudioPage({
   searchParams,
 }: {
-  searchParams: Promise<{ event?: string; skill?: string; tab?: string }>;
+  searchParams: Promise<{ event?: string; skill?: string; platform?: string; tab?: string; post?: string }>;
 }) {
   const sp = await searchParams;
   const [skills, posts, events, aiSettings] = await Promise.all([
     serverFetchJson<ContentSkill[]>("/api/studio/skills"),
-    PUBLIC_SITE ? [] : serverFetchJson<GeneratedPost[]>("/api/studio/posts?limit=30"),
-    serverFetchJson<EventCard[]>("/api/events?sort=heat&hours=168&limit=40"),
+    PUBLIC_SITE ? [] : serverFetchJson<GeneratedPost[]>("/api/studio/posts?limit=50"),
+    serverFetchJson<EventCard[]>("/api/events?sort=importance&hours=168&limit=60&content_kind=news"),
     PUBLIC_SITE ? null : serverFetchJson<AiSettings>("/api/settings/ai"),
   ]);
 
@@ -31,13 +31,16 @@ export default async function StudioPage({
 
   return (
     <StudioClient
+      key={JSON.stringify([sp.event, sp.skill, sp.platform, sp.post, sp.tab])}
       initialSkills={(skills || []).filter((skill) => !PUBLIC_SITE || (skill.is_builtin && skill.enabled))}
       initialPosts={posts || []}
       initialEvents={events || []}
       initialAi={aiSettings}
       preselectedEvent={preselectedEvent}
-      preselectedSkillSlug={sp.skill || ""}
-      initialTab={!PUBLIC_SITE && sp.tab === "skills" ? "skills" : "compose"}
+      preselectedSkillSlug={sp.skill || (sp.platform === "x" ? "x_post" : sp.platform) || ""}
+      preselectedPostId={sp.post || ""}
+      initialTab={sp.tab === "skills" ? "skills" : "compose"}
+      openLibrary={sp.tab === "library"}
     />
   );
 }

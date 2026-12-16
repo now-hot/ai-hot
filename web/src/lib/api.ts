@@ -115,11 +115,11 @@ export function formatCompactNumber(num: number | null | undefined): string {
   return String(num);
 }
 
-export function formatRelativeTime(iso: string | null | undefined): string {
+export function formatRelativeTime(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return "尚未记录";
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return iso;
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
   if (diffSec < 60) return "刚刚";
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `${diffMin} 分钟前`;

@@ -7,7 +7,7 @@
 ## 首次配置
 
 1. 在项目根目录从 `.env.example` 新建权限为 600 的 `.env`，不要覆盖已有文件。分别用 `openssl rand -hex 32` 生成独立的 `POSTGRES_PASSWORD` 和 `AIHOT_SECRET_KEY`，不要使用默认值。Compose 自行拼接数据库 URL；示例中的 SQLite 地址只供本地开发。已有数据库须沿用原密码及加密密钥，改环境变量不会重置数据库密码。
-2. 将 `CORS_ORIGINS` 设为实际 HTTPS 来源，例如 `https://news.example.com`。启用管理站时 `AIHOT_ADMIN_ORIGIN` 必须是该精确来源，含非默认端口，不含路径或末尾斜杠。留空禁用管理员登录。
+2. 将 `CORS_ORIGINS` 和 `AIHOT_PUBLIC_ORIGIN` 设为实际公开站 HTTPS 来源，例如 `https://news.example.com`。后者用于生成事件链接、RSS 和 Skill，留空默认 `http://127.0.0.1:3002`。更换域名后重新创建 API 容器，重新下载本站 Skill。启用管理站时 `AIHOT_ADMIN_ORIGIN` 必须是该精确来源，含非默认端口，不含路径或末尾斜杠。留空禁用管理员登录。
 3. 保持 `ALLOW_PRIVATE_SOURCE_URLS=false`。根据需要配置代理、重试和退避。平台 AI、GitHub、知拾的密钥只放在后端配置中，不要填入个人 AI 凭据，也不要把密钥传给 `NEXT_PUBLIC_*`。公网不代理 MCP；如在受信网络使用，设置独立的 `AIHOT_MCP_TOKEN`。
 
 仅公开站：

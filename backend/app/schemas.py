@@ -36,7 +36,7 @@ class SourceCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=160)
     source_type: str = Field(
         ...,
-        pattern="^(rss|github_release|github_trending|huggingface_models|huggingface_papers|arxiv|hackernews|lobsters|devto|webpage|reddit|bluesky|mastodon|v2ex|juejin|youtube|podcast)$",
+        pattern="^(rss|official|openrouter_models|rsshub_bridge|x_rankings|github_release|github_trending|huggingface_models|huggingface_papers|arxiv|hackernews|lobsters|devto|webpage|reddit|bluesky|mastodon|v2ex|juejin|youtube|podcast)$",
     )
     url: str = Field(..., min_length=8, max_length=1024)
     group_name: str = Field(default="media")
@@ -90,6 +90,7 @@ class RawItemOut(BaseModel):
 
 
 class EventTimelineItemOut(BaseModel):
+    progress: str | None = None
     role: str
     similarity_score: float
     added_at: datetime
@@ -97,6 +98,7 @@ class EventTimelineItemOut(BaseModel):
 
 
 class EventCardOut(BaseModel):
+    selection_reason: str | None = None
     model_config = ConfigDict(from_attributes=True)
 
     id: str
@@ -127,12 +129,41 @@ class EventCardOut(BaseModel):
     has_repo_intel: bool = False
 
 
+class EventNoteIn(BaseModel):
+    my_reflection: str = Field(default="", max_length=4000)
+    selected_fact_indices: list[int] = Field(default_factory=list, max_length=20)
+    selected_quote_keys: list[str] = Field(default_factory=list, max_length=20)
+
+
+class EventNoteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    event_id: str
+    my_reflection: str = ""
+    selected_fact_indices: list[int] = Field(default_factory=list)
+    selected_quote_keys: list[str] = Field(default_factory=list)
+    updated_at: datetime
+
+
+class LinkedPostSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    title: str
+    platform: str
+    skill_name: str = ""
+    status: str = "draft"
+    updated_at: datetime
+
+
 class EventDetailOut(EventCardOut):
     timeline: list[EventTimelineItemOut] = Field(default_factory=list)
     related_discussions: list[RawItemOut] = Field(default_factory=list)
     related_events: list[EventCardOut] = Field(default_factory=list)
     related_repos: list[dict[str, Any]] = Field(default_factory=list)
     glean_archive: dict[str, Any] | None = None
+    user_note: EventNoteOut | None = None
+    linked_posts: list[LinkedPostSummary] = Field(default_factory=list)
 
 
 class EventStateUpdate(BaseModel):
@@ -253,7 +284,7 @@ class ContentSkillCreate(BaseModel):
     slug: str | None = Field(default=None, max_length=120)
     name: str = Field(..., min_length=1, max_length=160)
     description: str = Field(default="", max_length=600)
-    platform: str = Field(default="x_thread", pattern="^(x_thread|wechat|xiaohongshu|short_video|newsletter|custom)$")
+    platform: str = Field(default="x_thread", pattern="^(x_thread|x_post|wechat|toutiao|xiaohongshu|short_video|newsletter|custom)$")
     tone: str = Field(default="克制专业", max_length=120)
     target_audience: str = Field(default="AI 从业者与开发者", max_length=160)
     system_prompt: str = Field(..., min_length=5)
@@ -266,7 +297,7 @@ class ContentSkillCreate(BaseModel):
 class ContentSkillUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=160)
     description: str | None = None
-    platform: str | None = Field(default=None, pattern="^(x_thread|wechat|xiaohongshu|short_video|newsletter|custom)$")
+    platform: str | None = Field(default=None, pattern="^(x_thread|x_post|wechat|toutiao|xiaohongshu|short_video|newsletter|custom)$")
     tone: str | None = None
     target_audience: str | None = None
     system_prompt: str | None = None
@@ -281,11 +312,22 @@ class SkillImportMarkdownRequest(BaseModel):
     references: list[dict[str, str]] = Field(default_factory=list)
 
 
-class GeneratePostRequest(BaseModel):
+class PostWritingInputs(BaseModel):
     skill_id: str = Field(..., min_length=1)
+    selected_facts: list[str] = Field(default_factory=list, max_length=12)
+    selected_quotes: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
+    my_reflection: str = Field(default="", max_length=2500)
+
+
+class GeneratePostRequest(PostWritingInputs):
+    template_only: bool = False
     event_ids: list[str] = Field(default_factory=list)
     custom_topic: str = Field(default="", max_length=3000)
     extra_instruction: str = Field(default="", max_length=1200)
+
+
+class PolishPostRequest(PostWritingInputs):
+    updated_at: datetime
 
 
 class GeneratedPostOut(BaseModel):
@@ -306,6 +348,6 @@ class GeneratedPostOut(BaseModel):
 
 
 class GeneratedPostUpdate(BaseModel):
-    title: str | None = Field(default=None, min_length=1, max_length=300)
+    title: str | None = Field(default=None, max_length=300)
     content_md: str | None = None
     status: str | None = Field(default=None, pattern="^(draft|ready|published|archived)$")

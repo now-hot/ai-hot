@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     JSON,
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -182,6 +183,25 @@ class EventItem(Base):
     __table_args__ = (
         UniqueConstraint("event_id", "raw_item_id", name="uq_event_item"),
     )
+
+
+class EventNote(Base):
+    __tablename__ = "event_notes"
+
+    event_id: Mapped[str] = mapped_column(String(36), ForeignKey("events.id", ondelete="CASCADE"), primary_key=True)
+    my_reflection: Mapped[str] = mapped_column(Text, default="")
+    selected_fact_indices: Mapped[list] = mapped_column(JSON, default=list)
+    selected_quote_keys: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class DailyEdition(Base):
+    __tablename__ = "daily_editions"
+
+    edition_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    markdown: Mapped[str] = mapped_column(Text)
+    event_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class Digest(Base):

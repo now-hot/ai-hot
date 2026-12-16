@@ -2,11 +2,11 @@
 
 import { PageLink as Link } from "@/components/PageNavigation";
 import { useEffect, useRef, useState } from "react";
-import { BookMarked, Check, Copy, Download, FileText, History, List, Sparkles, Trash2, X } from "lucide-react";
+import { BookMarked, Check, Copy, Download, FileText, History, List, Newspaper, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { usePersonalAI } from "@/components/PersonalAI";
 import { WritingPreview } from "@/components/WritingPreview";
 import { apiFetch, PUBLIC_SITE } from "@/lib/api";
-import type { DigestRecord, EventCard } from "@/lib/types";
+import type { DailyEdition, DigestRecord, EventCard } from "@/lib/types";
 
 const LOCAL_DIGESTS = "aihot.digests.v1";
 
@@ -26,6 +26,12 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
   const personalAI = usePersonalAI();
   const [focus, setFocus] = useState("");
   const pending = useRef<AbortController | null>(null);
+  const [showEditions, setShowEditions] = useState(true);
+  const [editions, setEditions] = useState<DailyEdition[] | null>(null);
+  const [editionFailed, setEditionFailed] = useState(false);
+  const [editionDate, setEditionDate] = useState("");
+  const [editionRequest, setEditionRequest] = useState(0);
+  const initialized = useRef(false);
   const [digests, setDigests] = useState<DigestRecord[]>(initialDigests);
   const [selectedId, setSelectedId] = useState<string>(initialDigests[0]?.id || "");
   const [periodType, setPeriodType] = useState<"4h" | "daily" | "weekly">("daily");
@@ -36,16 +42,42 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
   const [sourceMode, setSourceMode] = useState(false);
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
-  const activeDigest = digests.find((d) => d.id === selectedId) || digests[0] || null;
+  const records = showEditions ? (editions ?? []).map((edition) => ({
+    id: edition.edition_date,
+    digest_date: edition.edition_date,
+    title: /^# (.+)/.exec(edition.markdown)?.[1] || "AI HOT 日报 · " + edition.edition_date,
+    period_type: "edition",
+    markdown_content: edition.markdown,
+    created_at: edition.created_at,
+    event_count: edition.event_ids.length,
+    glean_archive: null,
+  })) : digests;
+  const activeDigest = records.find((d) => d.id === (showEditions ? editionDate : selectedId)) || records[0] || null;
   const body = activeDigest?.markdown_content || "";
   const article = body.startsWith(`# ${activeDigest?.title}\n`) ? body.slice(body.indexOf("\n") + 1) : body;
   const outline = article.split("\n").flatMap((line, index) => {
     const heading = /^(#{2,3})\s+(.+)/.exec(line);
-    return heading ? [{ id: `section-${index + 1}`, label: heading[2], major: heading[1] === "##" }] : [];
+    return heading ? [{ id: `section-${index + 1}`, label: heading[2].replace(/\[([^\]]+)\]\([^)]+\)/g, "$1"), major: heading[1] === "##" }] : [];
   });
 
   useEffect(() => {
-    if (!PUBLIC_SITE) return;
+    if (!showEditions) return;
+    const controller = new AbortController();
+    setEditionFailed(false);
+    apiFetch("/api/editions", { signal: controller.signal, cache: "no-store" })
+      .then(async response => {
+        if (!response.ok) throw new Error();
+        const data: DailyEdition[] = await response.json();
+        if (!controller.signal.aborted) setEditions(data);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setEditionFailed(true);
+      });
+    return () => controller.abort();
+  }, [showEditions, editionRequest]);
+
+  useEffect(() => {
+    if (showEditions || !PUBLIC_SITE || initialized.current) return;
     let history: DigestRecord[] = [];
     try {
       history = readLocalDigests();
@@ -53,15 +85,19 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
       setNotice({ type: "err", text: "无法读取此浏览器中的简报。" });
     }
     if (history.length) {
+      initialized.current = true;
       setDigests(history);
       setSelectedId(history[0].id);
       setGenerating(null);
       return;
     }
     // Defer until after the mount replay so a new visitor only requests one preview.
-    const timer = window.setTimeout(() => void handleGenerate("digest"), 0);
+    const timer = window.setTimeout(() => {
+      initialized.current = true;
+      void handleGenerate("digest");
+    }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [showEditions]);
 
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -154,7 +190,7 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
       setDigests((prev) => [data, ...prev.filter((d) => d.id !== data.id)]);
       setNotice({
         type: "ok",
-        text: `已生成「${data.title}」（收录 ${data.event_count} 起新闻事件 + 热门社区观点${
+        text: `已生成「${data.title}」（收录 ${data.event_count} 起新闻事件${
           data.ai_enhanced ? "，已附 AI 头条与趋势观察" : "，纯确定性事实版"
         }）。`,
       });
@@ -171,7 +207,7 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
   }
 
   async function handleArchive() {
-    if (!activeDigest) return;
+    if (showEditions || !activeDigest) return;
     setArchiving(true);
     setNotice(null);
     try {
@@ -208,7 +244,7 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
   }
 
   function removeDigest() {
-    if (!PUBLIC_SITE || !activeDigest || !confirm("从此浏览器删除这份简报？")) return;
+    if (showEditions || !PUBLIC_SITE || !activeDigest || !confirm("从此浏览器删除这份简报？")) return;
     try {
       const next = readLocalDigests().filter(d => d.id !== activeDigest.id);
       localStorage.setItem(LOCAL_DIGESTS, JSON.stringify(next));
@@ -236,11 +272,30 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-line pb-5">
-        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <h1 className="text-2xl font-bold text-ink">情报简报</h1>
-          {PUBLIC_SITE && <span className="text-xs text-ink-3">仅保存在此浏览器</span>}
+          <div role="group" aria-label="简报类型" className="flex rounded-lg border border-line bg-subtle p-0.5 text-[13px]">
+            {([["公开日报", Newspaper], ["我的简报", FileText]] as const).map(([label, Icon], i) => (
+              <button type="button" key={label} aria-pressed={showEditions === (i === 0)}
+                disabled={!showEditions && (!!generating || archiving)}
+                onClick={() => {
+                  if (showEditions === (i === 0)) return;
+                  setShowEditions(i === 0);
+                  setCopied(false);
+                  setNotice(null);
+                  setSourceMode(false);
+                }}
+                className={"inline-flex h-8 items-center gap-1.5 rounded-md px-3 font-medium " +
+                  (showEditions === (i === 0) ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink disabled:opacity-50")}>
+                <Icon size={15} />{label}
+              </button>
+            ))}
+          </div>
+          {PUBLIC_SITE && !showEditions && <span className="text-xs text-ink-3">仅保存在此浏览器</span>}
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+        {showEditions ? (
+          <span className="text-xs text-ink-3">每日 08:00 · 北京时间</span>
+        ) : <div className="flex flex-wrap items-center gap-2.5">
           {PUBLIC_SITE && !personalAI.configured && (
             <Link href="/settings" title="配置个人 AI" aria-label="配置个人 AI" className="order-last inline-flex h-9 items-center gap-1.5 text-xs font-medium text-accent-fg hover:underline sm:order-first sm:mr-3">
               <Sparkles size={15} /> <span className="hidden sm:inline">配置个人 AI</span>
@@ -266,8 +321,8 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
             <FileText size={15} />
             {generating === "digest" ? "生成中…" : PUBLIC_SITE ? "免费生成" : "生成简报"}
           </button>
-        </div>
-        {PUBLIC_SITE && personalAI.configured && (
+        </div>}
+        {!showEditions && PUBLIC_SITE && personalAI.configured && (
           <div className="flex w-full flex-wrap items-center gap-3 text-xs">
             <input aria-label="个人 AI 关注点" placeholder="本次关注点（可选）" value={focus} maxLength={300}
               disabled={generating === "personal"} onChange={e => setFocus(e.target.value)}
@@ -285,26 +340,35 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
       {notice && (
         <p role="status" className={`text-sm ${notice.type === "err" ? "text-rose-600 dark:text-rose-300" : "text-ink-2"}`}>{notice.text}</p>
       )}
-      {activeDigest ? (
+      {showEditions && editionFailed ? (
+        <div role="alert" className="flex items-center justify-center gap-3 py-12 text-sm text-ink-2">
+          日报加载失败
+          <button className="inline-flex items-center gap-1 text-accent-fg" onClick={() => setEditionRequest(n => n + 1)}>
+            <RefreshCw size={14} />重试
+          </button>
+        </div>
+      ) : activeDigest ? (
         <div className="grid items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)] lg:gap-8 xl:grid-cols-[320px_minmax(0,1fr)] xl:gap-12">
           <aside className="flex min-w-0 items-center gap-2 lg:sticky lg:top-24 lg:block lg:max-h-[calc(100dvh-7rem)] lg:overflow-y-auto lg:border-r lg:border-line lg:pr-5">
             <div className="hidden items-center gap-2 text-sm font-semibold text-ink lg:flex">
-              <History size={16} className="text-ink-3" />简报历史
-              <span className="text-xs font-normal text-ink-3">{digests.length}</span>
+              <History size={16} className="text-ink-3" />{showEditions ? "往期日报" : "简报历史"}
+              <span className="text-xs font-normal text-ink-3">{records.length}</span>
             </div>
-            <select aria-label="选择历史简报" disabled={!!generating || archiving}
+            <select aria-label={showEditions ? "选择往期日报" : "选择历史简报"} disabled={!showEditions && (!!generating || archiving)}
               className="h-9 min-w-0 flex-1 truncate rounded-lg border border-line bg-surface px-2 text-[13px] text-ink lg:mt-2 lg:w-full"
               value={activeDigest.id}
               onChange={e => {
-                setSelectedId(e.target.value);
+                if (showEditions) setEditionDate(e.target.value);
+                else setSelectedId(e.target.value);
                 setSourceMode(false);
                 setNotice(null);
                 setCopied(false);
                 window.scrollTo({ top: 0 });
               }}>
-              {digests.map(d => (
+              {records.map(d => (
                 <option key={d.id} value={d.id}>
-                  {d.title.replace(/^AI HOT /, "")} · {new Date(d.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai" })}
+                  {showEditions ? d.digest_date + " · " + d.event_count + " 起事件" :
+                    d.title.replace(/^AI HOT /, "") + " · " + new Date(d.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai" })}
                 </option>
               ))}
             </select>
@@ -343,7 +407,7 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
                 <button type="button" title="下载 Markdown" aria-label="下载 Markdown" className="tool-button" onClick={handleDownload}>
                   <Download size={17} />
                 </button>
-                {PUBLIC_SITE ? (
+                {!showEditions && (PUBLIC_SITE ? (
                   <button type="button" disabled={!!generating} title="删除本机简报" aria-label="删除本机简报" className="tool-button hover:text-rose-600" onClick={removeDigest}>
                     <Trash2 size={16} />
                   </button>
@@ -352,7 +416,7 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
                     className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line px-2 text-xs font-medium text-ink-2 disabled:opacity-50">
                     <BookMarked size={15} />{archiving ? "归档中…" : activeDigest.glean_archive ? "更新知拾" : "归档到知拾"}
                   </button>
-                )}
+                ))}
               </div>
             </div>
             {sourceMode ? (
@@ -362,13 +426,13 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
             )}
           </section>
         </div>
-      ) : generating ? (
+      ) : (showEditions ? editions === null : generating) ? (
         <div role="status" className="space-y-5 py-3 text-sm text-ink-3">
-          <span>正在汇总新闻…</span>
+          <span>{showEditions ? "正在读取日报…" : "正在汇总新闻…"}</span>
           {[65, 90, 80, 70].map(width => <div key={width} className="h-3 rounded bg-subtle motion-safe:animate-pulse" style={{ width: width + "%" }} />)}
         </div>
       ) : (
-        <p className="py-16 text-center text-sm text-ink-3">暂无简报</p>
+        <p className="py-16 text-center text-sm text-ink-3">{showEditions ? "暂无已发布的日报" : "暂无简报"}</p>
       )}
     </div>
   );

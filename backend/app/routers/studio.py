@@ -3,11 +3,11 @@ from __future__ import annotations
 import re
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.database import get_db, utc_now
+from app.database import ensure_utc, get_db, utc_now
 from app.integrations.glean_archiver import archive_markdown_to_glean
 from app.models import ContentSkill, GeneratedPost
 from app.pipeline.content_skills import (
@@ -24,6 +24,7 @@ from app.schemas import (
     GeneratedPostOut,
     GeneratedPostUpdate,
     GeneratePostRequest,
+    PolishPostRequest,
     SkillImportMarkdownRequest,
 )
 
@@ -71,6 +72,9 @@ async def preview_studio_post(payload: GeneratePostRequest, db: Session = Depend
             event_ids=payload.event_ids,
             custom_topic=payload.custom_topic,
             extra_instruction=payload.extra_instruction,
+            selected_facts=payload.selected_facts,
+            selected_quotes=payload.selected_quotes,
+            my_reflection=payload.my_reflection,
             preview=True,
         )
     except ValueError as exc:
@@ -90,7 +94,14 @@ def list_content_skills(
     if enabled_only:
         stmt = stmt.where(ContentSkill.enabled.is_(True))
     rows = db.scalars(stmt.order_by(ContentSkill.is_builtin.desc(), ContentSkill.usage_count.desc(), ContentSkill.created_at.asc())).all()
-    return [ContentSkillOut.model_validate(r) for r in rows]
+    # Old installations have blank sample fields. Supply catalog previews without
+    # persisting anything over an administrator's saved writing preferences.
+    examples = {spec["slug"]: spec["example_output"] for spec in BUILTIN_CONTENT_SKILLS}
+    results = [ContentSkillOut.model_validate(row) for row in rows]
+    for skill in results:
+        if skill.is_builtin and not skill.example_output:
+            skill.example_output = examples.get(skill.slug, "")
+    return results
 
 
 @router.post("/skills", response_model=ContentSkillOut, status_code=201)
@@ -184,16 +195,36 @@ def export_skill_markdown(skill_id: str, db: Session = Depends(get_db)):
     }
 
 
-@router.post("/generate", response_model=GeneratedPostOut)
-async def generate_studio_post(payload: GeneratePostRequest, db: Session = Depends(get_db)):
+def _enabled_skill(db: Session, skill_id: str) -> ContentSkill:
     _ensure_seeded(db)
     skill = db.scalar(
-        select(ContentSkill).where(or_(ContentSkill.id == payload.skill_id, ContentSkill.slug == payload.skill_id))
+        select(ContentSkill).where(or_(ContentSkill.id == skill_id, ContentSkill.slug == skill_id))
     )
     if skill is None:
         raise HTTPException(status_code=404, detail="所选 Skill 不存在")
     if not skill.enabled:
         raise HTTPException(status_code=400, detail="该 Skill 当前处于停用状态，请先在 Skills 配置中心启用")
+    return skill
+
+
+@router.post("/posts", response_model=GeneratedPostOut, status_code=201)
+def create_blank_post(
+    skill_id: str = Body(embed=True, min_length=1, max_length=120), db: Session = Depends(get_db)
+):
+    skill = _enabled_skill(db, skill_id)
+    post = GeneratedPost(
+        skill_id=skill.id, skill_name=skill.name, platform=skill.platform,
+        title="", content_md="", metadata_json={"handwritten": True, "word_count": 0},
+    )
+    db.add(post)
+    db.commit()
+    db.refresh(post)
+    return GeneratedPostOut.model_validate(post)
+
+
+@router.post("/generate", response_model=GeneratedPostOut)
+async def generate_studio_post(payload: GeneratePostRequest, db: Session = Depends(get_db)):
+    skill = _enabled_skill(db, payload.skill_id)
     try:
         post = await generate_post_with_skill(
             db,
@@ -201,10 +232,35 @@ async def generate_studio_post(payload: GeneratePostRequest, db: Session = Depen
             event_ids=payload.event_ids,
             custom_topic=payload.custom_topic,
             extra_instruction=payload.extra_instruction,
+            selected_facts=payload.selected_facts,
+            selected_quotes=payload.selected_quotes,
+            my_reflection=payload.my_reflection,
+            template_only=payload.template_only,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return GeneratedPostOut.model_validate(post)
+
+
+@router.post("/posts/{post_id}/polish", response_model=GeneratedPostOut, status_code=201)
+async def polish_studio_post(post_id: str, payload: PolishPostRequest, db: Session = Depends(get_db)):
+    original = db.get(GeneratedPost, post_id)
+    if original is None:
+        raise HTTPException(status_code=404, detail="稿件不存在")
+    if ensure_utc(original.updated_at) != ensure_utc(payload.updated_at):
+        raise HTTPException(status_code=409, detail="原稿已在其他页面更新，请刷新后再润色。")
+    skill = _enabled_skill(db, payload.skill_id)
+    if skill.platform != original.platform or not original.content_md.strip():
+        raise HTTPException(status_code=400, detail="请填写正文，选择与原稿平台相同的技能。")
+    try:
+        post = await generate_post_with_skill(
+            db, skill=skill, event_ids=[], polish_source=original,
+            selected_facts=payload.selected_facts, selected_quotes=payload.selected_quotes,
+            my_reflection=payload.my_reflection,
+        )
+    except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return GeneratedPostOut.model_validate(post)
 

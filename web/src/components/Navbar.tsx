@@ -14,9 +14,10 @@ const PRIMARY_NAV = [
   { href: "/", label: "今日情报" },
   { href: "/repos", label: "开源热榜" },
   { href: "/discourse", label: "社区热议" },
-  { href: "/graph", label: "知识图谱" },
+  { href: "/graph", label: "主题与图谱" },
   { href: "/digest", label: "简报" },
   { href: "/studio", label: "发帖工坊" },
+  { href: "/agent", label: "Agent 接入" },
 ];
 
 export function Navbar() {
@@ -69,7 +70,11 @@ export function Navbar() {
             </Link>
             <nav aria-label="主导航" className="order-last flex h-11 min-w-0 basis-full items-stretch justify-between gap-2 overflow-x-auto sm:justify-start sm:gap-5 [scrollbar-width:none] lg:order-none lg:h-full lg:basis-auto xl:gap-7">
               {PRIMARY_NAV.map(({ href, label }) => {
-                const active = href === "/" ? destination === "/" || destination.startsWith("/events/") : destination.startsWith(href);
+                const active = href === "/"
+                  ? destination === "/" || destination.startsWith("/events/")
+                  : href === "/graph"
+                    ? destination.startsWith("/graph") || destination.startsWith("/entities/")
+                    : destination.startsWith(href);
                 return (
                   <Link
                     key={href}
@@ -78,7 +83,7 @@ export function Navbar() {
                     aria-current={active ? "page" : undefined}
                     className={`flex shrink-0 items-center border-b-2 text-sm transition-colors ${active ? "border-accent font-semibold text-accent-fg" : "border-transparent font-medium text-ink-2 hover:text-accent-fg"}`}
                   >
-                    <span className="sm:hidden">{href === "/graph" ? "图谱" : href === "/studio" ? "工坊" : label.slice(0, 2)}</span><span className="hidden sm:block">{label}</span>
+                    <span className="sm:hidden">{href === "/agent" ? "接入" : href === "/graph" ? "主题" : href === "/studio" ? "工坊" : label.slice(0, 2)}</span><span className="hidden sm:block">{label}</span>
                   </Link>
                 );
               })}

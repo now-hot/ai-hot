@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import feedparser
 
 from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
@@ -7,6 +9,78 @@ from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.classifier import is_ai_relevant
 from app.pipeline.extractor import clean_html_to_excerpt
+
+_PRACTICAL_RE = re.compile(
+    r"\b(i\s+(?:tried|tested|used|switched|built|ran)|in\s+practice|my\s+experience|"
+    r"production|workflow|daily\s+driver|hands-?on|we\s+(?:use|run|deployed|migrated)|"
+    r"on\s+my\s+(?:machine|rig|gpu|mac|rtx)|tested\s+this|benchmarked)\b",
+    re.I,
+)
+_CRITICAL_RE = re.compile(
+    r"\b(however|actually|caveat|problem|risk|hype|misleading|doubt|concern|"
+    r"privacy|lock-?in|monopoly|ban|overrated|limitation|skeptic|broken|worse|"
+    r"regulatory|overhyped|regression|disappoint\w*)\b",
+    re.I,
+)
+_ANALYTICAL_RE = re.compile(
+    r"\b(because|therefore|compared|trade-?off|architecture|cost|price|pricing|"
+    r"latency|vram|self-?host|token|throughput|benchmark|scale|hardware|gpu|"
+    r"memory|quantiz\w*|eval|accuracy|inference|open-?weight|context|reasoning)\b",
+    re.I,
+)
+_IGNORED_AUTHORS = {"automoderator", "[deleted]", "[removed]"}
+
+
+def _classify_comment_stance(text: str) -> str:
+    if _PRACTICAL_RE.search(text):
+        return "一线实测"
+    if _CRITICAL_RE.search(text):
+        return "批判质疑"
+    if _ANALYTICAL_RE.search(text):
+        return "理性分析"
+    return "社区观点"
+
+
+def _extract_reddit_top_comments(payload: object, max_comments: int = 3) -> list[dict]:
+    if not isinstance(payload, list) or len(payload) < 2 or not isinstance(payload[1], dict):
+        return []
+    children = ((payload[1].get("data") or {}).get("children")) or []
+    candidates: list[dict] = []
+    for child in children:
+        if not isinstance(child, dict) or child.get("kind") != "t1":
+            continue
+        comment = child.get("data") or {}
+        if comment.get("stickied") or comment.get("distinguished") == "moderator":
+            continue
+        author = str(comment.get("author") or "").strip()
+        author_low = author.lower()
+        if not author or author_low in _IGNORED_AUTHORS or author_low.endswith("bot"):
+            continue
+        body_raw = str(comment.get("body") or "").strip()
+        if body_raw in {"[deleted]", "[removed]"}:
+            continue
+        text = clean_html_to_excerpt(body_raw, max_chars=480)
+        if len(text) < 35:
+            continue
+        replies_obj = comment.get("replies")
+        replies_count = (
+            len(((replies_obj.get("data") or {}).get("children")) or [])
+            if isinstance(replies_obj, dict)
+            else 0
+        )
+        likes = int(comment.get("score") or 0)
+        candidates.append(
+            {
+                "author": author,
+                "text": text,
+                "stance": _classify_comment_stance(text),
+                "replies": replies_count,
+                "likes": likes,
+                "platform": "Reddit",
+            }
+        )
+    candidates.sort(key=lambda item: (item["likes"], item["replies"], len(item["text"])), reverse=True)
+    return candidates[:max_comments]
 
 
 def _subreddits(source: Source, cfg: dict) -> list[str]:
@@ -128,8 +202,29 @@ async def fetch_reddit(source: Source) -> CrawlResult:
             except Exception as exc:
                 errors.append(f"r/{sub} RSS: {exc}")
 
-    if not entries and errors:
-        return CrawlResult(status="error", error="Reddit: " + "; ".join(errors[:2]))
+        if not entries and errors:
+            return CrawlResult(status="error", error="Reddit: " + "; ".join(errors[:2]))
 
-    ranked = sorted(entries.values(), key=lambda e: int(e.raw_metrics.get("points") or 0), reverse=True)
-    return CrawlResult(status="ok", entries=ranked[:max_items])
+        ranked = sorted(entries.values(), key=lambda e: int(e.raw_metrics.get("points") or 0), reverse=True)
+        top_entries = ranked[:max_items]
+
+        # Enrich top JSON-fetched threads with substantive community comments (gracefully skipping errors)
+        for entry in top_entries[: min(5, len(top_entries))]:
+            if entry.raw_metrics.get("via") == "rss":
+                continue
+            if int(entry.raw_metrics.get("num_comments") or 0) < 5:
+                continue
+            thread_url = (entry.discussion_url or "").strip()
+            if not thread_url:
+                continue
+            comments_url = f"{thread_url.rstrip('/')}.json?sort=top&limit=8&raw_json=1"
+            try:
+                cresp = await safe_http_get(client, comments_url)
+                if cresp.status_code == 200:
+                    top_comments = _extract_reddit_top_comments(cresp.json(), max_comments=3)
+                    if top_comments:
+                        entry.raw_metrics["top_comments"] = top_comments
+            except Exception:
+                continue
+
+    return CrawlResult(status="ok", entries=top_entries)

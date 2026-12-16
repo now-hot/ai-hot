@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.models import Source
@@ -9,6 +11,65 @@ from app.pipeline.extractor import clean_html_to_excerpt
 V2EX_API = "https://www.v2ex.com/api"
 # Juejin "人工智能" category id (stable public taxonomy id)
 JUEJIN_AI_CATEGORY_ID = "6809637773935378440"
+
+_ZH_PRACTICAL_RE = re.compile(
+    r"实测|亲测|试用|跑了一下|部署了|体验|踩坑|本地跑|生产环境|实际使用|我这边|刚测|测下来|"
+    r"用了(?:几天|一周|一阵|下来)|日常在用|已经切到",
+    re.I,
+)
+_ZH_CRITICAL_RE = re.compile(
+    r"但是|不过|质疑|问题|风险|吹过头|营销|智商税|吐槽|不行|拉胯|太贵|缺点|局限|失望|难用|噱头|担忧|隐私|倒退|翻车",
+    re.I,
+)
+_ZH_ANALYTICAL_RE = re.compile(
+    r"因为|所以|对比|架构|成本|价格|延迟|显存|吞吐|推理|量化|开源|生态|本质|逻辑|性价比|权衡|分析|原理|核心在于",
+    re.I,
+)
+
+
+def _classify_zh_stance(text: str) -> str:
+    if _ZH_PRACTICAL_RE.search(text):
+        return "一线实测"
+    if _ZH_CRITICAL_RE.search(text):
+        return "批判质疑"
+    if _ZH_ANALYTICAL_RE.search(text):
+        return "理性分析"
+    return "社区观点"
+
+
+def _extract_v2ex_top_comments(replies_payload: object, max_comments: int = 3) -> list[dict]:
+    if not isinstance(replies_payload, list):
+        return []
+    candidates: list[dict] = []
+    seen_texts: set[str] = set()
+    for reply in replies_payload:
+        if not isinstance(reply, dict):
+            continue
+        author = str(((reply.get("member") or {}).get("username")) or "").strip()
+        text = clean_html_to_excerpt(
+            reply.get("content_rendered") or reply.get("content") or "",
+            max_chars=480,
+        )
+        if not author or len(text) < 20:
+            continue
+        dedup_key = text[:40]
+        if dedup_key in seen_texts:
+            continue
+        seen_texts.add(dedup_key)
+        likes = int(reply.get("thanks") or 0)
+        candidates.append(
+            {
+                "author": author,
+                "text": text,
+                "text_zh": text,
+                "stance": _classify_zh_stance(text),
+                "replies": 0,
+                "likes": likes,
+                "platform": "V2EX",
+            }
+        )
+    candidates.sort(key=lambda item: (item["likes"], min(len(item["text"]), 260)), reverse=True)
+    return candidates[:max_comments]
 
 
 async def fetch_v2ex(source: Source) -> CrawlResult:
@@ -44,46 +105,65 @@ async def fetch_v2ex(source: Source) -> CrawlResult:
             except Exception as exc:
                 errors.append(f"{url}: {exc}")
 
-    if not topics and errors:
-        return CrawlResult(status="error", error="V2EX: " + "; ".join(errors[:2]))
+        if not topics and errors:
+            return CrawlResult(status="error", error="V2EX: " + "; ".join(errors[:2]))
 
-    entries: list[CrawledEntry] = []
-    for topic, needs_filter in topics.values():
-        title = (topic.get("title") or "").strip()
-        url = (topic.get("url") or "").strip()
-        if not title or not url:
-            continue
-        if needs_filter and not is_ai_relevant(title, title_only=True):
-            continue
-        replies = int(topic.get("replies") or 0)
-        if replies < min_replies:
-            continue
-        node = (topic.get("node") or {}).get("title") or (topic.get("node") or {}).get("name") or ""
-        member = (topic.get("member") or {}).get("username")
-        body = clean_html_to_excerpt(topic.get("content_rendered") or topic.get("content") or "", max_chars=480)
-        excerpt = body or f"V2EX 「{node}」节点讨论（{replies} 条回复）。"
-        entries.append(
-            CrawledEntry(
-                external_id=f"v2ex:{topic.get('id')}",
-                url=url,
-                discussion_url=url,
-                title=title[:500],
-                excerpt=excerpt[:560],
-                author=member,
-                published_at=parse_datetime_utc(topic.get("created")),
-                language="zh",
-                tags=["v2ex", node][:8] if node else ["v2ex"],
-                raw_metrics={
-                    "points": replies,
-                    "num_comments": replies,
-                    "node": node,
-                    "platform": "V2EX",
-                },
+        entries: list[CrawledEntry] = []
+        for topic, needs_filter in topics.values():
+            title = (topic.get("title") or "").strip()
+            url = (topic.get("url") or "").strip()
+            if not title or not url:
+                continue
+            if needs_filter and not is_ai_relevant(title, title_only=True):
+                continue
+            replies = int(topic.get("replies") or 0)
+            if replies < min_replies:
+                continue
+            node = (topic.get("node") or {}).get("title") or (topic.get("node") or {}).get("name") or ""
+            member = (topic.get("member") or {}).get("username")
+            body = clean_html_to_excerpt(topic.get("content_rendered") or topic.get("content") or "", max_chars=480)
+            excerpt = body or f"V2EX 「{node}」节点讨论（{replies} 条回复）。"
+            entries.append(
+                CrawledEntry(
+                    external_id=f"v2ex:{topic.get('id')}",
+                    url=url,
+                    discussion_url=url,
+                    title=title[:500],
+                    excerpt=excerpt[:560],
+                    author=member,
+                    published_at=parse_datetime_utc(topic.get("created")),
+                    language="zh",
+                    tags=["v2ex", node][:8] if node else ["v2ex"],
+                    raw_metrics={
+                        "points": replies,
+                        "num_comments": replies,
+                        "node": node,
+                        "platform": "V2EX",
+                    },
+                )
             )
-        )
 
-    entries.sort(key=lambda e: int(e.raw_metrics.get("num_comments") or 0), reverse=True)
-    return CrawlResult(status="ok", entries=entries[:max_items])
+        entries.sort(key=lambda e: int(e.raw_metrics.get("num_comments") or 0), reverse=True)
+        top_entries = entries[:max_items]
+
+        # Enrich top hot topics with substantive Chinese community replies
+        for entry in top_entries[: min(5, len(top_entries))]:
+            if int(entry.raw_metrics.get("num_comments") or 0) < 3:
+                continue
+            tid = (entry.external_id or "").removeprefix("v2ex:")
+            if not tid.isdigit():
+                continue
+            replies_url = f"{V2EX_API}/replies/show.json?topic_id={tid}"
+            try:
+                rresp = await safe_http_get(client, replies_url)
+                if rresp.status_code == 200:
+                    top_comments = _extract_v2ex_top_comments(rresp.json(), max_comments=3)
+                    if top_comments:
+                        entry.raw_metrics["top_comments"] = top_comments
+            except Exception:
+                continue
+
+    return CrawlResult(status="ok", entries=top_entries)
 
 
 async def fetch_juejin(source: Source) -> CrawlResult:

@@ -10,7 +10,7 @@ from app.ai.analyzer import analyze_pending_events
 from app.ai.provider import load_ai_config
 from app.crawler.manager import fetch_sources_batch, select_due_sources
 from app.database import SessionLocal, init_db
-from app.scheduler import start_scheduler, stop_scheduler
+from app.scheduler import publish_daily_edition, start_scheduler, stop_scheduler
 from app.seed_sources import seed_initial_sources
 
 logging.basicConfig(
@@ -99,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.once:
         asyncio.run(run_once(force_all=args.all, source_type=args.source_type))
+        publish_daily_edition()
     else:
         asyncio.run(run_daemon(run_immediately=not args.skip_initial, source_type=args.source_type))
     return 0

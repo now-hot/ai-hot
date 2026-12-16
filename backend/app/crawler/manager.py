@@ -22,8 +22,10 @@ from app.crawler.cn_community import fetch_juejin, fetch_v2ex
 from app.crawler.lobsters import fetch_lobsters_ai
 from app.crawler.media import fetch_podcast, fetch_youtube_channel
 from app.crawler.official import fetch_official_source
+from app.crawler.openrouter import fetch_openrouter_models
 from app.crawler.reddit import fetch_reddit
 from app.crawler.rss import fetch_rss_source
+from app.crawler.rsshub_bridge import fetch_rsshub_bridge
 from app.crawler.social import fetch_bluesky, fetch_mastodon
 from app.crawler.webpage import fetch_webpage_newsroom
 from app.crawler.x_rankings import fetch_x_rankings
@@ -76,6 +78,10 @@ async def _dispatch_crawler(source: Source, known_urls: set[str]) -> CrawlResult
         return await fetch_youtube_channel(source)
     if stype == "podcast":
         return await fetch_podcast(source)
+    if stype == "openrouter_models":
+        return await fetch_openrouter_models(source)
+    if stype == "rsshub_bridge":
+        return await fetch_rsshub_bridge(source)
     return CrawlResult(status="error", error=f"Unsupported source_type: {stype}")
 
 
@@ -244,10 +250,48 @@ async def fetch_single_source(db: Session, source: Source) -> dict:
     return _ingest_crawl_result(db, source, result, duration_ms)
 
 
+def _host_lock_key(src: Source) -> str:
+    if src.source_type == "rsshub_bridge":
+        bridge_kind = str((src.config_json or {}).get("bridge_kind") or "rsshub").strip().lower()
+        base = settings.wewe_rss_base_url if bridge_kind == "wewe_rss" else settings.rsshub_base_url
+        if base:
+            return urlsplit(base).hostname or f"bridge:{bridge_kind}"
+        return f"bridge:{bridge_kind}"
+    return urlsplit(src.url).hostname or ""
+
+
+async def run_post_ingest_enrichment(
+    db: Session,
+    *,
+    event_limit: int = 120,
+    discourse_limit: int = 80,
+    enrich_limit: int = 16,
+) -> dict:
+    """Run free translation and deep event enrichment independently of live source ingestion."""
+    translation_stats = {"events_translated": 0, "items_translated": 0}
+    if settings.enable_free_translation:
+        translation_stats = await translate_untranslated_records(
+            db,
+            event_limit=event_limit,
+            discourse_limit=discourse_limit,
+        )
+    enrich_stats = await enrich_top_recent_events(
+        db,
+        limit=enrich_limit,
+        fetch_remote=True,
+    )
+    return {
+        **translation_stats,
+        **enrich_stats,
+    }
+
+
 async def fetch_sources_batch(
     db: Session,
     sources: list[Source],
     max_concurrency: int = 5,
+    *,
+    run_post_ingest: bool = True,
 ) -> dict:
     """Fetch from distinct hosts concurrently and persist each result as soon as it is ready."""
     if not sources:
@@ -280,7 +324,7 @@ async def fetch_sources_batch(
     async def _run_one(src: Source) -> tuple[Source, CrawlResult, int]:
         t0 = time.monotonic()
         try:
-            async with host_locks[urlsplit(src.url).hostname or ""], sem:
+            async with host_locks[_host_lock_key(src)], sem:
                 t0 = time.monotonic()
                 res = await _dispatch_crawler(src, known_by_source.get(src.id, set()))
         except Exception as exc:
@@ -317,9 +361,8 @@ async def fetch_sources_batch(
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    if total_new > 0 and settings.enable_free_translation:
-        await translate_untranslated_records(db, event_limit=150, discourse_limit=100)
-        await enrich_top_recent_events(db, limit=18, fetch_remote=True)
+    if run_post_ingest and total_new > 0 and settings.enable_free_translation:
+        await run_post_ingest_enrichment(db, event_limit=150, discourse_limit=100, enrich_limit=18)
 
     return {
         "sources_processed": len(sources),
@@ -331,11 +374,22 @@ async def fetch_sources_batch(
     }
 
 
-def select_due_sources(db: Session, *, source_type: str | None = None, force_all: bool = False) -> list[Source]:
+def select_due_sources(
+    db: Session,
+    *,
+    source_type: str | None = None,
+    force_all: bool = False,
+    min_priority: int | None = None,
+    max_priority: int | None = None,
+) -> list[Source]:
     now = utc_now()
     stmt = select(Source).where(Source.enabled.is_(True))
     if source_type:
         stmt = stmt.where(Source.source_type == source_type)
+    if min_priority is not None:
+        stmt = stmt.where(Source.priority >= min_priority)
+    if max_priority is not None:
+        stmt = stmt.where(Source.priority <= max_priority)
     enabled_sources = db.scalars(stmt.order_by(Source.priority.desc())).all()
     due: list[Source] = []
     for src in enabled_sources:

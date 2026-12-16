@@ -6,15 +6,16 @@ import { usePathname, useRouter } from "next/navigation";
 import { PUBLIC_SITE } from "@/lib/api";
 
 const titles: Record<string, string> = {
-  "": "今日情报", repos: "开源热榜", discourse: "社区热议", graph: "知识图谱",
+  "": "今日情报", repos: "开源热榜", discourse: "社区热议", graph: "主题与图谱",
   digest: "情报简报", studio: "发帖工坊", sources: "信源监控", items: "原始情报",
+  agent: "Agent 接入",
   settings: PUBLIC_SITE ? "个人 AI" : "平台设置", events: "事件详情", entities: "实体档案",
 };
 
 export function PageSkeleton({ path }: { path: string }) {
   const section = path.split("/")[1];
   const title = titles[section] || "AI HOT";
-  const grid = section === "repos" || section === "discourse";
+  const grid = section === "repos" || section === "discourse" || section === "graph";
   return (
     <section role="status" aria-label={`正在加载${title}`} aria-busy="true">
       <div className="flex items-center gap-3 border-b border-line pb-6">

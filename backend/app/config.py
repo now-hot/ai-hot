@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import urlsplit
+from pydantic import HttpUrl, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +24,7 @@ class Settings(BaseSettings):
 
     # Browser administration is disabled until an exact HTTPS origin is configured.
     aihot_public_mode: bool = False
+    aihot_public_origin: str = ""
     aihot_admin_origin: str = ""
     aihot_admin_activation_sha256: str = ""
     aihot_admin_activation_expires: int = 0
@@ -62,11 +65,18 @@ class Settings(BaseSettings):
     glean_base_url: str = ""
     glean_mcp_write_token: str = ""
 
+    # Optional private/self-hosted RSSHub & WeWe-RSS bridge base URLs (empty = disabled silently)
+    rsshub_base_url: str = ""
+    wewe_rss_base_url: str = ""
+
     # Networking & crawler defaults
     http_timeout_seconds: float = 20.0
     crawler_user_agent: str = "AIHOT-Bot/0.1 (+https://github.com/aihot; polite-feed-reader)"
     # Optional outbound proxy for all crawlers (e.g. http://127.0.0.1:7890); empty = direct / HTTP(S)_PROXY env
     crawler_proxy: str = ""
+    # Dual-lane scheduler concurrency: fast lane (priority >= 90) vs normal lane (priority <= 89)
+    crawler_fast_concurrency: int = 6
+    crawler_normal_concurrency: int = 8
     # Transient failure retries (429 / 5xx / network errors) per request, with exponential backoff
     crawler_max_retries: int = 2
     # Sources failing consecutively are polled less often: interval * 2^failures, capped at this many minutes
@@ -74,6 +84,39 @@ class Settings(BaseSettings):
     # Server-Sent Events: how often the stream checks the database for newly ingested items
     stream_poll_seconds: float = 5.0
     cors_origins: str = "http://127.0.0.1:3002,http://localhost:3002,http://127.0.0.1:3000,http://localhost:3000"
+
+    @field_validator("aihot_public_origin")
+    @classmethod
+    def validate_public_origin(cls, value: str) -> str:
+        origin = value.strip().rstrip("/")
+        if not origin:
+            return ""
+        url = HttpUrl(origin)
+        if (url.username or url.password or url.path != "/" or url.query is not None or url.fragment is not None
+                or url.port == 0 or (url.scheme == "http" and url.host not in {"localhost", "127.0.0.1", "[::1]"})):
+            raise ValueError("AIHOT_PUBLIC_ORIGIN must be a bare HTTPS origin or local HTTP origin")
+        return str(url).rstrip("/")
+
+    @field_validator("rsshub_base_url", "wewe_rss_base_url")
+    @classmethod
+    def validate_bridge_base_url(cls, value: str) -> str:
+        raw = (value or "").strip().rstrip("/")
+        if not raw:
+            return ""
+        parts = urlsplit(raw)
+        scheme = (parts.scheme or "").lower()
+        if scheme not in ("http", "https"):
+            raise ValueError("Bridge base URL must use http or https scheme")
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("Bridge base URL must not include credentials")
+        if not parts.hostname:
+            raise ValueError("Bridge base URL must include a hostname")
+        if parts.query or parts.fragment:
+            raise ValueError("Bridge base URL must not include query parameters or fragments")
+        # Accessing parts.port validates numeric range (raises ValueError on invalid port)
+        if parts.port == 0:
+            raise ValueError("Bridge base URL port must be non-zero")
+        return raw
 
     def ensure_sqlite_dir(self) -> None:
         if self.database_url.startswith("sqlite:///"):

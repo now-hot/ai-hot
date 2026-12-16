@@ -180,10 +180,11 @@ async def analyze_event_with_ai(
                     {
                         "angle": str(r.get("angle") or "原创洞察").strip()[:30],
                         "text": str(r.get("text") or "").strip()[:320],
+                        "source": "ai_hint",
                     }
                 )
             elif isinstance(r, str) and r.strip():
-                clean_reflections.append({"angle": "原创洞察", "text": r.strip()[:320]})
+                clean_reflections.append({"angle": "原创洞察", "text": r.strip()[:320], "source": "ai_hint"})
 
     one_liner_zh = str(parsed.get("one_liner_zh") or "").strip()[:140]
     rec_angles = _clean_str_list(parsed.get("recommended_post_angles"), max_items=3)

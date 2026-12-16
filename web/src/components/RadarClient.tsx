@@ -3,8 +3,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePageNavigation } from "@/components/PageNavigation";
 import {
+  BadgeCheck,
   Bookmark,
   Check,
+  ChevronDown,
+  Flame,
   AlignJustify,
   Rows2,
   Inbox,
@@ -17,9 +20,14 @@ import { saveReadingState, useReadingState } from "@/lib/reading";
 import type { EventCard, EventDetail } from "@/lib/types";
 import { EventReaderPane } from "@/components/EventReaderPane";
 
-type ViewTab = "all" | "news" | "repos" | "discourse" | "bookmarked";
+type ViewTab = "all" | "featured" | "news" | "repos" | "discourse" | "bookmarked";
 
-export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | null }) {
+export function RadarClient({ initialEvents, initialTime }: { initialEvents: EventCard[] | null; initialTime: number }) {
+  const [displayTime, setDisplayTime] = useState(initialTime);
+  useEffect(() => {
+    const timer = window.setInterval(() => setDisplayTime(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const feedRequest = useRef<AbortController | null>(null);
   const appliedQuery = useRef("");
   const [feed, setEvents] = useState<EventCard[]>(initialEvents ?? []);
@@ -35,8 +43,18 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
   const [viewTab, setViewTab] = useState<ViewTab>("all");
   const [query, setQuery] = useState("");
   const [entity, setEntity] = useState("");
+  const [firstPartyOnly, setFirstPartyOnly] = useState(false);
   const [hours, setHours] = useState<number | null>(48);
   const [sort, setSort] = useState<"heat" | "recent" | "importance">("heat");
+  const [hotEvents, setHotEvents] = useState<EventCard[]>(() =>
+    (initialEvents ?? [])
+      .filter((ev) => (ev.content_kind || "news") === "news")
+      .slice()
+      .sort((a, b) => b.heat_score - a.heat_score)
+      .slice(0, 5)
+  );
+  const [hotCollapsed, setHotCollapsed] = useState(false);
+  const hotRequest = useRef<AbortController | null>(null);
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [fetchingNow, setFetchingNow] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -56,6 +74,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
         if (!card) continue;
         const item = current.get(card.id) ?? card;
         if (Date.parse(item.last_activity_at) < since || (entity && !item.entities_json.includes(entity))) continue;
+        if (firstPartyOnly && item.credibility_status !== "official_confirmed") continue;
         if (search && ![item.title, item.title_zh, item.summary, item.summary_zh].some((s) => s?.toLowerCase().includes(search))) continue;
         list.push(item);
       }
@@ -67,7 +86,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
       const state = reading.get(item.id);
       return { ...item, bookmarked: !!state?.bookmarked, is_read: !!state?.is_read };
     });
-  }, [feed, reading, localBookmarks, hours, query, entity, sort]);
+  }, [feed, reading, localBookmarks, hours, query, entity, sort, firstPartyOnly]);
 
   const detailCacheRef = useRef(new Map<string, EventDetail>());
   const detailRequest = useRef<AbortController | null>(null);
@@ -110,7 +129,29 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
     }
   }
 
+  async function refreshHotStrip() {
+    hotRequest.current?.abort();
+    const controller = new AbortController();
+    hotRequest.current = controller;
+    try {
+      const res = await apiFetch("/api/events?sort=heat&hours=48&limit=5&content_kind=news", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!res.ok) return;
+      const list: EventCard[] = await res.json();
+      if (!controller.signal.aborted && Array.isArray(list)) {
+        setHotEvents(list.slice(0, 5));
+      }
+    } catch {
+      // Preserve initialEvents-derived fallback when offline or aborted.
+    } finally {
+      if (hotRequest.current === controller) hotRequest.current = null;
+    }
+  }
+
   useEffect(() => {
+    void refreshHotStrip();
     const desktop = window.matchMedia("(min-width: 1024px)");
     function loadReader() {
       if (desktop.matches && selectedRef.current) void selectEvent(selectedRef.current);
@@ -121,6 +162,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
       desktop.removeEventListener("change", loadReader);
       detailRequest.current?.abort();
       feedRequest.current?.abort();
+      hotRequest.current?.abort();
     };
   }, []);
 
@@ -135,6 +177,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
     entity?: string;
     hours?: number | null;
     sort?: "heat" | "recent" | "importance";
+    firstPartyOnly?: boolean;
   }, preserveReader = false) {
     const nextTab = overrides?.tab ?? viewTab;
     if (preserveReader && feedRequest.current) return false;
@@ -152,15 +195,19 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
     const nextEnt = overrides?.entity ?? entity;
     const nextHours = overrides && "hours" in overrides ? overrides.hours : hours;
     const nextSort = overrides?.sort ?? sort;
+    const nextFirstParty = overrides && "firstPartyOnly" in overrides ? !!overrides.firstPartyOnly : firstPartyOnly;
 
     setLoadingEvents(!preserveReader);
     try {
-      const params = new URLSearchParams({ sort: nextSort, limit: PUBLIC_SITE ? "45" : "40" });
+      const params = new URLSearchParams(nextTab === "featured"
+        ? { featured: "true", limit: "12" }
+        : { sort: nextSort, limit: PUBLIC_SITE ? "45" : "40" });
       if (nextHours !== null) params.set("hours", String(nextHours));
       if (nextTab === "news") params.set("content_kind", "news");
       if (nextTab === "discourse") params.set("content_kind", "discourse");
       if (nextTab === "repos") params.set("credibility", "code_verified");
       if (!PUBLIC_SITE && nextTab === "bookmarked") params.set("bookmarked_only", "true");
+      if (nextFirstParty) params.set("first_party_only", "true");
       if (nextQ.trim()) params.set("q", nextQ.trim());
       if (nextEnt) params.set("entity", nextEnt);
 
@@ -169,7 +216,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
       const list: EventCard[] = await evRes.json();
       if (controller.signal.aborted) return false;
       const active = selectedRef.current;
-      if (preserveReader && active && !list.some((item) => item.id === active)) {
+      if (nextTab !== "featured" && preserveReader && active && !list.some((item) => item.id === active)) {
         const current = feed.find((item) => item.id === active);
         if (current) list.push(current);
       }
@@ -246,6 +293,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
       const data = await res.json();
       detailCacheRef.current.clear();
       setStatusBanner(`已更新：检查 ${data.sources_processed} 个信源，新增 ${data.new_items} 条内容。`);
+      void refreshHotStrip();
       await reloadData();
     } catch {
       setStatusBanner("无法连接后端服务。");
@@ -264,6 +312,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
     if (PUBLIC_SITE) {
       setFetchingNow(true);
       setStatusBanner(null);
+      void refreshHotStrip();
       const ok = await reloadData(undefined, true);
       setFetchingNow(false);
       if (!ok && !feedRequest.current) setStatusBanner("刷新失败，已保留原列表。");
@@ -272,6 +321,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
     }
     setPendingNew(0);
     detailCacheRef.current.clear();
+    void refreshHotStrip();
     await reloadData();
   }
 
@@ -394,20 +444,22 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
       setHours(nextHours);
       setQuery("");
       setEntity("");
-      void reloadData({ tab, hours: nextHours, q: "", entity: "" });
+      setFirstPartyOnly(false);
+      void reloadData({ tab, hours: nextHours, q: "", entity: "", firstPartyOnly: false });
     } else {
       void reloadData({ tab });
     }
   }
   const refreshing = fetchingNow || loadingEvents;
-  const preview = events.find(event => event.id === selectedId);
-  const filtered = !!(query || entity || hours !== (localBookmarks ? null : 48));
+  const preview = events.find(event => event.id === selectedId) ?? hotEvents.find(event => event.id === selectedId);
+  const filtered = !!(query || entity || firstPartyOnly || hours !== (localBookmarks ? null : 48));
   function clearFilters() {
     const nextHours = localBookmarks ? null : 48;
     setQuery("");
     setEntity("");
+    setFirstPartyOnly(false);
     setHours(nextHours);
-    void reloadData({ q: "", entity: "", hours: nextHours });
+    void reloadData({ q: "", entity: "", firstPartyOnly: false, hours: nextHours });
   }
 
   return (
@@ -459,10 +511,11 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
         )}
           <div className="flex shrink-0 flex-col-reverse gap-3 border-b border-line">
             <div className="flex items-center justify-between gap-1">
-              <div className="flex min-w-0 items-center gap-3.5 overflow-x-auto sm:gap-5 lg:gap-3.5 xl:gap-5">
+              <div className="flex min-w-0 items-center gap-2.5 overflow-x-auto sm:gap-5 lg:gap-3.5 xl:gap-5">
                 {(
                   [
                     ["all", "全部"],
+                    ["featured", "精选"],
                     ["news", "新闻"],
                     ["repos", "开源"],
                     ["discourse", "热议"],
@@ -497,7 +550,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
                 <option value="24">24h</option>
                 <option value="48">48h</option>
                 <option value="168">7天</option>
-                <option value="all">全部</option>
+                <option value="all">{viewTab === "featured" ? "30天" : "全部"}</option>
               </select>
             </div>
 
@@ -525,7 +578,26 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
                 )}
               </form>
 
-              <select
+              <button
+                type="button"
+                aria-pressed={firstPartyOnly}
+                title="仅看官方一手发布"
+                onClick={() => {
+                  const next = !firstPartyOnly;
+                  setFirstPartyOnly(next);
+                  void reloadData({ firstPartyOnly: next });
+                }}
+                className={`inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                  firstPartyOnly
+                    ? "border-emerald-600/35 bg-emerald-500/10 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-300"
+                    : "border-line bg-canvas text-ink-2 hover:border-line-strong hover:text-ink"
+                }`}
+              >
+                <BadgeCheck size={14} className="shrink-0" />
+                <span>一手官方</span>
+              </button>
+
+              {viewTab !== "featured" && <select
                 value={sort}
                 onChange={(e) => {
                   const next = e.target.value as "heat" | "recent" | "importance";
@@ -537,7 +609,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
                 <option value="heat">按热度</option>
                 <option value="recent">按最新</option>
                 <option value="importance">按重要</option>
-              </select>
+              </select>}
             </div>
 
             {entity && (
@@ -549,6 +621,71 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
               </div>
             )}
           </div>
+
+          {(viewTab === "all" || viewTab === "featured") && !filtered && hotEvents.length > 0 && (
+            <div aria-label="48h 热点榜" className="shrink-0 border-b border-line bg-subtle/40 px-2 py-2 sm:px-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                  <Flame size={13} className="shrink-0 text-amber-500" />
+                  <span>48h 热点榜</span>
+                  <span className="font-normal text-ink-3">Top {hotEvents.length}</span>
+                </div>
+                <button
+                  type="button"
+                  aria-expanded={!hotCollapsed}
+                  onClick={() => setHotCollapsed((v) => !v)}
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-3 transition-colors hover:bg-subtle hover:text-ink"
+                >
+                  <span>{hotCollapsed ? "展开" : "收起"}</span>
+                  <ChevronDown size={13} className={`transition-transform ${hotCollapsed ? "-rotate-90" : ""}`} />
+                </button>
+              </div>
+              {!hotCollapsed && (
+                <ol className="mt-1.5 space-y-0.5">
+                  {hotEvents.map((ev, idx) => {
+                    const selected = ev.id === selectedId;
+                    const title = ev.title_zh || ev.title;
+                    const sourceCount = Math.max(1, ev.source_count || ev.source_names?.length || 1);
+                    return (
+                      <li key={ev.id}>
+                        <button
+                          type="button"
+                          onClick={() => openArticle(ev.id)}
+                          aria-current={selected ? "true" : undefined}
+                          className={`group flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors ${
+                            selected
+                              ? "lg:bg-accent-soft lg:text-accent-fg"
+                              : "text-ink hover:bg-surface hover:text-accent-fg"
+                          }`}
+                        >
+                          <span
+                            className={`w-4 shrink-0 font-mono-num text-[11px] font-semibold ${
+                              idx < 3 ? "text-accent-fg" : "text-ink-3"
+                            }`}
+                          >
+                            0{idx + 1}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                            {title}
+                          </span>
+                          <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-ink-3 ring-1 ring-inset ring-line/70">
+                            {sourceCount} 源
+                          </span>
+                          <span
+                            title={`热度 ${Math.round(ev.heat_score)}`}
+                            className="inline-flex w-8 shrink-0 items-center justify-end gap-0.5 text-[11px] font-medium tabular-nums text-ink-3"
+                          >
+                            <Flame size={10} className="shrink-0 text-amber-500/90" />
+                            {Math.round(ev.heat_score)}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </div>
+          )}
 
           <div ref={listRef} aria-label="情报列表" aria-busy={loadingEvents}
             className="min-h-0 flex-1 divide-y divide-line lg:overflow-y-auto lg:overscroll-contain">
@@ -565,10 +702,15 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
             ) : feedError || !events.length ? (
               <div className="flex flex-col items-center gap-3 py-12 text-sm text-ink-2">
                 <Inbox size={26} className="text-ink-3" />
-                <p role="status">{feedError ? "情报加载失败" : localBookmarks && !filtered ? "还没有收藏的情报" : "没有符合条件的情报"}</p>
+                <p role="status">{feedError ? "情报加载失败" : localBookmarks && !filtered ? "还没有收藏的情报" : !filtered && viewTab === "all" ? "最近 48 小时暂无情报" : "没有符合条件的情报"}</p>
                 {feedError || filtered ? (
                   <button type="button" onClick={feedError ? () => void reloadData() : clearFilters}
                     className="font-medium text-accent-fg hover:underline">{feedError ? "重试" : "重置筛选"}</button>
+                ) : viewTab === "all" ? (
+                  <button type="button" onClick={() => {
+                    setHours(null);
+                    void reloadData({ hours: null });
+                  }} className="text-accent-fg hover:underline">查看历史情报</button>
                 ) : (
                   <button type="button" onClick={() => switchTab("all")} className="text-accent-fg hover:underline">查看全部情报</button>
                 )}
@@ -584,11 +726,11 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
                   {selected && <span className="absolute inset-y-0 left-0 hidden w-[3px] bg-accent lg:block" />}
                   <div className={`flex items-center justify-between gap-2 text-xs text-ink-3 ${compact ? "pr-16" : ""}`}>
                     <span className="flex min-w-0 items-center gap-1.5">
-                      {sort === "heat" && index < 3 && !localBookmarks && <span className="mr-1 font-semibold tabular-nums text-accent-fg">0{index + 1}</span>}
+                      {(viewTab === "featured" || sort === "heat") && index < 3 && !localBookmarks && <span className="mr-1 font-semibold tabular-nums text-accent-fg">0{index + 1}</span>}
                       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${cred.dotClass}`} />
                       <span className="truncate">{ev.source_names?.[0] || "AI HOT"}</span>
                     </span>
-                    <time className="shrink-0 tabular-nums" dateTime={ev.last_activity_at}>{formatRelativeTime(ev.last_activity_at)}</time>
+                    <time className="shrink-0 tabular-nums" dateTime={ev.last_activity_at}>{formatRelativeTime(ev.last_activity_at, displayTime)}</time>
                   </div>
                   <h3 className={`mt-1 font-semibold leading-relaxed ${compact ? "text-sm" : "text-[15px]"} ${selected ? "text-ink lg:text-accent-fg" : ev.is_read ? "text-ink-3" : "text-ink group-hover:text-accent-fg"}`}>
                     <button type="button" aria-current={selected ? "true" : undefined} onClick={() => openArticle(ev.id)}
@@ -596,6 +738,9 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
                       <span className="line-clamp-2 break-words">{title}</span>
                     </button>
                   </h3>
+                  {viewTab === "featured" && ev.selection_reason && (
+                    <p className="mt-1 text-xs leading-5 text-accent-fg">{ev.selection_reason}</p>
+                  )}
                   {!compact && lead && lead !== title && (
                     <p className="mt-1 line-clamp-1 break-words text-[13px] leading-5 text-ink-2">{lead}</p>
                   )}
@@ -630,7 +775,7 @@ export function RadarClient({ initialEvents }: { initialEvents: EventCard[] | nu
           ref={readerScrollRef}
           className="hidden min-w-0 overflow-y-auto pb-6 lg:block lg:pl-8 xl:pl-12 xl:pr-4"
         >
-          {feedError || !events.length ? (
+          {feedError || (!events.length && !selectedId) ? (
             <div className="grid h-full place-items-center text-sm text-ink-3">
               {feedError ? "暂时无法读取情报" : "暂无可阅读的情报"}
             </div>

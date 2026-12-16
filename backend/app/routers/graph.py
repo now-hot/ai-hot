@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.database import get_db, utc_now
+from app.database import ensure_utc, get_db, utc_now
 from app.models import Event, EventItem, RawItem
 from app.pipeline.classifier import VENDOR_ENTITIES
 
@@ -17,6 +17,14 @@ router = APIRouter(prefix="/api", tags=["graph-repos-search"])
 _MODEL_ENTITIES = {"GPT", "Claude", "Gemini", "Grok", "Qwen", "DeepSeek", "Mistral", "Llama"}
 _CODING_ENTITIES = {"Claude Code", "Codex", "Cursor", "OpenHands", "OpenCode", "LangChain", "Dify", "MCP"}
 _INFRA_ENTITIES = {"NVIDIA", "Ollama", "vLLM", "llama.cpp", "SGLang", "LiteLLM", "Unsloth", "Hugging Face"}
+
+_TOPIC_GROUP_META: list[tuple[str, str]] = [
+    ("lab", "大厂与实验室"),
+    ("model", "模型与权重"),
+    ("coding", "AI 编程与 Agent"),
+    ("infra", "开源生态与基建"),
+    ("topic", "前沿方向与议题"),
+]
 
 
 def _entity_group(name: str) -> str:
@@ -142,6 +150,105 @@ def get_knowledge_graph(
         },
         "nodes": nodes,
         "edges": edges[:70],
+    }
+
+
+@router.get("/topics")
+def get_topics_directory(
+    days: int = Query(default=30, ge=1, le=90),
+    limit_per_group: int = Query(default=18, ge=4, le=40),
+    db: Session = Depends(get_db),
+):
+    """Auto-computed Topic/Entity directory grouped by AI industry role within the last N days."""
+    now = utc_now()
+    cutoff = now - timedelta(days=days)
+    events = (
+        db.scalars(
+            select(Event)
+            .where(Event.last_activity_at.between(cutoff, now))
+            .options(selectinload(Event.item_links).selectinload(EventItem.raw_item))
+            .order_by(Event.last_activity_at.desc())
+            .limit(1000)
+        )
+        .all()
+    )
+
+    entity_events: dict[str, list[Event]] = defaultdict(list)
+    entity_news: Counter[str] = Counter()
+    entity_discourse: Counter[str] = Counter()
+    entity_repos: Counter[str] = Counter()
+
+    for ev in events:
+        ev_ts = ensure_utc(ev.last_activity_at)
+        if ev_ts is not None and (ev_ts < cutoff or ev_ts > now):
+            continue
+        ents = list(
+            dict.fromkeys(
+                str(e).strip()
+                for e in (ev.entities_json or [])
+                if e is not None and str(e).strip()
+            )
+        )
+        if not ents:
+            continue
+        has_repo = (isinstance(ev.deep_brief_json, dict) and bool(ev.deep_brief_json.get("repo_intel"))) or any(
+            (l.raw_item and isinstance(l.raw_item.raw_metrics_json, dict) and l.raw_item.raw_metrics_json.get("repo"))
+            for l in (ev.item_links or [])
+        )
+        is_discourse = (ev.content_kind or "news") == "discourse"
+        for ent in ents:
+            entity_events[ent].append(ev)
+            if is_discourse:
+                entity_discourse[ent] += 1
+            else:
+                entity_news[ent] += 1
+            if has_repo:
+                entity_repos[ent] += 1
+
+    grouped_items: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for ent, evs in entity_events.items():
+        grp = _entity_group(ent)
+        max_heat = round(max((float(ev.heat_score or 0.0) for ev in evs), default=0.0), 1)
+        latest_ev = max(
+            evs,
+            key=lambda x: (ensure_utc(x.last_activity_at) or cutoff, float(x.heat_score or 0.0)),
+        )
+        latest_dt = ensure_utc(latest_ev.last_activity_at) or latest_ev.last_activity_at
+        grouped_items[grp].append(
+            {
+                "name": ent,
+                "group": grp,
+                "event_count": len(evs),
+                "news_count": entity_news.get(ent, 0),
+                "discourse_count": entity_discourse.get(ent, 0),
+                "repo_count": entity_repos.get(ent, 0),
+                "max_heat": max_heat,
+                "latest_title": latest_ev.title_zh or latest_ev.title,
+                "latest_event_id": latest_ev.id,
+                "latest_at": latest_dt.isoformat(),
+            }
+        )
+
+    groups: list[dict[str, Any]] = []
+    for grp_key, grp_label in _TOPIC_GROUP_META:
+        items = grouped_items.get(grp_key)
+        if not items:
+            continue
+        items.sort(key=lambda item: (item["event_count"], item["max_heat"]), reverse=True)
+        trimmed = items[:limit_per_group]
+        groups.append(
+            {
+                "key": grp_key,
+                "label": grp_label,
+                "count": len(trimmed),
+                "items": trimmed,
+            }
+        )
+
+    return {
+        "window_days": days,
+        "total_topics": sum(len(g["items"]) for g in groups),
+        "groups": groups,
     }
 
 

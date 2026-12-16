@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.config import settings
 from app.database import ensure_utc, utc_now
 from app.models import Event, EventItem, RawItem, Source
-from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS
+from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS, brief_events_query
 
 SUPPORTED_PROTOCOL_VERSIONS = {"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 MAX_TEXT_BUDGET = 15_000
@@ -25,7 +25,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "name": "get_today_brief",
         "title": "获取今日 AI 行业情报简报",
         "description": (
-            "获取 AI HOT 最近时间窗口内最重要和正在升温的聚合事件、可信度分级、摘要与原始来源链接。"
+            "按重要度获取 AI HOT 最近时间窗口内更新的新闻事件、可信度分级、摘要与原始来源链接。"
             "适用于在知拾 AI 对话中快速了解今日 AI 行业动态或基于一手事实撰写内容。"
         ),
         "inputSchema": {
@@ -335,22 +335,11 @@ def _tool_get_today_brief(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     limit = max(1, min(15, int(args.get("limit", 8))))
     category = args.get("category")
 
-    cutoff = utc_now() - timedelta(hours=hours)
-    stmt = (
-        select(Event)
-        .where(Event.last_activity_at >= cutoff)
-        .order_by(Event.importance_score.desc(), Event.last_activity_at.desc())
-        .limit(limit)
-    )
+    stmt = brief_events_query(utc_now(), hours, limit)
     if category:
         stmt = stmt.where(Event.category == category)
 
     events = db.scalars(stmt).all()
-    if not events:
-        fallback_stmt = select(Event).order_by(Event.last_activity_at.desc()).limit(limit)
-        if category:
-            fallback_stmt = fallback_stmt.where(Event.category == category)
-        events = db.scalars(fallback_stmt).all()
 
     lines = [f"# AI HOT 情报简报（最近 {hours} 小时，共 {len(events)} 起重点事件）", ""]
     links: list[tuple[str, str]] = []
@@ -370,7 +359,7 @@ def _tool_get_today_brief(db: Session, args: dict[str, Any]) -> dict[str, Any]:
         links.append((d["title"], ev.primary_url))
 
     if not events:
-        lines.append("当前暂无已采集的事件数据。")
+        lines.append(f"最近 {hours} 小时暂无符合条件的新闻事件。")
 
     return _pack_tool_response(
         "\n".join(lines),
@@ -387,8 +376,8 @@ def _tool_search_events(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     hours = max(1, min(720, int(args.get("hours", 168))))
     limit = max(1, min(15, int(args.get("limit", 8))))
 
-    cutoff = utc_now() - timedelta(hours=hours)
-    stmt = select(Event).where(Event.last_activity_at >= cutoff)
+    now = utc_now()
+    stmt = select(Event).where(Event.last_activity_at.between(now - timedelta(hours=hours), now))
 
     if category:
         stmt = stmt.where(Event.category == category)
@@ -508,11 +497,11 @@ def _tool_get_entity_timeline(db: Session, args: dict[str, Any]) -> dict[str, An
     days = max(1, min(90, int(args.get("days", 14))))
     limit = max(1, min(15, int(args.get("limit", 10))))
 
-    cutoff = utc_now() - timedelta(days=days)
+    now = utc_now()
     candidates = (
         db.scalars(
             select(Event)
-            .where(Event.last_activity_at >= cutoff)
+            .where(Event.last_activity_at.between(now - timedelta(days=days), now))
             .order_by(Event.last_activity_at.desc())
             .limit(120)
         )
@@ -553,11 +542,11 @@ def _tool_get_community_discourse(db: Session, args: dict[str, Any]) -> dict[str
     days = max(1, min(30, int(args.get("days", 7))))
     limit = max(1, min(15, int(args.get("limit", 8))))
 
-    cutoff = utc_now() - timedelta(days=days)
+    now = utc_now()
     rows = (
         db.scalars(
             select(RawItem)
-            .where(RawItem.content_kind == "discourse", RawItem.published_at >= cutoff)
+            .where(RawItem.content_kind == "discourse", RawItem.published_at.between(now - timedelta(days=days), now))
             .options(selectinload(RawItem.source))
             .order_by(RawItem.published_at.desc())
             .limit(100)

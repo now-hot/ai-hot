@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from datetime import timedelta
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -9,11 +7,17 @@ from sqlalchemy.orm import Session
 from app.ai.analyzer import generate_ai_digest_overview
 from app.database import get_db, utc_now
 from app.integrations.glean_archiver import archive_markdown_to_glean
-from app.models import Digest, Event, GleanArchive
-from app.pipeline.digest import generate_digest_markdown
+from app.models import Digest, GleanArchive
+from app.pipeline.digest import PERIOD_META, brief_events_query, generate_digest_markdown
 from app.schemas import DigestGenerateRequest, DigestOut
 
 router = APIRouter(prefix="/api/digests", tags=["digests"])
+
+
+def _window_hours(payload: DigestGenerateRequest) -> int:
+    if "window_hours" in payload.model_fields_set:
+        return payload.window_hours
+    return PERIOD_META[payload.period_type][1]
 
 
 def _serialize_digest(db: Session, d: Digest) -> DigestOut:
@@ -60,7 +64,7 @@ def preview_digest(payload: DigestGenerateRequest, db: Session = Depends(get_db)
     # Never load a stored digest or its private archive metadata for a preview.
     digest = generate_digest_markdown(
         db,
-        window_hours=payload.window_hours,
+        window_hours=_window_hours(payload),
         limit=payload.limit,
         period_type=payload.period_type,
         preview=True,
@@ -70,19 +74,10 @@ def preview_digest(payload: DigestGenerateRequest, db: Session = Depends(get_db)
 
 @router.post("/generate", response_model=DigestOut)
 async def create_digest(payload: DigestGenerateRequest, db: Session = Depends(get_db)):
-    period_windows = {"4h": 4, "daily": 24, "weekly": 168}
-    effective_hours = payload.window_hours or period_windows.get(payload.period_type, 24)
-    ai_overview = None
-    if payload.use_ai:
-        cutoff = utc_now() - timedelta(hours=effective_hours)
-        events = db.scalars(
-            select(Event)
-            .where(Event.last_activity_at >= cutoff)
-            .order_by(Event.importance_score.desc(), Event.last_activity_at.desc())
-            .limit(payload.limit)
-        ).all()
-        if events:
-            ai_overview = await generate_ai_digest_overview(db, events)
+    effective_hours = _window_hours(payload)
+    now = utc_now()
+    events = list(db.scalars(brief_events_query(now, effective_hours, payload.limit, with_sources=True)))
+    ai_overview = await generate_ai_digest_overview(db, events) if payload.use_ai and events else None
 
     digest = generate_digest_markdown(
         db,
@@ -90,6 +85,8 @@ async def create_digest(payload: DigestGenerateRequest, db: Session = Depends(ge
         limit=payload.limit,
         ai_overview=ai_overview,
         period_type=payload.period_type,
+        as_of=now,
+        events=events,
     )
     return _serialize_digest(db, digest)
 

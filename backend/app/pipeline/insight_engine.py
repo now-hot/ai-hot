@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from typing import Any
 
@@ -108,12 +109,16 @@ def _collect_opinion_quotes(event: Event, related_discussions: list[RawItem]) ->
             body = text_zh or text_en
             if not author or len(body) < 18:
                 continue
-            key = f"{author}:{body[:40]}"
-            if key in seen_keys:
+            dedupe_key = f"{author.lower()}:{body[:40]}"
+            if dedupe_key in seen_keys:
                 continue
-            seen_keys.add(key)
+            seen_keys.add(dedupe_key)
+            platform = str(c.get("platform") or metrics.get("platform") or src_name).strip() or src_name
+            stable_key = hashlib.sha1(f"{src_name}:{author}:{body[:60]}".encode("utf-8")).hexdigest()[:12]
             quotes.append(
                 {
+                    "key": stable_key,
+                    "platform": platform,
                     "stance": str(c.get("stance") or "社区观点"),
                     "author": author,
                     "source": src_name,
@@ -129,17 +134,22 @@ def _collect_opinion_quotes(event: Event, related_discussions: list[RawItem]) ->
         if not tcs and (ri.content_kind == "discourse") and (ri.excerpt_zh or ri.excerpt):
             body = (ri.excerpt_zh or ri.excerpt or "").strip()
             if len(body) >= 35:
-                author = ri.author or src_name
-                key = f"{src_name}:{ri.id}"
-                if key not in seen_keys:
-                    seen_keys.add(key)
+                author = (ri.author or src_name).strip()
+                dedupe_key = f"{src_name.lower()}:{ri.id}"
+                if dedupe_key not in seen_keys:
+                    seen_keys.add(dedupe_key)
+                    platform = str(metrics.get("platform") or src_name).strip() or src_name
+                    stable_key = hashlib.sha1(f"{src_name}:{author}:{body[:60]}".encode("utf-8")).hexdigest()[:12]
+                    raw_en = (ri.excerpt or "").strip()
                     quotes.append(
                         {
+                            "key": stable_key,
+                            "platform": platform,
                             "stance": "实测与专栏" if "评测" in src_name or "Willison" in src_name or "Space" in src_name else "社区讨论",
                             "author": author,
                             "source": src_name,
                             "quote_zh": body[:420],
-                            "quote_en": "",
+                            "quote_en": raw_en[:420] if raw_en and raw_en != body else "",
                             "url": disc_url,
                             "points": pts,
                             "replies": metrics.get("num_comments", 0),
@@ -152,25 +162,27 @@ def _collect_opinion_quotes(event: Event, related_discussions: list[RawItem]) ->
     for d in related_discussions:
         _add_from_raw(d)
 
-    # Prefer stance diversity in top 6
+    # Prefer stance & platform diversity in top 8
     diverse: list[dict[str, Any]] = []
     used_stances: set[str] = set()
+    used_platforms: set[str] = set()
     rest: list[dict[str, Any]] = []
     for q in quotes:
-        if q["stance"] not in used_stances and len(diverse) < 6:
+        if len(diverse) < 8 and (q["stance"] not in used_stances or q["platform"] not in used_platforms):
             diverse.append(q)
             used_stances.add(q["stance"])
+            used_platforms.add(q["platform"])
         else:
             rest.append(q)
     for q in rest:
-        if len(diverse) >= 6:
+        if len(diverse) >= 8:
             break
         diverse.append(q)
     return diverse
 
 
 def _synthesize_takeaways(
-    event: Event,
+    event: Event | None,
     paragraphs_zh: list[str],
     release_highlights_zh: list[str],
     feature_highlights_zh: list[str],
@@ -211,39 +223,70 @@ def _synthesize_takeaways(
     return takeaways[:5]
 
 
-async def enrich_event_deep_brief(
-    db: Session,
-    event: Event,
-    *,
-    fetch_remote: bool = True,
-) -> dict[str, Any]:
-    """Build and persist rich zero-key deep_brief_json (full Chinese paragraphs, GitHub README intel, deep opinions & insights)."""
-    # Ensure links & sources are loaded
-    if not event.item_links:
-        loaded = db.scalar(
-            select(Event)
-            .where(Event.id == event.id)
-            .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
-        )
-        if loaded is not None:
-            event = loaded
-
+def _prepare_event_snapshot(db: Session, event: Event) -> dict[str, Any]:
+    """Extract an immutable, DB-free snapshot for safe concurrent remote enrichment."""
     raw_items = [l.raw_item for l in (event.item_links or []) if l.raw_item is not None]
     related_discussions = find_related_discussions(db, event, limit=6)
-
-    # 1. Gather or fetch GitHub repo_intel if applicable
     repo_slug = _extract_repo_slug_from_event(event)
+
     repo_intel: dict[str, Any] | None = None
     release_highlights_en: list[str] = []
+    raw_excerpt_entries: list[dict[str, Any]] = []
+
     for ri in raw_items:
         m = ri.raw_metrics_json or {}
         if isinstance(m.get("repo_intel"), dict) and m["repo_intel"].get("repo"):
-            repo_intel = dict(m["repo_intel"])
+            ri_copy = dict(m["repo_intel"])
+            for list_key in ("feature_highlights", "feature_highlights_zh", "release_highlights_zh", "topics"):
+                if isinstance(ri_copy.get(list_key), list):
+                    ri_copy[list_key] = list(ri_copy[list_key])
+            repo_intel = ri_copy
         if isinstance(m.get("release_highlights"), list):
             for h in m["release_highlights"]:
-                if h and h not in release_highlights_en:
+                if h and str(h) not in release_highlights_en:
                     release_highlights_en.append(str(h))
+        raw_excerpt_entries.append(
+            {
+                "canonical_url": ri.canonical_url or "",
+                "excerpt": (ri.excerpt or "").strip(),
+                "excerpt_zh": (ri.excerpt_zh or "").strip(),
+                "metadata_only": bool(m.get("metadata_only")),
+            }
+        )
 
+    opinion_synthesis = _collect_opinion_quotes(event, related_discussions)
+
+    return {
+        "id": event.id,
+        "title": event.title or "",
+        "title_zh": event.title_zh or "",
+        "summary": event.summary or "",
+        "summary_zh": event.summary_zh or "",
+        "category": event.category or "industry",
+        "credibility_status": event.credibility_status or "unverified",
+        "source_count": int(event.source_count or 1),
+        "entities_json": list(event.entities_json or []),
+        "primary_url": event.primary_url or "",
+        "has_ai_analysis": bool(event.ai_analysis_json),
+        "repo_slug": repo_slug,
+        "repo_intel": repo_intel,
+        "release_highlights_en": release_highlights_en,
+        "raw_excerpt_entries": raw_excerpt_entries,
+        "opinion_synthesis": opinion_synthesis,
+    }
+
+
+async def _build_brief_from_snapshot(
+    snapshot: dict[str, Any],
+    *,
+    fetch_remote: bool = True,
+) -> dict[str, Any]:
+    """Perform all remote HTTP fetches & pure brief assembly without touching any SQLAlchemy Session."""
+    repo_slug: str | None = snapshot["repo_slug"]
+    repo_intel: dict[str, Any] | None = dict(snapshot["repo_intel"]) if snapshot["repo_intel"] else None
+    release_highlights_en: list[str] = list(snapshot["release_highlights_en"])
+
+    # 1. Fetch GitHub repo_intel if applicable
     if repo_slug and fetch_remote and (not repo_intel or not repo_intel.get("readme_overview")):
         fetched_repo = await fetch_repo_deep_intel(
             repo_slug,
@@ -254,43 +297,64 @@ async def enrich_event_deep_brief(
             known_desc=str((repo_intel or {}).get("about") or ""),
         )
         if fetched_repo:
-            repo_intel = fetched_repo
+            repo_intel = dict(fetched_repo)
 
     # 2. Gather article full text when existing excerpts are short/truncated and URL is a news/blog article
+    pre_paired_zh: list[tuple[str, str]] = []
     raw_paras_en: list[str] = []
-    raw_paras_zh: list[str] = []
     full_text_fetched = False
 
-    for ri in raw_items:
-        if ri.excerpt_zh and len(ri.excerpt_zh) >= 30 and detect_language(ri.excerpt_zh) == "zh":
-            raw_paras_zh.append(ri.excerpt_zh.strip())
-        elif ri.excerpt and len(ri.excerpt) >= 30:
-            if detect_language(ri.excerpt) == "zh":
-                raw_paras_zh.append(ri.excerpt.strip())
+    for entry in snapshot["raw_excerpt_entries"]:
+        ex_zh = entry["excerpt_zh"]
+        ex = entry["excerpt"]
+        if ex_zh and len(ex_zh) >= 30 and detect_language(ex_zh) == "zh":
+            orig = ex if (ex and len(ex) >= 20) else ex_zh
+            pre_paired_zh.append((ex_zh, orig))
+        elif ex and len(ex) >= 30:
+            if detect_language(ex) == "zh":
+                pre_paired_zh.append((ex, ex))
             else:
-                raw_paras_en.append(ri.excerpt.strip())
+                raw_paras_en.append(ex)
 
-    existing_text_len = sum(len(p) for p in raw_paras_zh) + sum(len(p) for p in raw_paras_en)
-    looks_truncated = any(p.endswith(("...", "…")) for p in raw_paras_zh + raw_paras_en)
+    existing_text_len = sum(len(zh) for zh, _ in pre_paired_zh) + sum(len(p) for p in raw_paras_en)
+    looks_truncated = any(p.endswith(("...", "…")) for p in [zh for zh, _ in pre_paired_zh] + raw_paras_en)
     metadata_only = any(
-        ri.canonical_url == event.primary_url and (ri.raw_metrics_json or {}).get("metadata_only")
-        for ri in raw_items
+        entry["canonical_url"] == snapshot["primary_url"] and entry["metadata_only"]
+        for entry in snapshot["raw_excerpt_entries"]
     )
+
+    article_paras_en: list[str] = []
+    article_paras_zh: list[tuple[str, str]] = []
     if fetch_remote and not metadata_only and not repo_slug and (existing_text_len < 420 or looks_truncated):
-        article = await fetch_full_article_paragraphs(event.primary_url, max_paragraphs=5)
+        article = await fetch_full_article_paragraphs(snapshot["primary_url"], max_paragraphs=5)
         if article.get("ok") and article.get("paragraphs"):
             full_text_fetched = True
             for p in article["paragraphs"]:
-                if detect_language(p) == "zh":
-                    if p not in raw_paras_zh:
-                        raw_paras_zh.append(p)
+                p_clean = str(p or "").strip()
+                if not p_clean:
+                    continue
+                if detect_language(p_clean) == "zh":
+                    if all(existing_zh != p_clean for existing_zh, _ in article_paras_zh):
+                        article_paras_zh.append((p_clean, p_clean))
                 else:
-                    if p not in raw_paras_en:
-                        raw_paras_en.append(p)
+                    if p_clean not in article_paras_en:
+                        article_paras_en.append(p_clean)
+
+    merged_paras_en: list[str] = []
+    for p in article_paras_en + raw_paras_en:
+        if p not in merged_paras_en:
+            merged_paras_en.append(p)
+
+    merged_paired_zh: list[tuple[str, str]] = []
+    seen_zh_exact: set[str] = set()
+    for zh_p, orig_p in article_paras_zh + pre_paired_zh:
+        if zh_p not in seen_zh_exact:
+            seen_zh_exact.add(zh_p)
+            merged_paired_zh.append((zh_p, orig_p))
 
     # 3. Collect English pieces to translate (skip remote translate calls when fetch_remote=False and Chinese summary exists)
     to_translate: list[str] = []
-    para_en_slice = raw_paras_en[:5] if (fetch_remote or not raw_paras_zh) else []
+    para_en_slice = merged_paras_en[:5] if (fetch_remote or not merged_paired_zh) else []
     to_translate.extend(para_en_slice)
 
     readme_idx = -1
@@ -333,41 +397,63 @@ async def enrich_event_deep_brief(
     )
     feature_highlights_zh = list((repo_intel or {}).get("feature_highlights_zh") or [])
 
-    # 4. Assemble clean, non-duplicate multi-paragraph Chinese detailed narrative
+    # 4. Assemble clean, non-duplicate, 1-to-1 aligned bilingual detailed paragraphs
     detailed_paragraphs_zh: list[str] = []
+    detailed_paragraphs_original: list[str] = []
     seen_para: set[str] = set()
 
-    def _add_para(p: str):
-        c = re.sub(r"\s+", " ", (p or "").strip())
-        if len(c) < 20:
+    def _add_para(zh_p: str, orig_p: str | None = None):
+        c_zh = re.sub(r"\s+", " ", (zh_p or "").strip())
+        if len(c_zh) < 20:
             return
-        if "完整变更日志" in c and len(c) < 120:
+        if "完整变更日志" in c_zh and len(c_zh) < 120:
             return
-        key = c[:45].lower()
+        key = c_zh[:45].lower()
         if key in seen_para:
             return
         seen_para.add(key)
-        detailed_paragraphs_zh.append(c)
+        c_orig = re.sub(r"\s+", " ", (orig_p or "").strip()) or c_zh
+        detailed_paragraphs_zh.append(c_zh)
+        detailed_paragraphs_original.append(c_orig)
 
     if repo_intel:
         if repo_intel.get("about_zh"):
-            _add_para(f"项目定位：{repo_intel['about_zh']}")
+            _add_para(
+                f"项目定位：{repo_intel['about_zh']}",
+                str(repo_intel.get("about") or repo_intel["about_zh"]),
+            )
         if repo_intel.get("readme_overview_zh"):
-            _add_para(repo_intel["readme_overview_zh"])
+            _add_para(
+                str(repo_intel["readme_overview_zh"]),
+                str(repo_intel.get("readme_overview") or repo_intel["readme_overview_zh"]),
+            )
         if release_highlights_zh:
-            _add_para("本次版本核心变动包括：" + "；".join(release_highlights_zh[:4]) + "。")
+            rel_zh_line = "本次版本核心变动包括：" + "；".join(release_highlights_zh[:4]) + "。"
+            rel_orig_line = "; ".join(release_highlights_en[:4]) if release_highlights_en else rel_zh_line
+            _add_para(rel_zh_line, rel_orig_line)
 
-    # Prefer full extracted paragraphs first, then existing Chinese summaries
-    for p in translated_paras:
-        _add_para(p)
-    for p in raw_paras_zh:
-        _add_para(p)
-    if not detailed_paragraphs_zh and (event.summary_zh or event.summary):
-        _add_para(event.summary_zh or event.summary)
+    # Prefer full extracted paragraphs first, then existing Chinese pairs
+    for zh_p, orig_en_p in zip(translated_paras, para_en_slice):
+        _add_para(zh_p, orig_en_p)
+    for zh_p, orig_p in merged_paired_zh:
+        _add_para(zh_p, orig_p)
+    if not detailed_paragraphs_zh and (snapshot["summary_zh"] or snapshot["summary"]):
+        zh_fb = snapshot["summary_zh"] or snapshot["summary"]
+        orig_fb = snapshot["summary"] or snapshot["summary_zh"]
+        _add_para(zh_fb, orig_fb)
+
+    detailed_paragraphs_zh = detailed_paragraphs_zh[:5]
+    detailed_paragraphs_original = detailed_paragraphs_original[:5]
+
+    if detailed_paragraphs_original:
+        original_language = "zh" if all(detect_language(p) == "zh" for p in detailed_paragraphs_original) else "en"
+    else:
+        fallback_lang_src = snapshot["summary"] or snapshot["title"]
+        original_language = "zh" if detect_language(fallback_lang_src) == "zh" else "en"
 
     # 5. Extract hard signals across raw English + Chinese corpus
     signal_corpus = " ".join(
-        [event.title, event.summary or "", *raw_paras_en, *detailed_paragraphs_zh]
+        [snapshot["title"], snapshot["summary"], *merged_paras_en, *detailed_paragraphs_zh]
         + ([f"{repo_intel.get('stars', 0):,} stars"] if repo_intel and repo_intel.get("stars") else [])
     )
     hard_signals = extract_hard_signals(signal_corpus, limit=6)
@@ -386,28 +472,29 @@ async def enrich_event_deep_brief(
                 hard_signals.append(lang_sig)
     hard_signals = hard_signals[:6]
 
-    # 6. Collect deep multi-stance community opinions
-    opinion_synthesis = _collect_opinion_quotes(event, related_discussions)
+    # 6. Collect deep multi-stance community opinions (prepared in snapshot)
+    opinion_synthesis: list[dict[str, Any]] = list(snapshot["opinion_synthesis"])
 
     # 7. Synthesize deep takeaways & grounded Chinese editorial reflections
     key_takeaways_zh = _synthesize_takeaways(
-        event,
+        None,
         detailed_paragraphs_zh,
         release_highlights_zh,
         feature_highlights_zh,
         hard_signals,
     )
 
-    frame = _CATEGORY_INSIGHT_FRAMES.get(event.category, _CATEGORY_INSIGHT_FRAMES["industry"])
-    entities_str = " / ".join((event.entities_json or [])[:4]) or "AI 行业"
-    src_str = f"已由 {event.source_count} 个独立信息源交叉追踪" if event.source_count >= 2 else "目前来自单源首发追踪"
+    frame = _CATEGORY_INSIGHT_FRAMES.get(snapshot["category"], _CATEGORY_INSIGHT_FRAMES["industry"])
+    entities_str = " / ".join((snapshot["entities_json"] or [])[:4]) or "AI 行业"
+    source_count = snapshot["source_count"]
+    src_str = f"已由 {source_count} 个独立信息源交叉追踪" if source_count >= 2 else "目前来自单源首发追踪"
     cred_note = {
         "official_confirmed": "属于大厂官方一手确认消息，信息确定性最高",
         "code_verified": "已有公开代码仓库/版本发布实锤，可直接复现验证",
         "multi_source": "已获多家媒体与社区交叉印证",
         "community_buzz": "源自一线开发者社区高热度讨论，反映真实痛点与情绪风向",
         "unverified": "目前为早期报道信号，建议结合后续官方声明核验",
-    }.get(event.credibility_status, "")
+    }.get(snapshot["credibility_status"], "")
 
     core_value_zh = f"聚焦 {entities_str}：{cred_note}（{src_str}）。"
     if hard_signals:
@@ -432,8 +519,8 @@ async def enrich_event_deep_brief(
     if critical_ops:
         risks_and_limits_zh += f" 社区质疑焦点提示（@{critical_ops[0]['author']}）：{critical_ops[0]['quote_zh'][:110]}…"
 
-    # Build event-specific copy-ready original reflections (never generic filler!)
-    ev_title_clean = (event.title_zh or event.title).strip()
+    # Build event-specific rule hints (explicitly labeled as source="rule_hint", distinct from user reflections)
+    ev_title_clean = (snapshot["title_zh"] or snapshot["title"]).strip()
     one_liner_zh = (
         f"{ev_title_clean[:42]}"
         + (f"（{' · '.join(hard_signals[:2])}）" if hard_signals else "")
@@ -449,6 +536,7 @@ async def enrich_event_deep_brief(
                 "angle": "反共识/信息差",
                 "text": f"看开源项目别只看 {repo_intel['repo']} {metric_join} 的表象，真正值得关注的是它切中的具体工程痛点——"
                 f"{(repo_intel.get('about_zh') or key_takeaways_zh[0] if key_takeaways_zh else ev_title_clean)[:85]}。",
+                "source": "rule_hint",
             }
         )
         if repo_intel.get("install_hint"):
@@ -456,6 +544,7 @@ async def enrich_event_deep_brief(
                 {
                     "angle": "工程/实操视角",
                     "text": f"如果你也在做 {entities_str} 相关落地，这个仓库可以直接本地跑通验证（`{repo_intel['install_hint']}`），先测稳定性和权限边界再决定是否进生产。",
+                    "source": "rule_hint",
                 }
             )
     else:
@@ -464,6 +553,7 @@ async def enrich_event_deep_brief(
             {
                 "angle": "信息差提炼",
                 "text": f"关于「{ev_title_clean[:36]}」{sig_note}，表面是单次动态更新，底层反映的是 {entities_str} 正在重塑成本与能力基线。",
+                "source": "rule_hint",
             }
         )
         if opinion_synthesis:
@@ -472,6 +562,7 @@ async def enrich_event_deep_brief(
                 {
                     "angle": "结合社区实测",
                     "text": f"翻完 {op0['source']} 社区讨论，@{op0['author']} 的「{op0['stance']}」视角很点题：官方宣传和真实工程账本之间，往往隔着延迟、锁死与隐形成本。",
+                    "source": "rule_hint",
                 }
             )
 
@@ -479,6 +570,7 @@ async def enrich_event_deep_brief(
         {
             "angle": "趋势判断",
             "text": f"接下来 2 周盯紧三个信号：真实开发者复测反馈、主要竞品的对标动作，以及它能否从尝鲜流量转化成稳定留存。",
+            "source": "rule_hint",
         }
     )
 
@@ -487,10 +579,12 @@ async def enrich_event_deep_brief(
         f"正反碰撞角度：结合一线社区实测与质疑，给开发者一份冷静避坑清单",
     ]
 
-    brief: dict[str, Any] = {
-        "mode": "ai_enhanced" if event.ai_analysis_json else "deep_rule_v2",
+    return {
+        "mode": "ai_enhanced" if snapshot["has_ai_analysis"] else "deep_rule_v2",
         "one_liner_zh": one_liner_zh,
-        "detailed_paragraphs_zh": detailed_paragraphs_zh[:5],
+        "detailed_paragraphs_zh": detailed_paragraphs_zh,
+        "detailed_paragraphs_original": detailed_paragraphs_original,
+        "original_language": original_language,
         "key_takeaways_zh": key_takeaways_zh,
         "hard_signals": hard_signals,
         "core_value_zh": core_value_zh,
@@ -506,13 +600,37 @@ async def enrich_event_deep_brief(
         "enriched_at": utc_now().isoformat(),
     }
 
+
+def _apply_brief_to_event(event: Event, brief: dict[str, Any]) -> None:
+    """Persist computed deep_brief_json onto an attached Event ORM instance."""
     event.deep_brief_json = brief
+    detailed_paragraphs_zh = brief.get("detailed_paragraphs_zh") or []
     # Upgrade event.summary_zh if we extracted richer multi-sentence detail than a thin teaser
     if detailed_paragraphs_zh:
         rich_summary = " ".join(detailed_paragraphs_zh[:2])[:680]
         if not event.summary_zh or len(rich_summary) > len(event.summary_zh) + 25 or "完整变更日志" in (event.summary_zh or ""):
             event.summary_zh = rich_summary
 
+
+async def enrich_event_deep_brief(
+    db: Session,
+    event: Event,
+    *,
+    fetch_remote: bool = True,
+) -> dict[str, Any]:
+    """Build and persist rich zero-key deep_brief_json (full Chinese paragraphs, bilingual originals, GitHub README intel, deep opinions & insights)."""
+    if not event.item_links:
+        loaded = db.scalar(
+            select(Event)
+            .where(Event.id == event.id)
+            .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
+        )
+        if loaded is not None:
+            event = loaded
+
+    snapshot = _prepare_event_snapshot(db, event)
+    brief = await _build_brief_from_snapshot(snapshot, fetch_remote=fetch_remote)
+    _apply_brief_to_event(event, brief)
     db.commit()
     return brief
 
@@ -524,7 +642,7 @@ async def enrich_top_recent_events(
     fetch_remote: bool = True,
     max_concurrency: int = 4,
 ) -> dict[str, int]:
-    """Batch-enrich top recent events (prioritizing events without deep_brief_json) for instant rich reading."""
+    """Batch-enrich top recent events concurrently for remote HTTP I/O, then persist sequentially on DB."""
     events = (
         db.scalars(
             select(Event)
@@ -538,20 +656,29 @@ async def enrich_top_recent_events(
     if not events:
         return {"enriched": 0, "full_text_hits": 0, "repo_hits": 0}
 
-    # Note: run sequentially on DB session while remote HTTP calls inside each enrich remain fast,
-    # or pre-fetch remote data concurrently then persist cleanly.
-    sem = asyncio.Semaphore(max_concurrency)
+    # Phase 1: Snapshot ORM data synchronously on the single SQLAlchemy session
+    snapshots = [_prepare_event_snapshot(db, ev) for ev in events]
+
+    # Phase 2: Execute remote fetches (full article, GitHub README, translation) concurrently
+    sem = asyncio.Semaphore(max(1, max_concurrency))
+
+    async def _worker(snap: dict[str, Any]) -> dict[str, Any]:
+        async with sem:
+            return await _build_brief_from_snapshot(snap, fetch_remote=fetch_remote)
+
+    briefs = await asyncio.gather(*[_worker(snap) for snap in snapshots])
+
+    # Phase 3: Persist computed briefs sequentially onto DB and commit once cleanly
     enriched = 0
     full_hits = 0
     repo_hits = 0
+    for ev, brief in zip(events, briefs):
+        _apply_brief_to_event(ev, brief)
+        enriched += 1
+        if brief.get("full_text_fetched"):
+            full_hits += 1
+        if brief.get("repo_intel"):
+            repo_hits += 1
 
-    for ev in events:
-        async with sem:
-            brief = await enrich_event_deep_brief(db, ev, fetch_remote=fetch_remote)
-            enriched += 1
-            if brief.get("full_text_fetched"):
-                full_hits += 1
-            if brief.get("repo_intel"):
-                repo_hits += 1
-
+    db.commit()
     return {"enriched": enriched, "full_text_hits": full_hits, "repo_hits": repo_hits}

@@ -52,7 +52,7 @@ function Discussion({ post }: { post: DiscoursePost }) {
           <Link href={`/events/${post.event_id}`} className="inline-flex items-center gap-1 hover:underline">
             深度精读 <ArrowRight size={14} />
           </Link>
-          <Link href={`/studio?event=${encodeURIComponent(post.event_id)}&skill=x-growth-content-engine`}
+          <Link href={`/studio?event=${encodeURIComponent(post.event_id)}&skill=x-single-post`}
             className="inline-flex items-center gap-1 hover:underline"><PenLine size={14} />借观点写帖</Link>
         </>}
         {post.discussion_url && post.discussion_url !== post.canonical_url && (

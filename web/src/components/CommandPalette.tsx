@@ -10,6 +10,7 @@ import {
   MessageSquareText,
   Network,
   PenTool,
+  Plug,
   Radio,
   Search,
   Settings2,
@@ -30,9 +31,11 @@ const QUICK_ROUTES = [
   { href: "/", label: "今日情报", icon: Radio },
   { href: "/repos", label: "开源热榜", icon: GitBranch },
   { href: "/discourse", label: "社区热议", icon: MessageSquareText },
-  { href: "/graph", label: "知识图谱", icon: Network },
+  { href: "/graph", label: "主题与图谱", icon: Network, keywords: "主题 实体 榜单 图谱 company model topic" },
   { href: "/digest", label: "情报简报", icon: FileText },
-  { href: "/studio", label: "发帖工坊", icon: PenTool },
+  { href: "/studio", label: "发帖工坊", icon: PenTool, keywords: "写作 文章 发帖 公众号 头条" },
+  { href: "/studio?tab=library", label: "写作技能库", icon: PenTool, keywords: "skill skills 模板 提示词 导入 收藏" },
+  { href: "/agent", label: "Agent 接入", icon: Plug, keywords: "skill rss api mcp 订阅" },
   { href: "/sources", label: "信源监控", icon: Activity, privateOnly: true },
   { href: "/settings", label: PUBLIC_SITE ? "个人 AI" : "平台设置", icon: Settings2 },
 ].filter(route => !PUBLIC_SITE || !route.privateOnly);
@@ -84,7 +87,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     router.push(href);
   }
 
-  const routes = QUICK_ROUTES.filter(route => route.label.toLowerCase().includes(term.toLowerCase()));
+  const routes = QUICK_ROUTES.filter(route => [route.label, route.keywords].some(text => text?.toLowerCase().includes(term.toLowerCase())));
   const empty = results && !routes.length && !results.entities.length && !results.events.length && !results.discourse.length;
   const row = "flex w-full min-w-0 items-center gap-3 rounded-md px-2.5 py-2.5 text-left text-[13px] font-medium text-ink hover:bg-subtle focus-visible:bg-accent-soft focus-visible:text-accent-fg";
   const heading = "mb-1 px-2.5 text-xs font-medium text-ink-3";

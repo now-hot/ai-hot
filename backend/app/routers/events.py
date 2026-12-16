@@ -11,17 +11,21 @@ from app.ai.analyzer import analyze_event_with_ai
 from app.ai.provider import load_ai_config
 from app.database import ensure_utc, get_db, utc_now
 from app.integrations.glean_archiver import archive_markdown_to_glean
-from app.models import Event, EventItem, GleanArchive, RawItem, Source
+from app.models import Event, EventItem, EventNote, GeneratedPost, GleanArchive, RawItem, Source
 from app.pipeline.clustering import compute_event_similarity, find_related_discussions, merge_events, split_item_from_event
 from app.pipeline.digest import build_event_markdown
+from app.pipeline.editorial import classify_progress, select_highlights, selection_reason
 from app.pipeline.insight_engine import enrich_event_deep_brief
 from app.routers.admin_auth import guest_access
 from app.schemas import (
     EventCardOut,
     EventDetailOut,
     EventMergeRequest,
+    EventNoteIn,
+    EventNoteOut,
     EventStateUpdate,
     EventTimelineItemOut,
+    LinkedPostSummary,
     RadarOverviewOut,
     RawItemOut,
 )
@@ -152,7 +156,7 @@ def get_radar_overview(
     cutoff_window = now - timedelta(hours=hours)
 
     total_sources = 0 if guest else db.scalar(select(func.count(Source.id)).where(Source.enabled.is_(True))) or 0
-    items_24h = db.scalar(select(func.count(RawItem.id)).where(RawItem.first_seen_at >= cutoff_24h)) or 0
+    items_24h = db.scalar(select(func.count(RawItem.id)).where(RawItem.first_seen_at.between(cutoff_24h, now))) or 0
     total_items = db.scalar(select(func.count(RawItem.id))) or 0
     total_events = db.scalar(select(func.count(Event.id))) or 0
     official_events = (
@@ -170,24 +174,13 @@ def get_radar_overview(
     window_events = (
         db.scalars(
             select(Event)
-            .where(Event.last_activity_at >= cutoff_window)
+            .where(Event.last_activity_at.between(cutoff_window, now))
             .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
             .order_by(Event.importance_score.desc(), Event.last_activity_at.desc())
             .limit(40)
         )
         .all()
     )
-
-    if not window_events:
-        window_events = (
-            db.scalars(
-                select(Event)
-                .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
-                .order_by(Event.last_activity_at.desc(), Event.importance_score.desc())
-                .limit(20)
-            )
-            .all()
-        )
 
     diverse_top = _apply_source_diversity(list(window_events), max_per_source=2, head_window=5)
     top_events = [_serialize_event_card(ev, guest=guest) for ev in diverse_top[:5]]
@@ -203,24 +196,13 @@ def get_radar_overview(
     discourse_rows = (
         db.scalars(
             select(RawItem)
-            .where(RawItem.content_kind == "discourse", RawItem.published_at >= cutoff_window)
+            .where(RawItem.content_kind == "discourse", RawItem.published_at.between(cutoff_window, now))
             .options(selectinload(RawItem.source))
             .order_by(RawItem.published_at.desc())
             .limit(35)
         )
         .all()
     )
-    if not discourse_rows:
-        discourse_rows = (
-            db.scalars(
-                select(RawItem)
-                .where(RawItem.content_kind == "discourse")
-                .options(selectinload(RawItem.source))
-                .order_by(RawItem.published_at.desc())
-                .limit(20)
-            )
-            .all()
-        )
     discourse_rows.sort(
         key=lambda d: int((d.raw_metrics_json or {}).get("points") or 0) + int((d.raw_metrics_json or {}).get("num_comments") or 0) * 2,
         reverse=True,
@@ -255,9 +237,11 @@ def get_radar_overview(
 
 @router.get("", response_model=list[EventCardOut])
 def list_events(
+    featured: bool = Query(default=False),
     q: str = Query(default="", max_length=160),
     category: str | None = Query(default=None),
     credibility: str | None = Query(default=None),
+    first_party_only: bool = Query(default=False),
     content_kind: str | None = Query(default=None, pattern="^(news|discourse)$"),
     unread_only: bool = Query(default=False),
     bookmarked_only: bool = Query(default=False),
@@ -271,13 +255,36 @@ def list_events(
 ):
     if guest:
         unread_only = bookmarked_only = False
+    now = utc_now()
+    if featured:
+        if content_kind == "discourse" or offset >= 30:
+            return []
+        rows = select_highlights(
+            db, now - timedelta(hours=min(hours or 720, 720)), now,
+            limit=30, category=category, q=q.strip(), entity=entity,
+        )
+        cards = []
+        for ev in rows:
+            if first_party_only and ev.credibility_status != "official_confirmed":
+                continue
+            if credibility and ev.credibility_status != credibility:
+                continue
+            if (unread_only and ev.is_read) or (bookmarked_only and not ev.bookmarked):
+                continue
+            card = _serialize_event_card(ev, guest=guest)
+            card.selection_reason = selection_reason(ev)
+            cards.append(card)
+        return cards[offset:offset + limit]
     stmt = select(Event).options(
         selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source)
     )
+    stmt = stmt.where(Event.last_activity_at <= now)
     if hours is not None:
-        stmt = stmt.where(Event.last_activity_at >= utc_now() - timedelta(hours=hours))
+        stmt = stmt.where(Event.last_activity_at >= now - timedelta(hours=hours))
     if category:
         stmt = stmt.where(Event.category == category)
+    if first_party_only:
+        stmt = stmt.where(Event.credibility_status == "official_confirmed")
     if credibility:
         stmt = stmt.where(Event.credibility_status == credibility)
     if content_kind:
@@ -322,6 +329,7 @@ def list_events(
         and not q.strip()
         and not category
         and not credibility
+        and not first_party_only
         and not bookmarked_only
     )
     if use_diversity:
@@ -476,10 +484,12 @@ def get_event_detail(event_id: str, db: Session = Depends(get_db), guest: bool =
         ev.item_links,
         key=lambda l: ensure_utc(l.raw_item.published_at) or utc_now(),
     )
+    progress = classify_progress(link.raw_item for link in sorted_links)
     for link in sorted_links:
         ri = link.raw_item
         timeline.append(
             EventTimelineItemOut(
+                progress=progress[ri.id].kind if ri.id in progress else None,
                 role=link.role,
                 similarity_score=link.similarity_score,
                 added_at=link.added_at,
@@ -491,10 +501,23 @@ def get_event_detail(event_id: str, db: Session = Depends(get_db), guest: bool =
     related_events, related_repos = _find_related_events_and_repos(db, ev, guest=guest)
 
     arc = None
+    user_note: EventNoteOut | None = None
+    linked_posts: list[LinkedPostSummary] = []
     if not guest:
         arc = db.scalar(
             select(GleanArchive).where(GleanArchive.target_type == "event", GleanArchive.target_key == ev.id)
         )
+        note = db.get(EventNote, ev.id)
+        if note is not None:
+            user_note = EventNoteOut.model_validate(note)
+        recent_posts = db.scalars(
+            select(GeneratedPost)
+            .order_by(GeneratedPost.updated_at.desc(), GeneratedPost.created_at.desc())
+            .limit(40)
+        ).all()
+        matched_posts = [p for p in recent_posts if ev.id in (p.source_event_ids_json or [])][:12]
+        linked_posts = [LinkedPostSummary.model_validate(p) for p in matched_posts]
+
     return EventDetailOut(
         **card.model_dump(),
         timeline=timeline,
@@ -502,7 +525,51 @@ def get_event_detail(event_id: str, db: Session = Depends(get_db), guest: bool =
         related_events=related_events,
         related_repos=related_repos,
         glean_archive=_serialize_archive(arc),
+        user_note=user_note,
+        linked_posts=linked_posts,
     )
+
+
+@router.put("/{event_id}/note", response_model=EventNoteOut)
+def upsert_event_note(event_id: str, payload: EventNoteIn, db: Session = Depends(get_db)):
+    ev = db.scalar(select(Event).where(or_(Event.id == event_id, Event.slug == event_id)))
+    if ev is None:
+        raise HTTPException(status_code=404, detail="Event not found")
+
+    fact_indices = list(dict.fromkeys(i for i in payload.selected_fact_indices if i >= 0))[:20]
+    quote_keys = list(dict.fromkeys(k.strip() for k in payload.selected_quote_keys if k.strip()))[:20]
+    reflection = payload.my_reflection.strip()
+    now = utc_now()
+
+    note = db.get(EventNote, ev.id)
+    if note is None:
+        note = EventNote(
+            event_id=ev.id,
+            my_reflection=reflection,
+            selected_fact_indices=fact_indices,
+            selected_quote_keys=quote_keys,
+            updated_at=now,
+        )
+        db.add(note)
+    else:
+        note.my_reflection = reflection
+        note.selected_fact_indices = fact_indices
+        note.selected_quote_keys = quote_keys
+        note.updated_at = now
+    db.commit()
+    db.refresh(note)
+    return EventNoteOut.model_validate(note)
+
+
+@router.delete("/{event_id}/note")
+def delete_event_note(event_id: str, db: Session = Depends(get_db)):
+    ev = db.scalar(select(Event).where(or_(Event.id == event_id, Event.slug == event_id)))
+    target_id = ev.id if ev is not None else event_id
+    note = db.get(EventNote, target_id)
+    if note is not None:
+        db.delete(note)
+        db.commit()
+    return {"ok": True}
 
 
 @router.post("/{event_id}/enrich-deep", response_model=EventDetailOut)

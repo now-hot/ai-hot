@@ -4,7 +4,23 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY } from "d3-force";
 import { select } from "d3-selection";
 import { zoom, zoomIdentity, zoomTransform, type ZoomBehavior } from "d3-zoom";
-import { ArrowUpRight, ChevronDown, ChevronRight, Focus, Maximize2, Minimize2, Minus, Plus, Scan, Search } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  Flame,
+  Focus,
+  LayoutGrid,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Network,
+  Plus,
+  RefreshCw,
+  Scan,
+  Search,
+  X,
+} from "lucide-react";
 import { PageLink as Link } from "@/components/PageNavigation";
 import { apiFetch, CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
 import type { KnowledgeGraphNode as Entity, KnowledgeGraphResponse } from "@/lib/types";
@@ -56,20 +72,51 @@ const groups = {
   topic: { label: "生态主题", color: "#db5d88" },
 };
 
-function category(node: Entity) {
+type ViewMode = "topics" | "graph";
+
+interface TopicItem {
+  name: string;
+  group: string;
+  event_count: number;
+  news_count: number;
+  discourse_count: number;
+  repo_count: number;
+  max_heat: number;
+  latest_title: string;
+  latest_event_id: string;
+  latest_at: string;
+}
+
+interface TopicGroup {
+  key: string;
+  label: string;
+  count: number;
+  items: TopicItem[];
+}
+
+interface TopicsResponse {
+  window_days: number;
+  total_topics: number;
+  groups: TopicGroup[];
+}
+
+function category(node: { group: string }) {
   return groups[node.group as keyof typeof groups] ?? groups.topic;
 }
 
-function logo(node: Entity) {
+function logo(node: { name: string }) {
   return logos[node.name.toLowerCase().replace(/[ ._-]/g, "")]?.src;
 }
 
-function Mark({ node, size }: { node: Entity; size: number }) {
+function Mark({ node, size }: { node: { name: string; group: string }; size: number }) {
   const src = logo(node);
   return src ? (
     <img src={src} alt="" width={size} height={size} className="shrink-0 rounded bg-white p-0.5" />
   ) : (
-    <span style={{ width: size, color: category(node).color }} className="shrink-0 text-center font-bold">
+    <span
+      style={{ width: size, height: size, color: category(node).color }}
+      className="inline-flex shrink-0 items-center justify-center rounded bg-subtle text-center font-bold"
+    >
       {node.name.slice(0, 1)}
     </span>
   );
@@ -120,6 +167,14 @@ function layout(nodes: Entity[], edges: KnowledgeGraphResponse["edges"], width: 
 const windows = [[48, "48 小时"], [168, "7 天"], [720, "30 天"]] as const;
 
 export function GraphClient({ initialData }: { initialData: KnowledgeGraphResponse }) {
+  const [mode, setMode] = useState<ViewMode>("topics");
+  const [topicsData, setTopicsData] = useState<TopicsResponse | null>(null);
+  const [topicsLoading, setTopicsLoading] = useState(true);
+  const [topicsError, setTopicsError] = useState(false);
+  const [topicsRetry, setTopicsRetry] = useState(0);
+  const [topicQuery, setTopicQuery] = useState("");
+  const [activeGroup, setActiveGroup] = useState<string>("all");
+
   const [data, setData] = useState(initialData);
   const [selectedId, setSelected] = useState<string | undefined>(initialData.nodes[0]?.id);
   const [hover, setHover] = useState<string | null>(null);
@@ -157,25 +212,49 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
   const positions = useMemo(() => measured ? layout(shown, data.edges, w, h) : [], [measured, shown, data.edges, w, h]);
   const point = new Map(positions.map(p => [p.node.id, p]));
   const active = hover || current?.id;
-  const highlighted = new Set<string>([active]);
+  const highlighted = new Set<string>(active ? [active] : []);
   for (const e of data.edges) {
     if (e.source === active) highlighted.add(e.target);
     if (e.target === active) highlighted.add(e.source);
   }
 
   useEffect(() => {
-    const svg = map.current!;
+    const controller = new AbortController();
+    setTopicsLoading(true);
+    setTopicsError(false);
+    async function loadTopics() {
+      try {
+        const res = await apiFetch("/api/topics?days=30", { cache: "no-store", signal: controller.signal });
+        if (!res.ok) throw new Error();
+        const payload: TopicsResponse = await res.json();
+        if (!controller.signal.aborted) setTopicsData(payload);
+      } catch {
+        if (!controller.signal.aborted) setTopicsError(true);
+      } finally {
+        if (!controller.signal.aborted) setTopicsLoading(false);
+      }
+    }
+    void loadTopics();
+    return () => controller.abort();
+  }, [topicsRetry]);
+
+  useEffect(() => () => { request.current?.abort(); }, []);
+
+  useEffect(() => {
+    if (mode !== "graph") return;
+    const svg = map.current;
+    if (!svg) return;
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
       if (width && height) setSize({ w: Math.round(width), h: Math.round(height) });
     });
     observer.observe(svg);
-    return () => { observer.disconnect(); request.current?.abort(); };
-  }, []);
+    return () => { observer.disconnect(); };
+  }, [mode]);
 
   useEffect(() => {
-    if (!measured) return;
-    const svg = select(map.current!);
+    if (mode !== "graph" || !measured || !map.current) return;
+    const svg = select(map.current);
     const behavior = zoom<SVGSVGElement, unknown>()
       .filter(function (event) {
         // At the default scale a one-finger swipe should scroll to the details.
@@ -188,10 +267,10 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
     zoomer.current = behavior;
     svg.call(behavior).on("dblclick.zoom", null).call(behavior.transform, zoomIdentity);
     return () => { svg.on(".zoom", null); };
-  }, [measured, w, h, shown]);
+  }, [mode, measured, w, h, shown]);
 
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded || mode !== "graph") return;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     function close(e: KeyboardEvent) { if (e.key === "Escape") setExpanded(false); }
@@ -200,7 +279,7 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
       document.body.style.overflow = overflow;
       window.removeEventListener("keydown", close);
     };
-  }, [expanded]);
+  }, [expanded, mode]);
 
   function adjust(factor: number) {
     const behavior = zoomer.current;
@@ -243,67 +322,350 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
   const matches = data.nodes.filter(n => n.name.toLowerCase().includes(query.trim().toLowerCase()));
   const maxWeight = neighbors[0]?.edge.weight || 1;
   const hours = pending ?? data.summary.window_hours;
+
+  const topicTerm = topicQuery.trim().toLowerCase();
+  const groupMatchCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!topicsData) return counts;
+    for (const g of topicsData.groups) {
+      if (!topicTerm || g.label.toLowerCase().includes(topicTerm)) {
+        counts.set(g.key, g.items.length);
+      } else {
+        counts.set(
+          g.key,
+          g.items.filter(
+            (item) =>
+              item.name.toLowerCase().includes(topicTerm) ||
+              item.latest_title.toLowerCase().includes(topicTerm)
+          ).length
+        );
+      }
+    }
+    return counts;
+  }, [topicsData, topicTerm]);
+
+  const totalMatchedTopics = useMemo(
+    () => Array.from(groupMatchCounts.values()).reduce((sum, n) => sum + n, 0),
+    [groupMatchCounts]
+  );
+
+  const visibleGroups = useMemo(() => {
+    if (!topicsData) return [];
+    return topicsData.groups
+      .filter((g) => activeGroup === "all" || g.key === activeGroup)
+      .map((g) => {
+        if (!topicTerm || g.label.toLowerCase().includes(topicTerm)) return g;
+        return {
+          ...g,
+          items: g.items.filter(
+            (item) =>
+              item.name.toLowerCase().includes(topicTerm) ||
+              item.latest_title.toLowerCase().includes(topicTerm)
+          ),
+        };
+      })
+      .filter((g) => g.items.length > 0);
+  }, [topicsData, activeGroup, topicTerm]);
+
+  const topicsFiltered = !!(topicTerm || activeGroup !== "all");
+
   return (
-    <div className={expanded ? "fixed inset-0 z-50 flex flex-col overflow-y-auto bg-canvas p-4 sm:p-7" : "flex flex-col lg:h-[calc(100dvh-9rem)] lg:min-h-[610px]"}>
+    <div
+      className={
+        mode === "graph"
+          ? expanded
+            ? "fixed inset-0 z-50 flex flex-col overflow-y-auto bg-canvas p-4 sm:p-7"
+            : "flex flex-col lg:h-[calc(100dvh-9rem)] lg:min-h-[610px]"
+          : "flex flex-col"
+      }
+    >
       <div className="mb-5 flex shrink-0 flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
-          <h1 className="text-2xl font-bold text-ink">知识图谱</h1>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <h1 className="text-2xl font-bold text-ink">主题与图谱</h1>
+          <div role="tablist" aria-label="视图模式" className="inline-flex shrink-0 rounded-lg border border-line bg-subtle p-0.5">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "topics"}
+              onClick={() => { setExpanded(false); setMode("topics"); }}
+              className={`inline-flex h-[30px] items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
+                mode === "topics" ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"
+              }`}
+            >
+              <LayoutGrid size={13} />
+              主题广场
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "graph"}
+              onClick={() => setMode("graph")}
+              className={`inline-flex h-[30px] items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
+                mode === "graph" ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"
+              }`}
+            >
+              <Network size={13} />
+              关系图谱
+            </button>
+          </div>
           <span className="text-xs tabular-nums text-ink-3">
-            {data.nodes.length} 个实体 · {data.summary.total_edges} 条关联 · {data.summary.events_scanned} 起事件
+            {mode === "topics"
+              ? topicsData
+                ? `近 ${topicsData.window_days} 天 · ${topicsData.total_topics} 个活跃主题 · ${topicsData.groups.length} 大分类`
+                : "近 30 天 AI 行业主题与实体聚合"
+              : `${data.nodes.length} 个实体 · ${data.summary.total_edges} 条关联 · ${data.summary.events_scanned} 起事件`}
           </span>
         </div>
-        <div className="flex w-full items-center gap-3 sm:w-auto">
-          <div className="relative min-w-0 flex-1 sm:w-52"
-            onBlur={e => {
-              if (!e.currentTarget.contains(e.relatedTarget)) {
-                setSearchOpen(false);
-                setQuery("");
-              }
-            }}
-            onKeyDown={e => {
-              if (e.key === "Escape" && searchOpen) {
-                e.stopPropagation();
-                setSearchOpen(false);
-                setQuery("");
-              }
-            }}>
+
+        {mode === "topics" ? (
+          <div className="relative w-full sm:w-72">
             <Search className="pointer-events-none absolute left-3 top-2.5 text-ink-3" size={16} />
-            <input type="search" aria-label="搜索实体" value={query}
-              onFocus={() => setSearchOpen(true)} onClick={() => setSearchOpen(true)}
-              onChange={e => { setQuery(e.target.value); setSearchOpen(true); }}
-              onKeyDown={e => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && searchOpen && matches[0]) { choose(matches[0].id); adjust(0); }
-              }}
-              placeholder="搜索实体" className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-2 text-[13px] text-ink placeholder:text-ink-3" />
-            {searchOpen && (
-              <div className="absolute left-0 top-11 z-20 max-h-64 w-56 overflow-y-auto rounded-lg border border-line bg-surface p-1 shadow-elevated">
-                {matches.length === 0 && <p className="p-3 text-sm text-ink-3">未找到实体</p>}
-                {matches.map(n => (
-                  <button key={n.id} type="button" onClick={() => { choose(n.id); adjust(0); }}
-                    className="flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-subtle">
-                    <Mark node={n} size={21} /><span className="truncate">{n.name}</span>
-                  </button>
-                ))}
-              </div>
+            <input
+              type="text"
+              maxLength={120}
+              aria-label="搜索主题"
+              value={topicQuery}
+              onChange={(e) => setTopicQuery(e.target.value)}
+              placeholder="搜索公司、模型或技术方向…"
+              className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-8 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+            />
+            {topicQuery && (
+              <button
+                type="button"
+                aria-label="清空主题搜索"
+                onClick={() => setTopicQuery("")}
+                className="absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded text-ink-3 hover:bg-subtle hover:text-ink"
+              >
+                <X size={14} />
+              </button>
             )}
           </div>
-          <div role="group" aria-label="时间范围" className="flex shrink-0 rounded-lg border border-line bg-subtle p-0.5">
-            {windows.map(([value, label]) => (
-              <button key={value} type="button" aria-pressed={value === hours} onClick={() => void changeWindow(value)}
-                className={`h-[30px] rounded-md px-2.5 text-xs font-medium sm:px-4 ${value === hours ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"}`}>
-                {label}
-              </button>
-            ))}
+        ) : (
+          <div className="flex w-full items-center gap-3 sm:w-auto">
+            <div className="relative min-w-0 flex-1 sm:w-52"
+              onBlur={e => {
+                if (!e.currentTarget.contains(e.relatedTarget)) {
+                  setSearchOpen(false);
+                  setQuery("");
+                }
+              }}
+              onKeyDown={e => {
+                if (e.key === "Escape" && searchOpen) {
+                  e.stopPropagation();
+                  setSearchOpen(false);
+                  setQuery("");
+                }
+              }}>
+              <Search className="pointer-events-none absolute left-3 top-2.5 text-ink-3" size={16} />
+              <input type="search" aria-label="搜索实体" value={query}
+                onFocus={() => setSearchOpen(true)} onClick={() => setSearchOpen(true)}
+                onChange={e => { setQuery(e.target.value); setSearchOpen(true); }}
+                onKeyDown={e => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && searchOpen && matches[0]) { choose(matches[0].id); adjust(0); }
+                }}
+                placeholder="搜索实体" className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-2 text-[13px] text-ink placeholder:text-ink-3" />
+              {searchOpen && (
+                <div className="absolute left-0 top-11 z-20 max-h-64 w-56 overflow-y-auto rounded-lg border border-line bg-surface p-1 shadow-elevated">
+                  {matches.length === 0 && <p className="p-3 text-sm text-ink-3">未找到实体</p>}
+                  {matches.map(n => (
+                    <button key={n.id} type="button" onClick={() => { choose(n.id); adjust(0); }}
+                      className="flex w-full items-center gap-2 rounded-md p-2 text-left text-sm hover:bg-subtle">
+                      <Mark node={n} size={21} /><span className="truncate">{n.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div role="group" aria-label="时间范围" className="flex shrink-0 rounded-lg border border-line bg-subtle p-0.5">
+              {windows.map(([value, label]) => (
+                <button key={value} type="button" aria-pressed={value === hours} onClick={() => void changeWindow(value)}
+                  className={`h-[30px] rounded-md px-2.5 text-xs font-medium sm:px-4 ${value === hours ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </div>
-      {failed && (
-        <div role="alert" className="mb-3 flex items-center gap-3 text-sm text-ink-2">
-          图谱更新失败，已保留原数据。
-          <button type="button" className="text-accent-fg" onClick={() => void changeWindow(failed)}>重试</button>
+
+      {mode === "topics" ? (
+        <div className="space-y-6 pb-8">
+          {topicsData && topicsData.groups.length > 0 && (
+            <div role="group" aria-label="主题分类筛选" className="flex flex-wrap items-center gap-2 border-b border-line pb-4">
+              <button
+                type="button"
+                aria-pressed={activeGroup === "all"}
+                onClick={() => setActiveGroup("all")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors ${
+                  activeGroup === "all"
+                    ? "border-accent/35 bg-accent-soft font-semibold text-accent-fg"
+                    : "border-line bg-surface font-medium text-ink-2 hover:bg-subtle hover:text-ink"
+                }`}
+              >
+                <span>全部</span>
+                <span className="tabular-nums opacity-75">{totalMatchedTopics}</span>
+              </button>
+              {topicsData.groups.map((grp) => {
+                const count = groupMatchCounts.get(grp.key) ?? 0;
+                const selected = activeGroup === grp.key;
+                const dotColor = category({ group: grp.key }).color;
+                return (
+                  <button
+                    key={grp.key}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setActiveGroup(selected ? "all" : grp.key)}
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors ${
+                      selected
+                        ? "border-accent/35 bg-accent-soft font-semibold text-accent-fg"
+                        : "border-line bg-surface font-medium text-ink-2 hover:bg-subtle hover:text-ink"
+                    }`}
+                  >
+                    <span className="h-2 w-2 rounded-full" style={{ background: dotColor }} />
+                    <span>{grp.label}</span>
+                    <span className="tabular-nums opacity-75">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {topicsLoading ? (
+            <div role="status" aria-label="正在加载主题广场" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 motion-safe:animate-pulse">
+              {[0, 1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="space-y-4 rounded-xl border border-line bg-surface p-4">
+                  <div className="flex items-center gap-3">
+                    <div className="h-8 w-8 rounded bg-subtle" />
+                    <div className="flex-1 space-y-2">
+                      <div className="h-4 w-1/2 rounded bg-line/70" />
+                      <div className="h-3 w-1/3 rounded bg-subtle" />
+                    </div>
+                  </div>
+                  <div className="space-y-2 border-t border-line/60 pt-3">
+                    <div className="h-3.5 w-full rounded bg-subtle" />
+                    <div className="h-3.5 w-4/5 rounded bg-subtle" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : topicsError ? (
+            <div role="alert" className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface py-14 text-sm text-ink-2">
+              <span>主题广场暂时无法加载</span>
+              <button
+                type="button"
+                onClick={() => setTopicsRetry((n) => n + 1)}
+                className="inline-flex items-center gap-1.5 font-medium text-accent-fg hover:underline"
+              >
+                <RefreshCw size={14} />重试
+              </button>
+            </div>
+          ) : visibleGroups.length === 0 ? (
+            <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-surface py-14 text-sm text-ink-3">
+              <p role="status">{topicsFiltered ? "没有找到匹配的主题或方向" : "近 30 天暂无聚合主题"}</p>
+              {topicsFiltered ? (
+                <button
+                  type="button"
+                  onClick={() => { setTopicQuery(""); setActiveGroup("all"); }}
+                  className="font-medium text-accent-fg hover:underline"
+                >
+                  重置筛选
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setMode("graph")}
+                  className="font-medium text-accent-fg hover:underline"
+                >
+                  切换到关系图谱
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-8">
+              {visibleGroups.map((grp) => {
+                const dotColor = category({ group: grp.key }).color;
+                return (
+                  <section key={grp.key} aria-label={grp.label}>
+                    <div className="mb-3.5 flex items-center justify-between gap-2">
+                      <h2 className="flex items-center gap-2 text-base font-bold text-ink">
+                        <span className="h-2.5 w-2.5 rounded-full" style={{ background: dotColor }} />
+                        <span>{grp.label}</span>
+                        <span className="text-xs font-normal tabular-nums text-ink-3">{grp.items.length}</span>
+                      </h2>
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                      {grp.items.map((item) => (
+                        <article
+                          key={item.name}
+                          className="group relative flex flex-col justify-between rounded-xl border border-line bg-surface p-4 shadow-card transition-colors hover:border-accent/40 hover:bg-subtle/40"
+                        >
+                          <div>
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <Mark node={item} size={32} />
+                                <div className="min-w-0">
+                                  <h3 className="truncate text-[15px] font-semibold text-ink group-hover:text-accent-fg">
+                                    <Link
+                                      href={`/entities/${encodeURIComponent(item.name)}`}
+                                      className="after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-accent"
+                                    >
+                                      {item.name}
+                                    </Link>
+                                  </h3>
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-3">
+                                    <span className="font-medium tabular-nums text-ink-2">{item.event_count} 起动态</span>
+                                    {item.discourse_count > 0 && <span className="tabular-nums">· {item.discourse_count} 热议</span>}
+                                    {item.repo_count > 0 && <span className="tabular-nums">· {item.repo_count} 开源</span>}
+                                  </div>
+                                </div>
+                              </div>
+                              <time
+                                dateTime={item.latest_at}
+                                className="shrink-0 text-xs tabular-nums text-ink-3"
+                              >
+                                {formatRelativeTime(item.latest_at)}
+                              </time>
+                            </div>
+
+                            {item.latest_title && (
+                              <div className="relative z-10 mt-3 border-t border-line/70 pt-2.5">
+                                <Link
+                                  href={`/events/${item.latest_event_id}`}
+                                  className="line-clamp-2 block break-words text-[13px] leading-5 text-ink-2 transition-colors hover:text-accent-fg"
+                                >
+                                  {item.latest_title}
+                                </Link>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="mt-3 flex items-center justify-between text-[11px] text-ink-3">
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Flame size={11} className="text-amber-500" />
+                              峰值热度 {Math.round(item.max_heat)}
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 font-medium text-accent-fg opacity-80 transition-opacity group-hover:opacity-100">
+                              实体档案 <ArrowUpRight size={12} />
+                            </span>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          )}
         </div>
-      )}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:grid-rows-[minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_348px] xl:gap-8">
+      ) : (
+        <>
+          {failed && (
+            <div role="alert" className="mb-3 flex items-center gap-3 text-sm text-ink-2">
+              图谱更新失败，已保留原数据。
+              <button type="button" className="text-accent-fg" onClick={() => void changeWindow(failed)}>重试</button>
+            </div>
+          )}
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:grid-rows-[minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_348px] xl:gap-8">
         <section aria-label="实体关系图" aria-busy={pending !== null}
           className={`relative flex min-w-0 flex-col overflow-hidden rounded-lg border border-line bg-[#f9fbff] dark:bg-[#191c23] lg:h-full ${expanded ? "h-[calc(100dvh-10rem)] min-h-[360px]" : "h-[520px] sm:h-[610px]"}`}>
           <div className="absolute inset-0 opacity-50 [background-image:radial-gradient(rgb(var(--border-strong))_0.8px,transparent_1px)] [background-size:18px_18px]" />
@@ -473,7 +835,9 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
             </section>
           </aside>
         )}
-      </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

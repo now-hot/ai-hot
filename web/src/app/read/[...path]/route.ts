@@ -7,6 +7,27 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
   const { path } = await params;
   const endpoint = path.map(encodeURIComponent).join("/");
+  // The guest JSON projection cannot decode RSS or a skill archive.
+  if (/^v1\/agent(?:\/(?:latest|featured|hot|search|edition|daily|weekly|monthly|rss\.xml|skill\.zip|events\/[a-f0-9-]{36}))?$/.test(endpoint)) {
+    try {
+      const response = await fetch(serverBackendUrl() + "/api/" + endpoint + request.nextUrl.search, {
+        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) {
+        const status = response.status >= 500 ? 503 : response.status;
+        const detail = status === 404 ? "未找到公开新闻事件" : status === 422 ? "请检查查询参数" : "请求失败";
+        return Response.json({ detail }, { status });
+      }
+      const headers = new Headers({ "X-Content-Type-Options": "nosniff" });
+      for (const name of ["content-type", "content-disposition", "cache-control"]) {
+        const value = response.headers.get(name);
+        if (value) headers.set(name, value);
+      }
+      return new Response(response.body, { headers });
+    } catch {
+      return Response.json({ detail: "新闻服务暂时不可用" }, { status: 503 });
+    }
+  }
   const data = await serverFetchJson(`/api/${endpoint}${request.nextUrl.search}`);
   return data === null ? new Response(null, { status: 404 }) : Response.json(data);
 }
