@@ -147,9 +147,9 @@ export function PersonalAISettings() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl pb-10">
+    <div className="page-panel mobile-sheet mx-auto max-w-3xl px-4 pb-8 pt-3.5 max-sm:-my-3 max-sm:border-t-0 sm:px-8 sm:pt-6">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-5">
-        <h1 className="text-2xl font-bold text-ink">个人 AI</h1>
+        <h1 className="section-title">个人 AI</h1>
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-[13px] text-ink-2">
           <span className={`h-2 w-2 shrink-0 rounded-full ${active ? "bg-emerald-500" : "bg-line-strong"}`} />
           <span className="min-w-0 break-all">{active ? `当前模型：${active.model}` : "未配置"}</span>

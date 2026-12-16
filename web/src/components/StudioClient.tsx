@@ -1662,11 +1662,11 @@ export function StudioClient({
 
   return (
     <div className={tab === "compose"
-      ? "-my-6 flex h-[calc(100dvh-101px)] min-h-[420px] flex-col pb-2 sm:-my-8 sm:pb-4 lg:-my-9 lg:h-[calc(100dvh-72px)] lg:pb-5"
+      ? "-my-6 flex h-[calc(100dvh-101px)] min-h-[420px] flex-col pb-2 max-sm:-mx-4 max-sm:bg-surface max-sm:px-4 sm:-my-8 sm:pb-4 lg:-my-9 lg:h-[calc(100dvh-72px)] lg:pb-5"
       : "space-y-5"}>
       <header className={`shrink-0 flex-wrap items-center justify-between gap-2 py-2.5 sm:py-4 lg:py-5 ${workbench ? "flex" : "hidden"}`}>
         <div className="flex min-w-0 items-center gap-4">
-          <h1 className="text-xl font-bold text-ink sm:text-2xl">发帖工坊</h1>
+          <h1 className="section-title">发帖工坊</h1>
           {tab === "compose" && (
             <span className="hidden items-center gap-2 border-l border-line pl-4 text-xs text-ink-2 md:inline-flex">
               {effectiveAiReady
@@ -1791,7 +1791,7 @@ export function StudioClient({
               )}
             </nav>
           )}
-          <div className={`grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] md:overflow-hidden md:rounded-xl md:border md:border-line ${
+          <div className={`grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] bg-surface sm:shadow-card md:overflow-hidden md:rounded-[14px] md:border md:border-line ${
             workbench ? "md:grid-cols-[minmax(275px,36%)_minmax(0,1fr)] min-[1152px]:grid-cols-[27%_minmax(0,1fr)_24%]" : "grid-cols-1"
           }`}>
             <section aria-label="素材库" className={`min-h-0 min-w-0 flex-col md:border-r md:border-line ${

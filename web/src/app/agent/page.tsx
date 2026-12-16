@@ -131,10 +131,10 @@ export default function AgentPage() {
   const prompt = origin ? `请从 ${origin}${base}/skill.zip 下载 now-aihot Skill，检查包内的 now-aihot/SKILL.md，确认站点为 ${origin} 后安装到当前客户端的 skills 目录。如有同名 Skill，请先询问我。完成后查询最近 24 小时的 AI 热点，附时间范围和来源。` : "";
 
   return (
-    <>
-      <header className="page-heading">
+    <div className="page-panel mobile-sheet px-4 pb-4 pt-3.5 max-sm:-my-3 max-sm:border-t-0 sm:px-6 sm:pt-5 lg:px-8">
+      <header className="page-heading gap-3 pb-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <h1 className="text-[26px] font-bold leading-tight">Agent 接入</h1>
+          <h1 className="section-title">Agent 接入</h1>
           <a href={base} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[13px] text-accent-fg hover:underline">
             接口文档 <ArrowUpRight size={15} />
           </a>
@@ -150,7 +150,7 @@ export default function AgentPage() {
       <div role="group" aria-label="内容类型" className="flex justify-between gap-1 border-b border-line sm:justify-start sm:gap-7">
         {views.map(([key, name, Icon]) => (
           <button type="button" key={key} aria-pressed={view === key} onClick={() => setView(key)}
-            className={`flex h-14 items-center gap-1.5 border-b-2 px-0.5 text-sm font-medium transition-colors hover:text-accent-fg ${view === key ? "border-accent text-accent-fg" : "border-transparent text-ink-2"}`}>
+            className={`flex h-12 items-center gap-1.5 border-b-2 px-0.5 text-sm font-medium transition-colors hover:text-accent-fg ${view === key ? "border-accent text-accent-fg" : "border-transparent text-ink-2"}`}>
             <Icon size={16} className="max-[419px]:hidden" />{name}
           </button>
         ))}
@@ -232,6 +232,6 @@ export default function AgentPage() {
           </div>
         </section>
       </div>
-    </>
+    </div>
   );
 }

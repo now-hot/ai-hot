@@ -375,22 +375,20 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
         mode === "graph"
           ? expanded
             ? "fixed inset-0 z-50 flex flex-col overflow-y-auto bg-canvas p-4 sm:p-7"
-            : "flex flex-col lg:h-[calc(100dvh-9rem)] lg:min-h-[610px]"
+            : "flex flex-col lg:h-[calc(100dvh-120px)] lg:min-h-[550px]"
           : "flex flex-col"
       }
     >
-      <div className="mb-5 flex shrink-0 flex-wrap items-center justify-between gap-4">
+      <div className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <h1 className="text-2xl font-bold text-ink">主题与图谱</h1>
-          <div role="tablist" aria-label="视图模式" className="inline-flex shrink-0 rounded-lg border border-line bg-subtle p-0.5">
+          <h1 className="section-title">主题与图谱</h1>
+          <div role="tablist" aria-label="视图模式" className="section-tabs shrink-0 bg-surface/70">
             <button
               type="button"
               role="tab"
               aria-selected={mode === "topics"}
               onClick={() => { setExpanded(false); setMode("topics"); }}
-              className={`inline-flex h-[30px] items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
-                mode === "topics" ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"
-              }`}
+              className="aria-selected:bg-accent-soft aria-selected:font-semibold aria-selected:text-accent-fg"
             >
               <LayoutGrid size={13} />
               主题广场
@@ -400,9 +398,7 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
               role="tab"
               aria-selected={mode === "graph"}
               onClick={() => setMode("graph")}
-              className={`inline-flex h-[30px] items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
-                mode === "graph" ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"
-              }`}
+              className="aria-selected:bg-accent-soft aria-selected:font-semibold aria-selected:text-accent-fg"
             >
               <Network size={13} />
               关系图谱
@@ -491,12 +487,12 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
       {mode === "topics" ? (
         <div className="space-y-6 pb-8">
           {topicsData && topicsData.groups.length > 0 && (
-            <div role="group" aria-label="主题分类筛选" className="flex flex-wrap items-center gap-2 border-b border-line pb-4">
+            <div role="group" aria-label="主题分类筛选" className="flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:border-b sm:border-line sm:pb-4">
               <button
                 type="button"
                 aria-pressed={activeGroup === "all"}
                 onClick={() => setActiveGroup("all")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors ${
+                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[13px] transition-colors ${
                   activeGroup === "all"
                     ? "border-accent/35 bg-accent-soft font-semibold text-accent-fg"
                     : "border-line bg-surface font-medium text-ink-2 hover:bg-subtle hover:text-ink"
@@ -515,7 +511,7 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
                     type="button"
                     aria-pressed={selected}
                     onClick={() => setActiveGroup(selected ? "all" : grp.key)}
-                    className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors ${
+                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[13px] transition-colors ${
                       selected
                         ? "border-accent/35 bg-accent-soft font-semibold text-accent-fg"
                         : "border-line bg-surface font-medium text-ink-2 hover:bg-subtle hover:text-ink"
@@ -597,7 +593,7 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
                       {grp.items.map((item) => (
                         <article
                           key={item.name}
-                          className="group relative flex flex-col justify-between rounded-xl border border-line bg-surface p-4 shadow-card transition-colors hover:border-accent/40 hover:bg-subtle/40"
+                          className="page-panel group relative flex flex-col justify-between p-4 transition-colors hover:border-accent/40 hover:bg-surface-hover sm:p-5"
                         >
                           <div>
                             <div className="flex items-start justify-between gap-3">

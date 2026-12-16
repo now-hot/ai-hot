@@ -17,9 +17,12 @@ function Discussion({ post }: { post: DiscoursePost }) {
     || (post.excerpt_zh && post.excerpt_zh !== post.excerpt)
     || post.top_comments.some(c => c.text_zh && c.text_zh !== c.text);
   const topic = post.source_slug === "xbangdan-topics";
+  const rawHeading = (!original && post.title_zh) || post.title;
+  const heading = rawHeading.replace(/\s+https?:\/\/.*$/is, "").trim() || rawHeading;
+  const excerpt = (original && post.excerpt) || post.excerpt_zh || post.excerpt;
 
   return (
-    <article className="min-w-0 space-y-4 break-words pb-6">
+    <article className="min-w-0 space-y-4 pb-6 [overflow-wrap:anywhere] lg:space-y-5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-ink-3">
         <span className="hidden font-medium text-accent-fg lg:block">{post.source_name}</span>
         {post.author && <span className="break-all">@{post.author}</span>}
@@ -32,13 +35,13 @@ function Discussion({ post }: { post: DiscoursePost }) {
           </button>
         )}
       </div>
-      <h2 className={`text-lg font-bold leading-snug text-ink sm:text-xl ${original && post.title_zh !== post.title ? "" : "hidden lg:block"}`}>
+      <h2 className={`font-editorial text-lg font-bold leading-snug tracking-tight text-ink sm:text-2xl sm:leading-[1.45] ${original && post.title_zh !== post.title ? "" : "hidden lg:block"}`}>
         <a href={post.canonical_url} target="_blank" rel="noreferrer" className="hover:text-accent-fg">
-          {(!original && post.title_zh) || post.title}
+          {heading}
         </a>
       </h2>
-      {(post.excerpt_zh || post.excerpt) && (
-        <p className="whitespace-pre-line text-sm leading-7 text-ink-2">{(original && post.excerpt) || post.excerpt_zh || post.excerpt}</p>
+      {excerpt && excerpt.trim() !== heading.trim() && (
+        <p className="whitespace-pre-line text-[15px] leading-[1.9] text-ink-2 sm:text-base">{excerpt}</p>
       )}
       {post.entities.length > 0 && (
         <div className="flex flex-wrap gap-x-3 gap-y-2 text-xs text-ink-3">
@@ -75,7 +78,7 @@ function Discussion({ post }: { post: DiscoursePost }) {
                   {c.stance && <span className={`rounded border px-1.5 py-0.5 text-[11px] ${STANCE_META[c.stance] || STANCE_META["社区观点"]}`}>{c.stance}</span>}
                   {!!c.replies && <span className="ml-auto text-ink-3">{c.replies} 回复</span>}
                 </div>
-                <p className="whitespace-pre-line text-[13px] leading-6 text-ink-2">{(original && c.text) || c.text_zh || c.text}</p>
+                <p className="whitespace-pre-line text-sm leading-7 text-ink-2">{(original && c.text) || c.text_zh || c.text}</p>
               </div>
             ))}
           </div>
@@ -145,14 +148,14 @@ export function DiscourseClient({ initialData }: { initialData: DiscourseRespons
   }, [query, revision, data]);
 
   return (
-    <div className="flex flex-col lg:h-[calc(100dvh-9rem)] lg:min-h-[540px]">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+    <div className="flex min-w-0 flex-col max-sm:-my-3 lg:h-[calc(100dvh-120px)] lg:min-h-[520px]">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 max-sm:-mx-4 max-sm:mb-0 max-sm:bg-surface max-sm:px-4 max-sm:py-3.5">
         <div className="flex items-baseline gap-4">
-          <h1 className="text-2xl font-bold text-ink">社区热议</h1>
+          <h1 className="section-title">社区热议</h1>
           {data && <span className="text-xs tabular-nums text-ink-3">已载入 {posts.length} 条讨论</span>}
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
-          <label className="relative w-full sm:w-48">
+          <label className="relative w-full sm:w-52 xl:w-64">
             <Search size={16} className="pointer-events-none absolute left-3 top-2.5 text-ink-3" />
             <input type="search" aria-label="搜索讨论" value={q} maxLength={160} onChange={e => setQ(e.target.value)}
               placeholder="搜索讨论、模型或工具" className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-2 text-[13px] placeholder:text-ink-3" />
@@ -162,10 +165,10 @@ export function DiscourseClient({ initialData }: { initialData: DiscourseRespons
             <option value="">全部社区</option>
             {data?.sources.map(src => <option key={src.slug} value={src.slug}>{src.name} · {src.total_items}</option>)}
           </select>
-          <div role="group" aria-label="排序" className="flex shrink-0 rounded-lg border border-line bg-subtle p-0.5">
+          <div role="group" aria-label="排序" className="section-tabs shrink-0">
             {([["hot", "热门"], ["recent", "最新"]] as const).map(([value, label]) => (
               <button type="button" key={value} onClick={() => setSort(value)} aria-pressed={sort === value}
-                className={`h-[30px] rounded-md px-3 text-xs font-medium sm:px-4 ${sort === value ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"}`}>
+                className="sm:px-4">
                 {label}
               </button>
             ))}
@@ -186,21 +189,21 @@ export function DiscourseClient({ initialData }: { initialData: DiscourseRespons
         </div>
       )}
       {current && (
-        <div aria-busy={loading} className="grid min-h-0 flex-1 grid-cols-1 border-t border-line lg:grid-cols-[43%_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
-          <div ref={list} className="min-w-0 divide-y divide-line lg:overflow-y-auto lg:border-r lg:border-line">
+        <div aria-busy={loading} className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(380px,37%)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:gap-4 xl:gap-5">
+          <div ref={list} className="page-panel mobile-sheet divide-y divide-line lg:overflow-y-auto lg:overscroll-contain">
             {posts.map((post, index) => {
               const active = post.id === current.id;
               const expanded = post.id === selected;
               return (
                 <div key={post.id}>
                   <button type="button" onClick={() => setSelected(expanded && !window.matchMedia("(min-width:1024px)").matches ? null : post.id)}
-                    aria-pressed={active} className={`group flex w-full items-start gap-3 border-l-[3px] py-4 pl-1 pr-1 text-left transition-colors hover:bg-subtle lg:gap-4 lg:px-4 ${active ? "border-transparent lg:border-accent lg:bg-accent-soft" : "border-transparent"}`}>
-                    <span className={`mt-0.5 text-[13px] font-semibold tabular-nums ${sort === "hot" && index < 3 ? "text-accent-fg" : "text-ink-3"}`}>
+                    aria-pressed={active} className={`group flex w-full items-start gap-3 border-l-[3px] py-4 pl-3 pr-4 text-left transition-colors hover:bg-surface-hover lg:gap-3 lg:px-4 ${active ? "border-transparent lg:border-accent lg:bg-accent-soft" : "border-transparent"}`}>
+                    <span className={`brand-type mt-0.5 text-[14px] tabular-nums ${sort === "hot" && index < 3 ? "text-orange-700 dark:text-orange-300" : "text-ink-3"}`}>
                       {String(index + 1).padStart(2, "0")}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className={`break-words text-[15px] font-semibold leading-[22px] text-ink group-hover:text-accent-fg ${expanded ? "block lg:line-clamp-2" : "line-clamp-2"}`}>
-                        {post.title_zh || post.title}
+                      <span className={`text-[16px] font-semibold leading-6 text-ink [overflow-wrap:anywhere] group-hover:text-accent-fg ${active ? "lg:text-accent-fg" : ""} ${expanded ? "block lg:line-clamp-2" : "line-clamp-2"}`}>
+                        {(post.title_zh || post.title).replace(/\s+https?:\/\/.*$/is, "").trim() || post.title_zh || post.title}
                       </span>
                       <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-ink-3">
                         <span className="truncate text-ink-2">{post.source_name}</span>
@@ -215,12 +218,12 @@ export function DiscourseClient({ initialData }: { initialData: DiscourseRespons
                     </span>
                     <ChevronDown size={16} className={`mt-1 shrink-0 text-ink-3 lg:hidden ${expanded ? "rotate-180" : ""}`} />
                   </button>
-                  {expanded && <div className="lg:hidden"><Discussion post={post} /></div>}
+                  {expanded && <div className="px-4 lg:hidden"><Discussion post={post} /></div>}
                 </div>
               );
             })}
           </div>
-          <div key={current.id} className="hidden min-w-0 overflow-y-auto pl-7 pr-3 pt-5 lg:block xl:pl-9">
+          <div key={current.id} className="page-panel hidden overflow-y-auto overscroll-contain px-7 pt-6 lg:block xl:px-10 xl:pt-8">
             <Discussion post={current} />
           </div>
         </div>

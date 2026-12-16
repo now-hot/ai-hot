@@ -270,11 +270,11 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
   }
 
   return (
-    <div className="space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-line pb-5">
+    <div className="page-panel mobile-sheet space-y-4 px-4 pb-7 pt-3.5 max-sm:-my-3 max-sm:border-t-0 sm:space-y-5 sm:px-6 sm:pt-5 lg:px-8">
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line pb-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <h1 className="text-2xl font-bold text-ink">情报简报</h1>
-          <div role="group" aria-label="简报类型" className="flex rounded-lg border border-line bg-subtle p-0.5 text-[13px]">
+          <h1 className="section-title">情报简报</h1>
+          <div role="group" aria-label="简报类型" className="section-tabs">
             {([["公开日报", Newspaper], ["我的简报", FileText]] as const).map(([label, Icon], i) => (
               <button type="button" key={label} aria-pressed={showEditions === (i === 0)}
                 disabled={!showEditions && (!!generating || archiving)}
@@ -285,8 +285,7 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
                   setNotice(null);
                   setSourceMode(false);
                 }}
-                className={"inline-flex h-8 items-center gap-1.5 rounded-md px-3 font-medium " +
-                  (showEditions === (i === 0) ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink disabled:opacity-50")}>
+                className="disabled:opacity-50">
                 <Icon size={15} />{label}
               </button>
             ))}
@@ -391,7 +390,7 @@ export function DigestClient({ initialDigests }: { initialDigests: DigestRecord[
               </>
             )}
           </aside>
-          <section aria-label="简报正文" className="min-w-0 max-w-[920px]">
+          <section aria-label="简报正文" className="min-w-0 max-w-[880px] [overflow-wrap:anywhere]">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-xl font-bold leading-8 text-ink">{activeDigest.title}</h2>
               <div className="flex flex-wrap items-center gap-1">

@@ -23,8 +23,8 @@ const config: Config = {
       },
       boxShadow: {
         action: "var(--shadow-action)",
-        card: "rgb(var(--shadow-card) / <alpha-value>)",
-        elevated: "rgb(var(--shadow-elevated) / <alpha-value>)",
+        card: "var(--shadow-card)",
+        elevated: "var(--shadow-elevated)",
       },
     },
   },

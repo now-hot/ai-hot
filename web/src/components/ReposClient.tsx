@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { PageLink as Link } from "@/components/PageNavigation";
 import {
   ArrowRight, ArrowUpRight, Check, ChevronDown, Copy, GitFork, LoaderCircle, PenLine,
-  RefreshCw, Search, Star, Terminal, TrendingUp,
+  RefreshCw, Search, Star, Tag, Terminal, TrendingUp,
 } from "lucide-react";
 import { apiFetch, formatCompactNumber, formatRelativeTime } from "@/lib/api";
 import type { DeepRepoItem, DeepReposResponse } from "@/lib/types";
@@ -14,7 +14,7 @@ const languages: Record<string, string> = {
   Rust: "#ce704c", "C++": "#ec5990", "Jupyter Notebook": "#da5b0b", Java: "#b07219",
 };
 const kinds = [["all", "全部项目"], ["trending", "热门项目"], ["release", "版本追踪"]] as const;
-const columns = "grid grid-cols-[26px_minmax(0,1fr)_20px] items-center gap-x-2 sm:gap-x-4 md:grid-cols-[36px_minmax(0,1fr)_100px_78px_96px_20px] lg:grid-cols-[36px_minmax(0,1fr)_135px_90px_84px_106px_24px]";
+const columns = "grid grid-cols-[26px_minmax(0,1fr)_20px] items-center gap-x-2 px-3 sm:gap-x-4 sm:px-5 md:grid-cols-[36px_minmax(0,1fr)_100px_78px_96px_20px] lg:grid-cols-[36px_minmax(0,1fr)_135px_90px_84px_106px_24px]";
 
 function RepoDetails({ repo }: { repo: DeepRepoItem }) {
   const [copied, setCopied] = useState<"done" | "error" | null>(null);
@@ -34,8 +34,8 @@ function RepoDetails({ repo }: { repo: DeepRepoItem }) {
   }
 
   return (
-    <div className="mb-5 ml-[34px] space-y-4 break-words pr-1 text-[13px] leading-relaxed text-ink-2 sm:ml-[42px] md:ml-[52px] md:pr-8">
-      {repo.readme_overview_zh && repo.readme_overview_zh !== repo.about_zh && <p>{repo.readme_overview_zh}</p>}
+    <div className="mb-5 space-y-4 px-4 text-sm leading-7 text-ink-2 [overflow-wrap:anywhere] sm:ml-[42px] sm:px-5 md:ml-[52px] md:pr-14">
+      {repo.readme_overview_zh && repo.readme_overview_zh !== repo.about_zh && <p>{repo.readme_overview_zh.replace(/\[[^\]]+\]:\s*https?:\/\/\S+/g, "").trim()}</p>}
       {[
         { title: "项目亮点", items: repo.feature_highlights_zh },
         { title: "版本更新", items: repo.release_highlights_zh },
@@ -133,6 +133,7 @@ export function ReposClient({ initialData }: { initialData: DeepReposResponse | 
   }, [query, revision, data]);
 
   const repos = [...(data?.repos ?? [])];
+  if (sort === "growth") repos.sort((a, b) => b.stars_today - a.stars_today);
   if (sort === "stars") repos.sort((a, b) => b.stars - a.stars);
   if (sort === "recent") repos.sort((a, b) => Date.parse(b.last_activity_at) - Date.parse(a.last_activity_at));
   const peak = Math.max(1, ...repos.map(r => r.stars_today));
@@ -140,41 +141,41 @@ export function ReposClient({ initialData }: { initialData: DeepReposResponse | 
   const reset = () => { setQ(""); setKind("all"); setLanguage(""); };
 
   return (
-    <section>
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+    <section className="page-panel mobile-sheet overflow-hidden max-sm:-my-3 max-sm:border-t-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 pb-3 pt-3.5 sm:px-6 sm:py-5">
         <div className="flex items-baseline gap-4">
-          <h1 className="text-2xl font-bold text-ink">开源热榜</h1>
+          <h1 className="section-title">开源热榜</h1>
           {data && <span className="text-xs tabular-nums text-ink-3">{repos.length < data.total && `已显示 ${repos.length} / `}{data.total} 个项目</span>}
         </div>
-        <div role="group" aria-label="项目类型" className="flex w-full rounded-lg border border-line bg-subtle p-0.5 sm:w-auto">
+        <div role="group" aria-label="项目类型" className="section-tabs w-full sm:w-auto">
           {kinds.map(([value, label]) => (
-            <button type="button" key={value} aria-pressed={value === kind} onClick={() => { setKind(value); setLanguage(""); }}
-              className={`h-[30px] flex-1 whitespace-nowrap rounded-md px-2 text-xs font-medium sm:px-4 ${kind === value ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"}`}>
+            <button type="button" key={value} aria-pressed={value === kind} onClick={() => { setKind(value); setLanguage(""); if (value === "release") setSort("recent"); else if (kind === "release") setSort("growth"); }}
+              className="flex-1 max-[360px]:px-1">
               {label}
             </button>
           ))}
         </div>
       </div>
-      <div className="mb-4 flex flex-wrap items-center gap-2 sm:gap-3">
+      <div className="flex flex-wrap items-center gap-2 px-4 pb-4 sm:gap-3 sm:px-6 sm:pb-5">
         <label className="relative w-full sm:w-auto sm:min-w-48 sm:flex-1 lg:max-w-md">
           <Search className="pointer-events-none absolute left-3 top-2.5 text-ink-3" size={16} />
           <input type="search" value={q} maxLength={120} onChange={e => setQ(e.target.value)} aria-label="搜索仓库"
-            placeholder="搜索仓库、技术或标签" className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-2 text-[13px] placeholder:text-ink-3" />
+            placeholder="搜索仓库、技术或标签" className="h-9 w-full rounded-lg border border-line bg-subtle pl-9 pr-2 text-[13px] placeholder:text-ink-3 focus:bg-surface" />
         </label>
         <select aria-label="编程语言" value={language} onChange={e => setLanguage(e.target.value)}
-          className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 text-xs text-ink-2 sm:max-w-40">
+          className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 text-[13px] text-ink-2 sm:max-w-40">
           <option value="">全部语言</option>
           {data?.languages.map(lang => <option key={lang} value={lang}>{lang}</option>)}
         </select>
-        <select aria-label="项目排序" value={sort} onChange={e => setSort(e.target.value)}
-          className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 text-xs text-ink-2 sm:max-w-32 lg:ml-auto">
-          <option value="growth">日增优先</option><option value="stars">星标总数</option><option value="recent">最近更新</option>
+        <select hidden={kind === "release"} aria-label="项目排序" value={sort} onChange={e => setSort(e.target.value)}
+          className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 text-[13px] text-ink-2 sm:max-w-32 lg:ml-auto">
+          {kind !== "release" && <><option value="growth">日增优先</option><option value="stars">星标总数</option></>}<option value="recent">最近更新</option>
         </select>
         <button type="button" className="tool-button" title="刷新热榜" aria-label="刷新热榜" disabled={loading} onClick={() => setRevision(v => v + 1)}>
           {loading ? <LoaderCircle size={16} className="animate-spin" /> : <RefreshCw size={16} />}
         </button>
       </div>
-      {failed && <div className="flex items-center gap-3 py-3 text-sm text-ink-2" role="alert">
+      {failed && <div className="flex items-center gap-3 px-4 py-3 text-sm text-ink-2 sm:px-6" role="alert">
         {data ? "更新失败，仍显示上次结果。" : "热榜暂时无法加载。"}
         <button type="button" className="text-accent-fg" onClick={() => setRevision(v => v + 1)}>重试</button>
       </div>}
@@ -182,13 +183,32 @@ export function ReposClient({ initialData }: { initialData: DeepReposResponse | 
         <div className={`${columns} border-y border-line bg-subtle py-2 text-right text-xs text-ink-3`}>
           <span className="text-center">#</span>
           <span className="text-left">仓库</span>
-          <span className="hidden text-left lg:block">语言</span>
-          <span className="hidden md:block">星标</span>
-          <span className="hidden md:block">Fork</span>
-          <span className="hidden md:block">单日新增星标</span>
+          {kind === "release" ? (
+            <span className="hidden md:col-span-3 md:block lg:col-span-4">最近版本与更新时间</span>
+          ) : (
+            <>
+              <span className="hidden text-left lg:block">语言</span>
+              <span className="hidden md:block">星标</span>
+              <span className="hidden md:block">Fork</span>
+              <span className="hidden md:block">{kind === "all" ? "日增 / 更新" : "单日新增星标"}</span>
+            </>
+          )}
         </div>
         {repos.map((r, index) => {
           const expanded = open === r.repo;
+          const versionRow = r.kind === "release" && (kind === "release" || !(r.stars || r.forks || r.stars_today));
+          const description = (r.about_zh || r.title_zh)
+            .replace(/\[[^\]]+\]:\s*https?:\/\/\S+/g, "")
+            .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+            .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, "$1")
+            .trim();
+          const preview = r.kind === "release" && r.release_highlights_zh[0] ? r.release_highlights_zh[0] : description;
+          const version = r.kind === "release" && (
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-accent-fg">
+              <Tag size={13} className="shrink-0" />
+              <span className="break-all">{r.latest_tag || "版本更新"}</span>
+            </span>
+          );
           const languageLabel = r.language && (
             <span className="flex min-w-0 items-center gap-1.5 text-xs text-ink-2">
               <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: languages[r.language] || "rgb(var(--text-3))" }} />
@@ -196,29 +216,37 @@ export function ReposClient({ initialData }: { initialData: DeepReposResponse | 
             </span>
           );
           return (
-            <article key={r.repo} className="border-b border-line">
+            <article key={r.repo} className="border-b border-line last:border-b-0">
               <button type="button" aria-expanded={expanded} aria-label={`${r.repo} 项目详情`}
                 onClick={() => setOpen(expanded ? null : r.repo)}
-                className={`${columns} group w-full py-4 text-left tabular-nums transition-colors hover:bg-subtle`}>
-                <span className={`text-center text-sm font-semibold ${index < 3 ? "text-accent-fg" : "text-ink-3"}`}>
+                className={`${columns} group w-full py-4 text-left tabular-nums transition-colors hover:bg-surface-hover aria-expanded:bg-surface-hover`}>
+                <span className={`brand-type text-center text-[15px] ${index < 3 && sort === "growth" ? "text-orange-700 dark:text-orange-300" : "text-ink-3"}`}>
                   {String(index + 1).padStart(2, "0")}
                 </span>
                 <span className="min-w-0">
                   <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="break-all text-[15px] font-semibold text-ink group-hover:text-accent-fg">
+                    <span className="break-all text-[16px] font-semibold text-ink group-hover:text-accent-fg">
                       <span className="font-normal text-ink-2">{r.repo.slice(0, r.repo.lastIndexOf("/") + 1)}</span>{r.repo.slice(r.repo.lastIndexOf("/") + 1)}
                     </span>
-                    {r.kind === "release" && <span className="break-all text-xs font-medium text-emerald-700 dark:text-emerald-300">{r.latest_tag || "版本更新"}</span>}
+                    {!versionRow && version}
                   </span>
-                  <span className={`mt-1 break-words text-[13px] leading-5 text-ink-2 ${expanded ? "block" : "line-clamp-2 md:line-clamp-1"}`}>{r.about_zh || r.title_zh}</span>
-                  <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3 lg:hidden">
+                  <span className={`mt-1 text-[13px] leading-[1.65] text-ink-2 [overflow-wrap:anywhere] ${expanded ? "block" : "line-clamp-2 md:line-clamp-1"}`}>{expanded ? description : preview}</span>
+                  <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3 empty:hidden lg:hidden">
+                    {versionRow && <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 md:hidden">{version}<time dateTime={r.last_activity_at}>{formatRelativeTime(r.last_activity_at)}</time></span>}
                     {languageLabel}
                     {r.stars > 0 && <span className="inline-flex items-center gap-1 md:hidden"><Star size={13} />{formatCompactNumber(r.stars)}</span>}
                     {r.forks > 0 && <span className="inline-flex items-center gap-1 md:hidden"><GitFork size={13} />{formatCompactNumber(r.forks)}</span>}
                     {r.stars_today > 0 && <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300 md:hidden"><TrendingUp size={13} />+{r.stars_today}/天</span>}
                   </span>
                 </span>
-                <span className="hidden lg:block">{languageLabel || "−"}</span>
+                {versionRow ? (
+                  <span className="hidden min-w-0 items-center justify-end gap-6 md:col-span-3 md:flex lg:col-span-4">
+                    {languageLabel}
+                    {version}
+                    <time className="shrink-0 text-xs text-ink-3" dateTime={r.last_activity_at}>{formatRelativeTime(r.last_activity_at)}</time>
+                  </span>
+                ) : <>
+                <span className="hidden lg:block">{languageLabel}</span>
                 <span className="hidden items-center justify-end gap-1.5 text-[13px] text-ink-2 md:flex">
                   <Star size={14} className="text-amber-500" />{r.stars ? formatCompactNumber(r.stars) : "−"}
                 </span>
@@ -233,6 +261,7 @@ export function ReposClient({ initialData }: { initialData: DeepReposResponse | 
                     </span>
                   </> : <span className="text-ink-3">−</span>}
                 </span>
+                </>}
                 <ChevronDown size={16} className={expanded ? "rotate-180 text-accent-fg" : "text-ink-3"} />
               </button>
               {expanded && <RepoDetails repo={r} />}

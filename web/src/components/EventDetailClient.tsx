@@ -14,8 +14,8 @@ export function EventDetailClient({ initialEvent }: { initialEvent: EventDetail 
   const hasNetwork = event.entities_json.length || event.related_events?.length || event.related_repos?.length;
 
   return (
-    <div className={`mx-auto pb-12 ${hasNetwork ? "max-w-6xl" : "max-w-3xl"}`}>
-      <div className="mb-4 border-b border-line pb-4 text-[13px] font-medium text-ink-2">
+    <div className={`page-panel mobile-sheet mx-auto px-4 pb-12 max-sm:-my-3 max-sm:border-t-0 sm:px-7 lg:px-9 ${hasNetwork ? "max-w-6xl" : "max-w-[890px]"}`}>
+      <div className="sticky top-[101px] z-20 mb-3 flex h-11 items-center border-b border-line bg-surface text-[13px] font-medium text-ink-2 lg:static lg:mb-5 lg:h-14">
         {fromFeed ? (
           <button type="button" className="inline-flex items-center gap-2 hover:text-accent-fg"
             onClick={() => window.history.length > 1 ? router.back() : router.replace("/")}>

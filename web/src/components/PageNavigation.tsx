@@ -15,11 +15,11 @@ const titles: Record<string, string> = {
 export function PageSkeleton({ path }: { path: string }) {
   const section = path.split("/")[1];
   const title = titles[section] || "AI HOT";
-  const grid = section === "repos" || section === "discourse" || section === "graph";
+  const grid = section === "graph";
   return (
-    <section role="status" aria-label={`正在加载${title}`} aria-busy="true">
+    <section className="page-panel mobile-sheet px-4 py-4 sm:p-6" role="status" aria-label={`正在加载${title}`} aria-busy="true">
       <div className="flex items-center gap-3 border-b border-line pb-6">
-        <h1 className="text-[26px] font-bold leading-tight text-ink">{title}</h1>
+        <h1 className="section-title">{title}</h1>
         <span className="h-4 w-4 rounded-full border-2 border-accent/25 border-t-accent motion-safe:animate-spin" />
       </div>
       <div aria-hidden="true" className={`mt-5 motion-safe:animate-pulse ${grid ? "grid gap-4 sm:grid-cols-2 xl:grid-cols-3" : "divide-y divide-line"}`}>
@@ -44,12 +44,12 @@ export function PageNavigation({ header, children }: { header: ReactNode; childr
   return (
     <Navigation.Provider value={{ destination, show }}>
       {header}
-      <main className="site-width py-6 sm:py-8 lg:py-9">
+      <main id="main-content" tabIndex={-1} className={`site-width focus:outline-none ${pathname === "/studio" ? "py-6 sm:py-8 lg:py-9" : "py-3 sm:py-5 lg:py-6"}`}>
         {/* Keep the current page mounted so interrupted transitions preserve its state and scroll. */}
         <div inert={pending} className={pending ? "invisible" : undefined}>{children}</div>
         {pending && (
           <div className="fixed inset-x-0 bottom-0 top-[101px] z-30 overflow-hidden bg-canvas lg:top-[72px]">
-            <div className="site-width py-6 sm:py-8 lg:py-9"><PageSkeleton path={destination} /></div>
+            <div className="site-width py-3 sm:py-5 lg:py-6"><PageSkeleton path={destination} /></div>
           </div>
         )}
       </main>

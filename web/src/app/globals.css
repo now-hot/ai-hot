@@ -5,27 +5,27 @@
 @layer base {
   :root, [data-theme="light"] {
     color-scheme: light;
-    --bg: 255 255 255;
+    --bg: 244 246 249;
     --surface: 255 255 255;
-    --surface-subtle: 246 248 252;
-    --surface-hover: 248 250 254;
-    --border: 226 231 241;
-    --border-strong: 202 211 229;
-    --text: 23 28 42;
-    --text-2: 73 85 111;
-    --text-3: 102 114 139;
-    --accent: 37 99 235;
-    --accent-fg: 30 86 221;
-    --accent-soft: 237 244 255;
-    --shadow-card: 0 1px 3px rgb(21 48 97 / 0.04);
-    --shadow-elevated: 0 12px 36px rgb(26 49 88 / 0.11);
-    --shadow-action: 0 4px 12px rgb(37 99 235 / 0.19);
+    --surface-subtle: 244 246 250;
+    --surface-hover: 247 249 253;
+    --border: 226 230 237;
+    --border-strong: 197 205 218;
+    --text: 22 31 49;
+    --text-2: 66 80 103;
+    --text-3: 93 107 130;
+    --accent: 35 87 222;
+    --accent-fg: 27 77 201;
+    --accent-soft: 235 242 255;
+    --shadow-card: 0 2px 4px rgb(23 35 60 / 0.025);
+    --shadow-elevated: 0 12px 36px rgb(26 49 88 / 0.12);
+    --shadow-action: 0 2px 4px rgb(31 75 192 / 0.14);
   }
 
   .dark, [data-theme="dark"] {
     color-scheme: dark;
-    --bg: 20 22 27;
-    --surface: 26 29 36;
+    --bg: 15 18 24;
+    --surface: 24 29 39;
     --surface-subtle: 34 38 46;
     --surface-hover: 31 34 42;
     --border: 47 53 65;
@@ -33,7 +33,7 @@
     --text: 241 244 252;
     --text-2: 193 201 218;
     --text-3: 152 163 184;
-    --accent: 46 102 227;
+    --accent: 42 94 216;
     --accent-fg: 133 177 255;
     --accent-soft: 32 48 79;
     --shadow-card: 0 1px 3px rgb(0 0 0 / 0.12);
@@ -42,7 +42,7 @@
   }
 
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    font-family: "Segoe UI Variable Text", "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -50,17 +50,38 @@
   ::selection { background-color: rgb(var(--accent) / 0.16); }
   :focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 3px; }
   button, input, textarea, select { min-width: 0; }
+  button, a, summary, select { touch-action: manipulation; }
+  a, button { -webkit-tap-highlight-color: transparent; }
+  html { scroll-padding-top: 108px; }
+  @media (min-width: 1024px) { html { scroll-padding-top: 80px; } }
   button:disabled { cursor: not-allowed; }
   h1, h2, h3, p { overflow-wrap: anywhere; }
 }
 
 @layer components {
   .site-width {
-    @apply mx-auto w-full max-w-[1504px] px-4 sm:px-7 lg:px-10 xl:px-12;
+    @apply mx-auto w-full max-w-[1560px] px-4 sm:px-6 lg:px-7 xl:px-9;
   }
 
   .page-heading {
-    @apply flex flex-wrap items-center justify-between gap-4 border-b border-line pb-6;
+    @apply flex flex-wrap items-center justify-between gap-4 border-b border-line pb-5;
+  }
+
+  .page-panel {
+    @apply min-w-0 rounded-[14px] border border-line bg-surface shadow-card;
+  }
+
+  .section-title {
+    @apply flex min-w-0 items-center gap-2.5 text-[21px] font-bold leading-8 text-ink sm:text-[23px];
+    letter-spacing: -0.025em;
+  }
+
+  .section-tabs {
+    @apply inline-flex items-center gap-0.5 rounded-[10px] border border-line bg-subtle p-[3px] text-[13px] font-medium;
+  }
+
+  .section-tabs > button {
+    @apply inline-flex min-h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] px-3 text-ink-2 transition-colors hover:text-ink aria-pressed:bg-surface aria-pressed:font-semibold aria-pressed:text-accent-fg aria-pressed:shadow-sm;
   }
 
   .tool-button {
@@ -68,9 +89,31 @@
   }
 }
 
-.font-editorial { font-family: inherit; }
+.brand-type {
+  font-family: "Bahnschrift", "Avenir Next", "Segoe UI Variable Display", sans-serif;
+  font-weight: 800;
+  letter-spacing: -0.036em;
+}
+.font-editorial { font-family: "Segoe UI Variable Display", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; }
 .font-mono-num { font-variant-numeric: tabular-nums; }
-.reading-prose { font-size: 1rem; line-height: 1.88; }
+.reading-prose { font-size: 1.025rem; line-height: 1.9; }
+.reading-prose p { text-wrap: pretty; }
+
+@media (max-width: 639px) {
+  .reading-prose { font-size: 1rem; line-height: 1.82; }
+  .mobile-sheet {
+    margin-inline: -1rem;
+    border-radius: 0;
+    border-inline-width: 0;
+  }
+  @supports (-webkit-touch-callout: none) {
+    input:focus, textarea:focus, select:focus { font-size: max(16px, 1em); }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
 
 .kbd-key {
   display: inline-flex;

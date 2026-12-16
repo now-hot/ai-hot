@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
 import { usePathname } from "next/navigation";
-import { Activity, Flame, LogOut, Search, Settings2, Sparkles } from "lucide-react";
+import { Activity, LogOut, Search, Settings2, Sparkles } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { CommandPalette } from "@/components/CommandPalette";
 import { PUBLIC_SITE } from "@/lib/api";
@@ -58,14 +58,17 @@ export function Navbar() {
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-canvas/95 backdrop-blur-xl">
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-accent focus:p-3 focus:text-white">跳到主要内容</a>
+      <header className="sticky top-0 z-40 border-b border-line bg-surface/95 backdrop-blur-xl">
         <div className="site-width">
-          <div className="flex flex-wrap items-center gap-x-1 border-b border-line sm:gap-x-5 lg:h-[72px] lg:flex-nowrap xl:gap-x-10">
-            <Link href="/" className="flex h-14 shrink-0 items-center gap-2.5" aria-label={adminMode ? "AI HOT 管理员首页" : "AI HOT"}>
-              <span className="grid h-9 w-9 place-items-center rounded-[10px] bg-accent-soft text-accent-fg">
-                <Flame size={23} strokeWidth={2.1} />
-              </span>
-              <span className="text-lg font-bold text-ink min-[360px]:text-xl">AI HOT</span>
+          <div className="flex flex-wrap items-center gap-x-1 sm:gap-x-5 lg:h-[71px] lg:flex-nowrap xl:gap-x-10">
+            <Link href="/" className="flex h-14 shrink-0 items-center gap-2.5 max-[359px]:gap-1.5" aria-label={adminMode ? "AI HOT 管理员首页" : "AI HOT"}>
+              <svg viewBox="0 0 36 36" aria-hidden="true" className="h-8 w-8 text-accent max-[359px]:h-7 max-[359px]:w-7 sm:h-9 sm:w-9">
+                <rect width="36" height="36" rx="11" fill="currentColor" />
+                <path fill="white" d="M18.6 4.8c1.4 6-6.7 8.6-5.8 14.5-1.7-1.3-2.6-3.4-2.7-5.4C4.8 22.8 10.6 31 18 31s12.3-6.7 9.5-14.4c-.4 2.2-1.6 3.9-3 4.9 1.7-6.1-.6-12.3-5.9-16.7Z" />
+                <path fill="currentColor" d="M19.4 17.7c.3 3.4-4.1 5.3-4.1 8.6a3.6 3.6 0 0 0 7.2 0c0-3.5-1.1-5.6-3.1-8.6Z" />
+              </svg>
+              <span className="brand-type whitespace-nowrap text-[21px] leading-none text-ink max-[359px]:text-[18px] sm:text-[24px]">AI HOT</span>
               {adminMode && <span className="text-xs font-medium text-accent-fg">管理</span>}
             </Link>
             <nav aria-label="主导航" className="order-last flex h-11 min-w-0 basis-full items-stretch justify-between gap-2 overflow-x-auto sm:justify-start sm:gap-5 [scrollbar-width:none] lg:order-none lg:h-full lg:basis-auto xl:gap-7">
@@ -88,12 +91,13 @@ export function Navbar() {
                 );
               })}
             </nav>
-            <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-2 max-[359px]:[&_.tool-button]:w-8">
-              <button type="button" onClick={() => setCmdOpen(true)}
-                className="tool-button xl:mr-1 xl:w-40 xl:justify-start xl:gap-2 xl:bg-subtle xl:px-3 xl:text-ink-3"
+            <div className="ml-auto flex shrink-0 items-center gap-0.5 max-[359px]:gap-0 sm:gap-2 max-[359px]:[&_.tool-button]:w-8">
+              <button type="button" onClick={() => setCmdOpen(true)} aria-keyshortcuts="Control+k Meta+k"
+                className="tool-button xl:mr-1 xl:w-48 xl:justify-start xl:gap-2 xl:border xl:border-line xl:bg-subtle xl:px-2.5 xl:text-ink-3"
                 aria-label="全局搜索" title="全局搜索">
                 <Search size={17} />
-                <span className="hidden text-[13px] xl:inline">搜索情报</span>
+                <span className="hidden text-[13px] xl:inline">全站搜索</span>
+                <kbd className="ml-auto hidden rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] xl:inline">Ctrl K</kbd>
               </button>
               {!PUBLIC_SITE && (
                 <Link href="/sources" className="tool-button" title="信源监控" aria-label="信源监控"><Activity size={18} /></Link>

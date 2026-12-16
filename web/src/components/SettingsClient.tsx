@@ -214,10 +214,10 @@ export function SettingsClient({
   }
 
   return (
-    <div className="mx-auto max-w-5xl pb-8 pt-4 sm:pt-8">
+    <div className="page-panel mobile-sheet mx-auto max-w-5xl px-4 pb-8 pt-4 max-sm:-my-3 max-sm:border-t-0 sm:px-8 sm:pt-6">
       <header className="border-b border-line pb-6">
         <p className="mb-3 text-xs font-semibold text-accent-fg">平台设置</p>
-        <h1 className="text-2xl font-bold text-ink sm:text-3xl">AI 与知拾</h1>
+        <h1 className="section-title">AI 与知拾</h1>
         <p className="mt-3 text-sm leading-6 text-ink-2">
           这里的配置由平台共用，与访客的个人 AI 设置相互独立。
         </p>

@@ -57,7 +57,7 @@ import {
 import type { EventDetail, EventNote, LinkedPostSummary, OpinionQuote } from "@/lib/types";
 import { saveReadingState, useReadingState } from "@/lib/reading";
 
-type ReaderTab = "facts" | "opinions" | "reflections" | "network";
+type ReaderTab = "facts" | "sources" | "opinions" | "reflections" | "network";
 type BodyLangMode = "zh" | "original" | "bilingual";
 type StanceFilter = "全部" | "实测反馈" | "批判质疑" | "其他观点";
 
@@ -360,20 +360,19 @@ export function EventReaderPane({
       const orig = (origList[idx] || "").trim();
       if (!zh && !orig) continue;
       if (zh === title.trim() && !orig) continue;
-      if (
-        zhList.length > 1 &&
-        summaryOrigin === "source" &&
-        zh === summary &&
-        (!orig || normalizeComparableText(orig) === normalizeComparableText(zh))
-      ) {
-        continue;
-      }
       const hasDistinctOriginal =
         Boolean(orig) && normalizeComparableText(orig) !== normalizeComparableText(zh);
       items.push({ index: idx, zh: zh || orig, original: orig, hasDistinctOriginal });
     }
     return items;
-  }, [brief?.detailed_paragraphs_zh, brief?.detailed_paragraphs_original, event.summary_zh, event.summary, summary, summaryOrigin, title]);
+  }, [brief?.detailed_paragraphs_zh, brief?.detailed_paragraphs_original, event.summary_zh, event.summary, title]);
+
+  // Keep the indexed source paragraphs intact for saved notes and Studio selections.
+  const showExcerpt = useMemo(() => {
+    if (!summary || summaryOrigin !== "source") return false;
+    const excerpt = summary.replace(/\s+/g, "").replace(/(?:…+|\.{3,})$/, "");
+    return !!excerpt && !factParagraphs.map(p => p.zh).join("").replace(/\s+/g, "").includes(excerpt);
+  }, [summary, summaryOrigin, factParagraphs]);
 
   const hasOriginals = useMemo(
     () => factParagraphs.some((p) => p.hasDistinctOriginal),
@@ -769,12 +768,18 @@ export function EventReaderPane({
 
   async function toggleState(patch: { bookmarked?: boolean; is_read?: boolean }) {
     if (PUBLIC_SITE) return saveReadingState(event, patch);
-    onEventUpdated({ ...event, ...patch });
-    await apiFetch(`/api/events/${event.id}/state`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
+    try {
+      const response = await apiFetch(`/api/events/${event.id}/state`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (!response.ok) throw new Error();
+      const { bookmarked, is_read } = await response.json();
+      onEventUpdated({ ...event, bookmarked, is_read });
+    } catch {
+      setFeedback({ type: "err", text: "未能保存阅读状态，请稍后重试。" });
+    }
   }
 
   async function handleDeepEnrich() {
@@ -913,7 +918,7 @@ export function EventReaderPane({
       }`}
     >
       <div className="min-w-0 space-y-5">
-        <header className="space-y-4">
+        <header className="space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-3 text-xs font-medium">
               <span className="text-accent-fg">{catLabel}</span>
@@ -973,10 +978,10 @@ export function EventReaderPane({
             </div>
           </div>
 
-          <div className="space-y-3">
-            <h1 className="text-[22px] font-bold leading-[1.4] text-ink sm:text-[26px]">{title}</h1>
+          <div className="space-y-2.5">
+            <h1 className="font-editorial text-[22px] font-bold leading-[1.4] tracking-tight text-ink sm:text-[26px] xl:text-[28px]">{title}</h1>
             {event.title_zh && event.title_zh !== event.title && (
-              <p className="text-sm leading-relaxed text-ink-3">{event.title}</p>
+              <p className="text-[13px] leading-relaxed text-ink-3 sm:text-sm">{event.title}</p>
             )}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
               <span className="font-medium text-ink-2">{event.source_names?.[0] || "AI HOT"}</span>
@@ -997,48 +1002,28 @@ export function EventReaderPane({
             </div>
           </div>
 
-          {summary && (
-            <div
-              className={`rounded-r-lg border-l-2 px-4 py-3.5 ${
-                summaryOrigin === "ai"
-                  ? "border-indigo-500 bg-indigo-500/[0.06] dark:bg-indigo-500/10"
-                  : "border-accent bg-accent-soft/50"
-              }`}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                    summaryOrigin === "ai"
-                      ? "border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300"
-                      : "border-accent/30 bg-surface text-accent-fg"
-                  }`}
-                >
-                  {summaryOrigin === "ai" ? (
-                    <>
-                      <Sparkles className="h-3 w-3" />
-                      AI 导读
-                    </>
-                  ) : (
-                    <>
-                      <FileText className="h-3 w-3" />
-                      原文摘要
-                    </>
-                  )}
+          {summaryOrigin === "ai" && (
+            <div className="rounded-lg border-l-2 border-indigo-500 bg-indigo-500/[0.06] px-4 py-3 dark:bg-indigo-500/10">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="inline-flex items-center gap-1 font-semibold text-indigo-700 dark:text-indigo-300">
+                  <Sparkles size={14} />AI 导读
                 </span>
-                <span className="text-[11px] text-ink-3">
-                  {summaryOrigin === "ai"
-                    ? `${ai?.model_used ? `${ai.model_used} 提炼 · ` : ""}仅供参考，一手原稿请看下方「原稿与事实」`
-                    : "来自原始来源摘录，未经 AI 改写"}
-                </span>
+                <span className="text-ink-3">{ai?.model_used && `${ai.model_used} · `}仅供参考</span>
               </div>
-              <p className="mt-2 text-[15px] leading-7 text-ink">{summary}</p>
-              {!!brief?.hard_signals?.length && (
-                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-ink-2">
-                  {brief.hard_signals.slice(0, 4).map((signal, index) => (
-                    <span key={index}>{signal}</span>
-                  ))}
-                </div>
-              )}
+              <p className="mt-1.5 text-[15px] leading-7 text-ink">{summary}</p>
+            </div>
+          )}
+          {showExcerpt && (
+            <details open={summary.length <= 140} className="border-l-2 border-line-strong pl-3">
+              <summary className="w-fit cursor-pointer text-xs font-medium text-ink-2 hover:text-accent-fg">原文摘要</summary>
+              <p className="mt-1.5 text-[15px] leading-7 text-ink">{summary}</p>
+            </details>
+          )}
+          {!!brief?.hard_signals?.length && (
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-ink-2">
+              {brief.hard_signals.slice(0, 4).map((signal, index) => (
+                <span key={index}>{signal}</span>
+              ))}
             </div>
           )}
 
@@ -1046,7 +1031,7 @@ export function EventReaderPane({
             <Link
               href={`/studio?event=${encodeURIComponent(event.id)}${repo?.repo ? "&skill=github-repo-review" : ""}`}
               onClick={() => packStudioBundle()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2.5 text-[13px] font-semibold text-white shadow-sm transition hover:opacity-90"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-[13px] font-semibold text-white shadow-action transition hover:opacity-90"
             >
               <PenTool className="h-3.5 w-3.5" />
               写文章 / 发帖
@@ -1055,7 +1040,7 @@ export function EventReaderPane({
             {PUBLIC_SITE && !personal.configured ? (
               <Link
                 href="/settings"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong px-3 py-2.5 text-[13px] font-semibold hover:text-accent-fg"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-2 text-[13px] font-medium text-ink-2 hover:bg-subtle hover:text-accent-fg"
               >
                 <Sparkles className="h-3.5 w-3.5 text-accent" />
                 配置个人 AI
@@ -1066,7 +1051,7 @@ export function EventReaderPane({
                 disabled={analyzing}
                 onClick={handleAnalyzeAI}
                 title={PUBLIC_SITE ? `使用 ${personal.model}，由服务商计费` : undefined}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3.5 py-2.5 text-[13px] font-semibold text-ink transition hover:border-accent hover:text-accent-fg disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3.5 py-2 text-[13px] font-semibold text-ink transition hover:border-accent hover:text-accent-fg disabled:opacity-50"
               >
                 <Sparkles className={`h-3.5 w-3.5 text-accent ${analyzing ? "animate-spin" : ""}`} />
                 {PUBLIC_SITE
@@ -1131,27 +1116,38 @@ export function EventReaderPane({
 
         <nav
           aria-label="事件内容"
-          className="flex items-center justify-between gap-2 overflow-x-auto border-b border-line sm:justify-start sm:gap-7"
+          className={`z-10 flex items-center justify-between gap-2 overflow-x-auto border-b border-line bg-surface sm:justify-start sm:gap-5 xl:gap-7 ${showStandaloneLink ? "sticky top-0" : "lg:sticky lg:top-[72px]"}`}
         >
           {(
             [
               {
                 id: "facts",
                 label: "原稿与事实",
+                short: "原稿",
                 icon: FileText,
                 count: selectedFactsList.length > 0 ? selectedFactsList.length : null,
                 accentCount: selectedFactsList.length > 0,
               },
               {
+                id: "sources",
+                label: "来源",
+                short: "来源",
+                icon: Layers3,
+                count: timeline.length,
+                accentCount: false,
+              },
+              {
                 id: "opinions",
                 label: "第三方评论",
+                short: "评论",
                 icon: MessageSquareQuote,
                 count: opinionCount,
                 accentCount: false,
               },
               {
                 id: "reflections",
-                label: "我的感悟与成稿",
+                label: "笔记与成稿",
+                short: "笔记",
                 icon: Lightbulb,
                 count: linkedPosts.length > 0 ? linkedPosts.length : null,
                 accentCount: myReflection.trim().length > 0,
@@ -1159,28 +1155,36 @@ export function EventReaderPane({
               {
                 id: "network",
                 label: "关联",
+                short: "关联",
                 icon: Link2,
                 count: networkCount,
                 accentCount: false,
               },
             ] as const
           )
-            .filter(({ id }) => id !== "network" || networkCount > 0)
-            .map(({ id, label, icon: Icon, count, accentCount }) => (
+            .filter(({ id }) => (id !== "network" || networkCount > 0) && (id !== "sources" || timeline.length > 0))
+            .map(({ id, label, short, icon: Icon, count, accentCount }) => (
               <button
                 key={id}
                 type="button"
                 aria-pressed={activeTab === id}
-                onClick={() => setActiveTab(id)}
-                className={`inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent py-3 text-sm font-semibold text-ink-2 transition-colors hover:text-ink aria-pressed:border-accent aria-pressed:text-accent-fg ${
+                onClick={e => {
+                  setActiveTab(id);
+                  const nav = e.currentTarget.parentElement;
+                  if (nav && nav.getBoundingClientRect().top <= (showStandaloneLink ? 1 : 73)) {
+                    nav.nextElementSibling?.scrollIntoView({ block: "start" });
+                  }
+                }}
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap border-b-2 border-transparent py-3 text-sm font-semibold text-ink-2 transition-colors hover:text-ink aria-pressed:border-accent aria-pressed:text-accent-fg sm:gap-1.5 ${
                   sidebar && id === "network" ? "lg:hidden" : ""
                 }`}
               >
-                <Icon className="hidden h-4 w-4 sm:block" />
-                {label}
+                <Icon className="hidden h-4 w-4 xl:block" />
+                <span className="sm:hidden">{short}</span>
+                <span className="hidden sm:inline">{label}</span>
                 {count !== null && count > 0 && (
                   <span
-                    className={`text-xs font-normal tabular-nums ${
+                    className={`text-xs font-normal tabular-nums ${id === "network" || id === "reflections" || id === "facts" ? "max-sm:hidden" : ""} ${
                       accentCount ? "rounded-full bg-accent-soft px-1.5 py-0.5 font-semibold text-accent-fg" : ""
                     }`}
                   >
@@ -1194,34 +1198,32 @@ export function EventReaderPane({
             ))}
         </nav>
 
-        {/* Three-Layer Selected Material Action Bar */}
+        <div className={`space-y-5 ${showStandaloneLink ? "scroll-mt-16" : "scroll-mt-14"}`}>
         {hasMaterialSelection && (
-          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-accent/30 bg-accent-soft/60 px-3.5 py-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-ink">
-              <span className="font-semibold text-accent-fg">已备三层素材：</span>
+          <div className={`sticky z-[9] flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/20 bg-accent-soft px-3 py-2 text-xs shadow-card ${showStandaloneLink ? "top-11" : "top-[145px] lg:top-[116px]"}`}>
+            <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-ink">
+              <span className="text-accent-fg">已选</span>
               <span className="tabular-nums">原稿 {selectedFactsList.length}</span>
-              <span className="text-ink-3">·</span>
               <span className="tabular-nums">评论 {selectedQuotesList.length}</span>
-              <span className="text-ink-3">·</span>
-              <span>感悟 {myReflection.trim().length > 0 ? "✓" : "未填"}</span>
+              {myReflection.trim() && <span>含笔记</span>}
             </div>
             <div className="flex items-center gap-2">
               {activeTab !== "reflections" && (
                 <button
                   type="button"
                   onClick={() => setActiveTab("reflections")}
-                  className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-2 hover:border-accent hover:text-accent-fg"
+                  className="hidden rounded-lg bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-2 hover:text-accent-fg xl:inline-flex"
                 >
-                  写感悟 / 看分发
+                  写笔记
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => navigateToStudioWithBundle()}
-                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-90"
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90"
               >
-                带素材进创作工坊
-                <ArrowRight className="h-3.5 w-3.5" />
+                带入工坊
+                <ArrowRight size={14} />
               </button>
             </div>
           </div>
@@ -1257,12 +1259,12 @@ export function EventReaderPane({
                           ? "原文精读"
                           : "报道详情"}
                     </h2>
-                    <span className="text-[11px] text-ink-3">可逐段勾选作为发帖事实素材</span>
+                    <span className="hidden text-xs text-ink-3 xl:inline">可逐段选作素材</span>
                   </div>
                   {hasOriginals && (
                     <div
                       role="group"
-                      aria-label="正文字体语言切换"
+                      aria-label="正文语言"
                       className="inline-flex rounded-lg border border-line bg-subtle p-0.5 text-xs font-medium"
                     >
                       {(
@@ -1307,10 +1309,10 @@ export function EventReaderPane({
                     return (
                       <div
                         key={para.index}
-                        className={`group rounded-xl border px-4 py-3.5 transition-colors ${
+                        className={`group -mx-2 rounded-lg border px-2 py-2 transition-colors sm:-mx-3 sm:px-3 ${
                           selected
                             ? "border-accent/45 bg-accent-soft/35"
-                            : "border-transparent bg-subtle/40 hover:border-line hover:bg-surface"
+                            : "border-transparent hover:bg-subtle/65"
                         }`}
                       >
                         <div className="reading-prose text-ink">
@@ -1331,17 +1333,13 @@ export function EventReaderPane({
                           )}
                         </div>
                         <div
-                          className={`mt-2.5 flex flex-wrap items-center justify-end gap-1.5 transition-opacity ${
-                            selected
-                              ? "opacity-100"
-                              : "opacity-85 sm:opacity-65 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
-                          }`}
+                          className="mt-2 flex flex-wrap items-center justify-end gap-1.5"
                         >
                           <button
                             type="button"
                             aria-pressed={selected}
                             onClick={() => toggleFactSelection(para.index)}
-                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            className={`inline-flex min-h-8 items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
                               selected
                                 ? "border-accent/40 bg-accent-soft text-accent-fg"
                                 : "border-line bg-surface text-ink-2 hover:border-accent hover:text-accent-fg"
@@ -1362,7 +1360,7 @@ export function EventReaderPane({
                           <button
                             type="button"
                             onClick={() => void copyChunk(copyKey, `${copyBody}${attribution}`)}
-                            className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-[11px] text-ink-2 hover:text-ink"
+                            className="inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-2 hover:bg-subtle hover:text-accent-fg"
                           >
                             {copied ? (
                               <Check className="h-3 w-3 text-emerald-600" />
@@ -1379,8 +1377,11 @@ export function EventReaderPane({
               </section>
             )}
 
-            {!factBullets.length && !factParagraphs.length && !event.timeline.length && !repo?.repo && (
-              <p className="text-sm leading-6 text-ink-3">暂无更多报道。</p>
+            {!factBullets.length && !factParagraphs.length && !repo?.repo && (
+              <p className="text-sm leading-6 text-ink-3">
+                暂无可精读的正文。
+                {!!timeline.length && <button type="button" onClick={() => setActiveTab("sources")} className="ml-2 font-medium text-accent-fg hover:underline">查看来源记录</button>}
+              </p>
             )}
 
             {/* GitHub Repository Card (Only when relevant) */}
@@ -1456,7 +1457,10 @@ export function EventReaderPane({
               </div>
             )}
 
-            {event.timeline.length > 0 && (
+          </div>
+        )}
+
+        {activeTab === "sources" && (
               <section>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
@@ -1611,8 +1615,6 @@ export function EventReaderPane({
                   </button>
                 )}
               </section>
-            )}
-          </div>
         )}
 
         {/* ==================== TAB 2: 第三方评论 ==================== */}
@@ -2372,6 +2374,8 @@ export function EventReaderPane({
             </section>
           </div>
         )}
+      </div>
+
       </div>
 
       {(activeTab === "network" || sidebar) && (
