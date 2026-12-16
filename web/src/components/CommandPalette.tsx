@@ -5,8 +5,10 @@ import { usePageNavigation } from "@/components/PageNavigation";
 import {
   Activity,
   ArrowUpRight,
+  ChartNoAxesColumn,
   FileText,
   GitBranch,
+  Orbit,
   MessageSquareText,
   Network,
   PenTool,
@@ -16,23 +18,30 @@ import {
   Settings2,
   LoaderCircle,
   Newspaper,
+  BookOpen,
   RefreshCw,
   X,
+  Zap,
 } from "lucide-react";
 import { apiFetch, PUBLIC_SITE } from "@/lib/api";
 
 interface CommandResult {
   events: { id: string; title_zh: string; category: string; credibility_status: string; heat_score: number }[];
   discourse: { id: string; title_zh: string; source_name: string; url: string }[];
+  express?: { id: string; author_name: string; author_handle: string; text_zh: string; url: string }[];
   entities: { name: string; count: number }[];
 }
 
 const QUICK_ROUTES = [
   { href: "/", label: "今日情报", icon: Radio },
-  { href: "/repos", label: "开源热榜", icon: GitBranch },
+  { href: "/express", label: "AI 速递", icon: Zap, keywords: "X 速递 推特 一手 账号 监测 翻译 创始人 官方 express twitter" },
+  { href: "/digest", label: "AI 日报", icon: FileText, keywords: "日报 简报 早报 头条 主线 多轮 brief edition" },
+  { href: "/insights", label: "深度解读", icon: BookOpen, keywords: "解读 长文 深度 分析 文章 insight article" },
   { href: "/discourse", label: "社区热议", icon: MessageSquareText },
+  { href: "/rankings", label: "AI 排行榜", icon: ChartNoAxesColumn, keywords: "模型 排名 榜单 编程 能力 热度 推理 速度 性价比 model ranking leaderboard" },
+  { href: "/repos", label: "开源热榜", icon: GitBranch },
+  { href: "/muse", label: "Muse 生态导航", icon: Orbit, keywords: "Meta Muse 连接器 邀请码 Telegram TG Bot 工具 工作流" },
   { href: "/graph", label: "主题与图谱", icon: Network, keywords: "主题 实体 榜单 图谱 company model topic" },
-  { href: "/digest", label: "情报简报", icon: FileText },
   { href: "/studio", label: "发帖工坊", icon: PenTool, keywords: "写作 文章 发帖 公众号 头条" },
   { href: "/studio?tab=library", label: "写作技能库", icon: PenTool, keywords: "skill skills 模板 提示词 导入 收藏" },
   { href: "/agent", label: "Agent 接入", icon: Plug, keywords: "skill rss api mcp 订阅" },
@@ -88,7 +97,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   }
 
   const routes = QUICK_ROUTES.filter(route => [route.label, route.keywords].some(text => text?.toLowerCase().includes(term.toLowerCase())));
-  const empty = results && !routes.length && !results.entities.length && !results.events.length && !results.discourse.length;
+  const empty = results && !routes.length && !results.entities.length && !results.events.length && !results.discourse.length && !(results.express?.length);
   const row = "flex w-full min-w-0 items-center gap-3 rounded-md px-2.5 py-2.5 text-left text-[13px] font-medium text-ink hover:bg-subtle focus-visible:bg-accent-soft focus-visible:text-accent-fg";
   const heading = "mb-1 px-2.5 text-xs font-medium text-ink-3";
 
@@ -172,6 +181,18 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
                 <Newspaper size={15} className="shrink-0 text-ink-3" />
                 <span className="line-clamp-2 flex-1 break-words">{ev.title_zh}</span>
                 <span className="hidden shrink-0 text-xs font-normal tabular-nums text-ink-3 sm:block">热度 {Math.round(ev.heat_score)}</span>
+              </button>
+            ))}
+          </section>
+        )}
+        {!!results?.express?.length && (
+          <section>
+            <h2 className={heading}>AI 速递（一手监测账号）</h2>
+            {results.express.map(ep => (
+              <button key={ep.id} type="button" onClick={() => go(`/express?post=${encodeURIComponent(ep.id)}`)} className={row}>
+                <Zap size={15} className="shrink-0 text-accent-fg" />
+                <span className="line-clamp-2 flex-1 break-words">{ep.text_zh}</span>
+                <span className="max-w-[30%] truncate text-xs text-ink-3">{ep.author_name}</span>
               </button>
             ))}
           </section>

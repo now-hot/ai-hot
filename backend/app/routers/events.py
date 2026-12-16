@@ -70,11 +70,13 @@ def _serialize_event_card(ev: Event, *, guest: bool = False) -> EventCardOut:
         ai_analysis_json=ev.ai_analysis_json,
         ai_processed_at=ev.ai_processed_at,
         deep_brief_json=ev.deep_brief_json,
+        deep_article_json=ev.deep_article_json,
         first_seen_at=ev.first_seen_at,
         last_activity_at=ev.last_activity_at,
         source_names=source_names,
         discussion_count=comment_count,
         has_repo_intel=has_repo,
+        has_deep_article=bool(ev.deep_article_json or ev.deep_brief_json or ev.importance_score >= 55),
     )
 
 

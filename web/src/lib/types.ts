@@ -101,11 +101,13 @@ export interface EventCard {
   } | null;
   ai_processed_at: string | null;
   deep_brief_json?: DeepBrief | null;
+  deep_article_json?: DeepArticlePayload | null;
   first_seen_at: string;
   last_activity_at: string;
   source_names: string[];
   discussion_count?: number;
   has_repo_intel?: boolean;
+  has_deep_article?: boolean;
 }
 
 export interface RawItem {
@@ -217,7 +219,25 @@ export interface RadarOverview {
   ai_enabled: boolean;
 }
 
+export type CommunityChannel = "all" | "x" | "forum" | "social" | "articles";
+
 export interface DiscoursePost {
+  channel?: CommunityChannel;
+  observed_at?: string | null;
+  first_seen_at?: string;
+  activity_sampled_at?: string | null;
+  recent_comments_15m?: number | null;
+  recent_comments_1h?: number | null;
+  last_comment_at?: string | null;
+  board_snapshots?: {
+    slug: string;
+    observed_at: string;
+    compared_at: string | null;
+    impressions: number | null;
+    impressions_delta: number | null;
+    impressions_per_hour: number | null;
+    points: number | null;
+  }[];
   id: string;
   event_id?: string | null;
   source_id: string;
@@ -246,6 +266,15 @@ export interface DiscoursePost {
 }
 
 export interface DiscourseResponse {
+  as_of?: string;
+  channel_counts?: Partial<Record<CommunityChannel, number>>;
+  boards?: {
+    slug: string;
+    url: string;
+    status: "ok" | "restricted" | "unavailable" | "waiting" | "stale";
+    last_success_at: string | null;
+    total_items: number;
+  }[];
   total: number;
   sources: { slug: string; name: string; total_items: number }[];
   posts: DiscoursePost[];
@@ -454,6 +483,7 @@ export interface ContentSkill {
   target_audience: string;
   system_prompt: string;
   output_structure: string;
+  editorial_guide?: string;
   rules_json: ContentSkillRules;
   example_output: string;
   is_builtin: boolean;
@@ -476,9 +506,14 @@ export interface GeneratedPost {
     hashtags?: string[];
     cover_prompt?: string;
     handwritten?: boolean;
+    needs_material?: boolean;
+    unverified_event_ids?: string[];
     word_count?: number;
     ai_enhanced?: boolean;
     model_used?: string;
+    parent_post_id?: string;
+    selection_only?: boolean;
+    auto_selected?: boolean;
     source_titles?: string[];
     source_urls?: string[];
     summary?: string;
@@ -487,4 +522,382 @@ export interface GeneratedPost {
   status: "draft" | "ready" | "published" | "archived" | string;
   created_at: string;
   updated_at: string;
+}
+
+export type AccountRole =
+  | "company"
+  | "founder"
+  | "researcher"
+  | "developer"
+  | "blogger"
+  | "investor"
+  | "cn_creator";
+
+export interface MonitoredAccountItem {
+  id: string;
+  handle: string;
+  display_name: string;
+  role: AccountRole | string;
+  organization: string;
+  domain_tags: string[];
+  bio: string;
+  avatar_url: string;
+  x_handle: string;
+  bsky_actor: string;
+  rss_url: string;
+  github_repo: string;
+  entity_aliases: string[];
+  priority: number;
+  poll_interval_minutes: number;
+  is_official: boolean;
+  status: string;
+  recommend_reason: string;
+  last_fetched_at: string | null;
+  last_post_at: string | null;
+  total_posts: number;
+}
+
+export interface MonitoredAccountsResponse {
+  total_active: number;
+  pending_count: number;
+  role_totals: Record<string, number>;
+  accounts: MonitoredAccountItem[];
+}
+
+export interface ExpressPropagationItem {
+  account_handle: string;
+  account_name: string;
+  account_role: string;
+  account_role_label: string;
+  is_official: boolean;
+  action_type: "post" | "repost" | "quote" | string;
+  acted_at: string;
+  comment_text: string;
+  comment_text_zh: string;
+  action_url: string;
+}
+
+export interface ExpressMediaItem {
+  type: "image" | "video" | string;
+  url: string;
+  preview_url?: string;
+  alt?: string;
+  duration_sec?: number | null;
+}
+
+export interface ExpressQuotedPost {
+  author_handle: string;
+  author_name: string;
+  text: string;
+  text_zh?: string;
+  url?: string;
+}
+
+export interface ExpressPostItem {
+  id: string;
+  post_id: string;
+  platform: "x" | "bluesky" | "official" | "github" | "blog" | string;
+  external_post_id: string;
+  canonical_url: string;
+  author_handle: string;
+  author_name: string;
+  author_role: string;
+  author_role_label: string;
+  author_org: string;
+  author_avatar: string;
+  is_official: boolean;
+  original_text: string;
+  translated_text: string;
+  has_distinct_original: boolean;
+  language: string;
+  translation_status: string;
+  is_ai_relevant: boolean;
+  express_category: string;
+  express_category_label: string;
+  entities: string[];
+  tags: string[];
+  media: ExpressMediaItem[];
+  quoted_post: ExpressQuotedPost | null;
+  metrics: {
+    likes?: number;
+    reposts?: number;
+    replies?: number;
+    views?: number;
+    quotes?: number;
+    velocity_per_hour?: number;
+    likes_delta?: number;
+    views_delta?: number;
+  };
+  repost_accounts_count: number;
+  propagations: ExpressPropagationItem[];
+  reposted_by: ExpressPropagationItem[];
+  forced_reposter: {
+    account_handle: string;
+    account_name: string;
+    action_type: string;
+    acted_at: string;
+  } | null;
+  importance_score: number;
+  velocity_score: number;
+  event_id: string | null;
+  event_title: string | null;
+  event_credibility: string | null;
+  in_daily_brief: boolean;
+  has_deep_article: boolean;
+  published_at: string;
+  first_seen_at: string;
+  last_activity_at: string;
+}
+
+export interface ExpressAuthorRankItem {
+  handle: string;
+  name: string;
+  role: string;
+  role_label: string;
+  org: string;
+  avatar: string;
+  is_official: boolean;
+  count: number;
+  impact_score: number;
+}
+
+export interface ExpressResponse {
+  as_of: string;
+  date_label: string;
+  fallback_window: boolean;
+  stats: {
+    monitored_accounts: number;
+    total_in_window: number;
+    ai_relevant_count: number;
+    non_ai_count: number;
+    repost_count: number;
+    unique_filtered_count: number;
+    brief_selected_count: number;
+  };
+  role_counts: Record<string, { count: number; brief_selected: number }>;
+  category_counts: { key: string; label: string; count: number }[];
+  quick_questions: string[];
+  leaderboards: {
+    most_active: ExpressAuthorRankItem[];
+    highest_impact: ExpressAuthorRankItem[];
+    most_propagated: {
+      id: string;
+      author_name: string;
+      author_handle: string;
+      text: string;
+      repost_accounts_count: number;
+      velocity_score: number;
+    }[];
+    official_firsts: {
+      id: string;
+      author_name: string;
+      author_handle: string;
+      text: string;
+      published_at: string;
+    }[];
+  };
+  posts: ExpressPostItem[];
+}
+
+export interface ExpressAskCitation {
+  index: number;
+  post_id: string;
+  author_name: string;
+  author_handle: string;
+  author_role_label: string;
+  category_label: string;
+  text_zh: string;
+  canonical_url: string;
+  event_id: string | null;
+  published_at: string;
+}
+
+export interface ExpressAskResponse {
+  question: string;
+  mode: string;
+  model_used?: string;
+  date_label?: string;
+  answer_md: string;
+  citations: ExpressAskCitation[];
+}
+
+export interface IntradayBriefItem {
+  event_id: string;
+  title: string;
+  original_title: string;
+  summary: string;
+  category: string;
+  category_label: string;
+  credibility_status: string;
+  credibility_label: string;
+  importance_score: number;
+  heat_score: number;
+  source_count: number;
+  source_name: string;
+  primary_url: string;
+  entities: string[];
+  hard_signals: string[];
+  selection_reason: string;
+  affected_audience: string;
+  published_at: string;
+  is_new: boolean;
+  express_post_id: string | null;
+  express_author: string | null;
+  has_deep_article: boolean;
+}
+
+export interface IntradayStoryline {
+  id: string;
+  title: string;
+  synthesis: string;
+  entities: string[];
+  item_count: number;
+  is_new: boolean;
+  new_count: number;
+  items: IntradayBriefItem[];
+}
+
+export interface IntradayQuickGroup {
+  group_key: string;
+  group_label: string;
+  count: number;
+  new_count: number;
+  items: IntradayBriefItem[];
+}
+
+export interface IntradayBriefPayload {
+  brief_date: string;
+  round_slot: string;
+  round_label: string;
+  updated_at: string;
+  next_round_label: string;
+  has_baseline_round: boolean;
+  stats: {
+    clues_scanned: number;
+    raw_clues: number;
+    express_clues: number;
+    retained_count: number;
+    headline_count: number;
+    storyline_count: number;
+    quick_scan_count: number;
+    deep_reads_count: number;
+    express_linked_count: number;
+    added_count: number;
+    added_headlines: number;
+    added_storylines: number;
+    added_quick_scan: number;
+  };
+  headlines: IntradayBriefItem[];
+  storylines: IntradayStoryline[];
+  quick_scan: IntradayQuickGroup[];
+  event_ids: string[];
+  express_ids: string[];
+  added_event_ids: string[];
+}
+
+export interface IntradayBriefResponse {
+  brief_date: string;
+  active_slot: string;
+  rounds: {
+    slot: string;
+    label: string;
+    total_count: number;
+    added_count: number;
+    updated_at: string;
+  }[];
+  brief: IntradayBriefPayload;
+}
+
+export interface DeepArticleSection {
+  id: string;
+  heading: string;
+  body_md: string;
+}
+
+export interface DeepArticlePayload {
+  title: string;
+  subtitle: string;
+  mode: string;
+  model_used?: string;
+  reading_minutes: number;
+  word_count: number;
+  key_numbers: string[];
+  toc: { id: string; heading: string }[];
+  sections: DeepArticleSection[];
+  sources: {
+    label: string;
+    source_name: string;
+    role: string;
+    url: string;
+    published_at: string;
+  }[];
+  express_refs: {
+    id: string;
+    platform: string;
+    author_handle: string;
+    author_name: string;
+    author_role: string;
+    is_official: boolean;
+    text_zh: string;
+    original_text: string;
+    canonical_url: string;
+    repost_accounts_count: number;
+    published_at: string;
+  }[];
+  markdown: string;
+  generated_at: string;
+}
+
+export interface DeepInsightCard {
+  event_id: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  category_label: string;
+  credibility_status: string;
+  credibility_label: string;
+  importance_score: number;
+  heat_score: number;
+  source_count: number;
+  entities: string[];
+  reading_minutes: number;
+  word_count: number;
+  mode: string;
+  key_numbers: string[];
+  toc: { id: string; heading: string }[];
+  express_count: number;
+  in_daily_brief: boolean;
+  primary_url: string;
+  last_activity_at: string;
+}
+
+export interface DeepInsightListResponse {
+  as_of: string;
+  total: number;
+  items: DeepInsightCard[];
+}
+
+export interface DeepInsightDetailResponse {
+  event_id: string;
+  slug: string;
+  category: string;
+  category_label: string;
+  credibility_status: string;
+  credibility_label: string;
+  importance_score: number;
+  heat_score: number;
+  source_count: number;
+  entities: string[];
+  primary_url: string;
+  in_daily_brief: boolean;
+  last_activity_at: string;
+  article: DeepArticlePayload;
+  related_insights: {
+    event_id: string;
+    title: string;
+    category_label: string;
+    credibility_label: string;
+    last_activity_at: string;
+  }[];
 }

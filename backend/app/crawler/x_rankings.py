@@ -15,9 +15,19 @@ from app.pipeline.classifier import is_ai_relevant
 TOPICS = "https://xbangdan.com/words/"
 POSTS = "https://xbangdan.com/posts/"
 GLOBAL_POSTS = "https://xpaiming.com/tweets"
+BOARDS = {
+    "xbangdan-topics": TOPICS,
+    "xbangdan-posts": POSTS,
+    "xpaiming-posts": GLOBAL_POSTS,
+}
 _STATUS = re.compile(r"https://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status/([0-9]{17,19})/?(?:[?#].*)?")
 _NUMBER = re.compile(r"(\d+(?:\.\d+)?)\s*([万亿]?)")
+_LINK_OR_HANDLE = re.compile(r"https?://\S+|(?<![a-z0-9_])@[a-z0-9_]{1,15}(?![a-z0-9_])", re.I)
 
+
+def x_subject(text: str) -> str:
+    # A t.co link, a .ai domain or a mention of @grok alone is not evidence of an AI discussion.
+    return " ".join(_LINK_OR_HANDLE.sub(" ", text).split())
 
 def _text(row: Tag, selector: str) -> str:
     node = row.select_one(selector)
@@ -39,16 +49,19 @@ def _topic(row: Tag) -> CrawledEntry | None:
     meta = _text(row, ".hwe-m").split("·")
     sample = row.select_one("a.hwe-sam[href]")
     status = _STATUS.fullmatch(sample["href"]) if sample else None
-    published = utc_now()
+    now = utc_now()
     first = re.search(r"(\d{2}-\d{2} \d{2}:\d{2})", _text(row, ".hwe-trail"))
-    if first:
-        # The 24h board uses Beijing local time without a year, including on Jan 1.
-        local = published.astimezone(timezone(timedelta(hours=8)))
-        year = local.year - int(first[1][:5] > local.strftime("%m-%d"))
-        try:
-            published = datetime.strptime(f"{year}-{first[1]} +0800", "%Y-%m-%d %H:%M %z").astimezone(timezone.utc)
-        except ValueError:
-            pass
+    if not first:
+        return None
+    # The board uses Beijing local time without a year, including on Jan 1.
+    local = now.astimezone(timezone(timedelta(hours=8)))
+    year = local.year - int(first[1][:5] > local.strftime("%m-%d"))
+    try:
+        published = datetime.strptime(f"{year}-{first[1]} +0800", "%Y-%m-%d %H:%M %z").astimezone(timezone.utc)
+    except ValueError:
+        return None
+    if published > now + timedelta(minutes=5):
+        return None
     return CrawledEntry(
         external_id=f"xbangdan:topic:{title}",
         # A rank fragment such as #hw-1 identifies a different story on every refresh.
@@ -115,9 +128,19 @@ async def fetch_x_rankings(source: Source) -> CrawlResult:
     }.get(source.url)
     if not selector:
         return CrawlResult(status="error", error="Unsupported X ranking page")
+    headers = {"Accept": "text/html,application/xhtml+xml"}
+    if source.etag:
+        headers["If-None-Match"] = source.etag
+    if source.last_modified:
+        headers["If-Modified-Since"] = source.last_modified
     try:
-        async with build_http_client({"Accept": "text/html,application/xhtml+xml"}) as client:
+        async with build_http_client(headers) as client:
             resp = await safe_http_get(client, source.url, max_redirects=0, max_retries=0)
+        if resp.status_code == 304:
+            return CrawlResult(status="not_modified", etag=resp.headers.get("etag") or source.etag,
+                               last_modified=resp.headers.get("last-modified") or source.last_modified)
+        if resp.status_code in (401, 403, 429) or resp.headers.get("cf-mitigated") == "challenge":
+            return CrawlResult(status="error", error=f"X ranking: access restricted (HTTP {resp.status_code})")
         if resp.status_code != 200:
             return CrawlResult(status="error", error=f"X ranking: HTTP {resp.status_code}")
         rows = BeautifulSoup(resp.text, "html.parser").select(selector)
@@ -132,7 +155,7 @@ async def fetch_x_rankings(source: Source) -> CrawlResult:
             parsed += 1
             if cfg.get("ai_filter_only", True) and not (
                 (topic and row.get("data-c") == "ai")
-                or is_ai_relevant(f"{entry.title} {entry.excerpt}", title_only=True)
+                or is_ai_relevant(x_subject(f"{entry.title} {entry.excerpt}"), title_only=True)
             ):
                 continue
             # A post can appear in both the hourly velocity and 24h exposure lists.
@@ -143,6 +166,9 @@ async def fetch_x_rankings(source: Source) -> CrawlResult:
         if not parsed:
             return CrawlResult(status="error", error="X ranking: no recognizable rows in public HTML")
         limit = max(1, min(int(cfg.get("max_items", 20)), 100))
-        return CrawlResult(status="ok", entries=list(entries.values())[:limit])
+        return CrawlResult(
+            status="ok", entries=list(entries.values())[:limit],
+            etag=resp.headers.get("etag"), last_modified=resp.headers.get("last-modified"),
+        )
     except Exception as exc:
         return CrawlResult(status="error", error=f"X ranking: {exc}")

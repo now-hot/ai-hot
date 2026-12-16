@@ -41,6 +41,46 @@ class AdminSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+class MuseResource(Base):
+    """One canonical URL. Unreviewed suggestions never enter public projections."""
+
+    __tablename__ = "muse_resources"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    url: Mapped[str] = mapped_column(String(640), unique=True)
+    kind: Mapped[str] = mapped_column(String(24), index=True)
+    title: Mapped[str] = mapped_column(String(96))
+    summary: Mapped[str] = mapped_column(String(420))
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    guidance: Mapped[str] = mapped_column(Text, default="")
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    # Editorial provenance and ingestion channel are independent.
+    origin: Mapped[str] = mapped_column(String(24), default="community")
+    channel: Mapped[str] = mapped_column(String(24), default="reader")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    report: Mapped[str | None] = mapped_column(String(24))
+    reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    # Only the collector writes these fields. An observation is not an endorsement.
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pushed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stars: Mapped[int | None] = mapped_column(Integer)
+    star_history: Mapped[dict] = mapped_column(JSON, default=dict)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class MuseSubscriber(Base):
+    __tablename__ = "muse_subscribers"
+
+    chat_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    kinds: Mapped[list] = mapped_column(JSON)
+    notified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class Source(Base):
     __tablename__ = "sources"
 
@@ -152,6 +192,8 @@ class Event(Base):
     ai_processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Zero-key deep structured Chinese briefing, extracted full-article facts, repo intel & multi-stance opinions
     deep_brief_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Article-grade structured long-form deep explainer (sections, TOC, citations, reading_minutes, markdown)
+    deep_article_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
@@ -305,3 +347,162 @@ class GeneratedPost(Base):
     status: Mapped[str] = mapped_column(String(24), default="draft", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class MonitoredAccount(Base):
+    """Curated watchlist of AI companies, founders, researchers, developers, bloggers, investors & CN creators."""
+
+    __tablename__ = "monitored_accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    handle: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(160))
+    # company | founder | researcher | developer | blogger | investor | cn_creator
+    role: Mapped[str] = mapped_column(String(32), default="blogger", index=True)
+    organization: Mapped[str] = mapped_column(String(120), default="")
+    domain_tags: Mapped[list] = mapped_column(JSON, default=list)
+    bio: Mapped[str] = mapped_column(String(420), default="")
+    avatar_url: Mapped[str] = mapped_column(String(640), default="")
+
+    x_handle: Mapped[str] = mapped_column(String(64), default="", index=True)
+    bsky_actor: Mapped[str] = mapped_column(String(128), default="")
+    rss_url: Mapped[str] = mapped_column(String(1024), default="")
+    github_repo: Mapped[str] = mapped_column(String(160), default="")
+    entity_aliases: Mapped[list] = mapped_column(JSON, default=list)
+
+    priority: Mapped[int] = mapped_column(Integer, default=80)
+    poll_interval_minutes: Mapped[int] = mapped_column(Integer, default=15)
+    is_official: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    # active | pending | paused | rejected (pending = reader recommendations awaiting admin review)
+    status: Mapped[str] = mapped_column(String(24), default="active", index=True)
+    recommend_reason: Mapped[str] = mapped_column(String(420), default="")
+
+    last_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_post_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    total_posts: Mapped[int] = mapped_column(Integer, default=0)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    propagations: Mapped[list[ExpressPropagation]] = relationship(
+        "ExpressPropagation",
+        back_populates="account",
+        cascade="all, delete-orphan",
+    )
+
+
+class ExpressPost(Base):
+    """Canonical first-hand express post deduplicated by (platform, external_post_id) with merged repost propagation."""
+
+    __tablename__ = "express_posts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    # x | bluesky | official | github | blog
+    platform: Mapped[str] = mapped_column(String(24), default="x", index=True)
+    external_post_id: Mapped[str] = mapped_column(String(256), index=True)
+    canonical_url: Mapped[str] = mapped_column(String(1024), index=True)
+
+    primary_account_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("monitored_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    author_handle: Mapped[str] = mapped_column(String(120), index=True)
+    author_name: Mapped[str] = mapped_column(String(160))
+    author_role: Mapped[str] = mapped_column(String(32), default="blogger", index=True)
+    author_org: Mapped[str] = mapped_column(String(120), default="")
+    author_avatar: Mapped[str] = mapped_column(String(640), default="")
+    is_official: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+
+    original_text: Mapped[str] = mapped_column(Text, default="")
+    translated_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    language: Mapped[str] = mapped_column(String(16), default="en")
+    # native_zh | free_translated | ai_translated | pending
+    translation_status: Mapped[str] = mapped_column(String(24), default="pending")
+
+    is_ai_relevant: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    # 10 fine-grained express categories:
+    # opinion | research_eval | product_launch | tutorial | safety_policy |
+    # new_model | business | enterprise | funding | compute_chip
+    express_category: Mapped[str] = mapped_column(String(32), default="opinion", index=True)
+    entities_json: Mapped[list] = mapped_column(JSON, default=list)
+    tags_json: Mapped[list] = mapped_column(JSON, default=list)
+
+    media_json: Mapped[list] = mapped_column(JSON, default=list)
+    quoted_post_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    metrics_json: Mapped[dict] = mapped_column(JSON, default=dict)
+
+    repost_accounts_count: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    importance_score: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+    velocity_score: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+
+    event_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("events.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    raw_item_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("raw_items.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+    last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+
+    propagations: Mapped[list[ExpressPropagation]] = relationship(
+        "ExpressPropagation",
+        back_populates="post",
+        cascade="all, delete-orphan",
+        order_by="ExpressPropagation.acted_at.desc()",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("platform", "external_post_id", name="uq_express_platform_post"),
+        Index("ix_express_posts_cat_pub", "express_category", "published_at"),
+    )
+
+
+class ExpressPropagation(Base):
+    """Records which monitored account posted, reposted, or quoted an ExpressPost."""
+
+    __tablename__ = "express_propagations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    post_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("express_posts.id", ondelete="CASCADE"), index=True
+    )
+    account_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("monitored_accounts.id", ondelete="CASCADE"), index=True
+    )
+    # post | repost | quote
+    action_type: Mapped[str] = mapped_column(String(24), default="post")
+    acted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+    comment_text: Mapped[str] = mapped_column(Text, default="")
+    comment_text_zh: Mapped[str | None] = mapped_column(Text, nullable=True)
+    action_url: Mapped[str] = mapped_column(String(1024), default="")
+
+    post: Mapped[ExpressPost] = relationship("ExpressPost", back_populates="propagations")
+    account: Mapped[MonitoredAccount] = relationship("MonitoredAccount", back_populates="propagations")
+
+    __table_args__ = (
+        UniqueConstraint("post_id", "account_id", "action_type", name="uq_express_propagation"),
+    )
+
+
+class DailyBriefSnapshot(Base):
+    """Intra-day multi-round 3-layer AI Daily Brief snapshots (morning / afternoon / evening) with diff tracking."""
+
+    __tablename__ = "daily_brief_snapshots"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    brief_date: Mapped[str] = mapped_column(String(16), index=True)  # YYYY-MM-DD (UTC+8)
+    # morning (08:00) | afternoon (16:00) | evening (21:00)
+    round_slot: Mapped[str] = mapped_column(String(24), index=True)
+    round_label: Mapped[str] = mapped_column(String(64))
+    payload_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    event_ids_json: Mapped[list] = mapped_column(JSON, default=list)
+    express_ids_json: Mapped[list] = mapped_column(JSON, default=list)
+    added_count: Mapped[int] = mapped_column(Integer, default=0)
+    total_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("brief_date", "round_slot", name="uq_daily_brief_date_slot"),
+    )

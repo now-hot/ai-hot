@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import html
+import re
 from collections import Counter
 from datetime import datetime, timedelta
+from urllib.parse import quote
 from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.crawler.security import UnsafeUrlError, validate_public_http_url
 from app.database import ensure_utc, utc_now
 from app.models import Digest, Event, EventItem, RawItem
 
@@ -93,6 +97,25 @@ PERIOD_META = {
 }
 
 
+def digest_inline(value: str) -> str:
+    """Keep a feed field on one line, separate from the issue's Markdown structure."""
+    text = html.escape(" ".join(value.split()), quote=False)
+    return re.sub(r"([\\\[\]*_\x60|~])", r"\\\1", text)
+
+
+def digest_source(name: str, url: str | None) -> str:
+    label = digest_inline(name)
+    if not url or re.search(r"[\s\\<>]", url):
+        return label
+    try:
+        url = validate_public_http_url(url, allow_private=False, resolve_dns=False)
+    except (UnsafeUrlError, ValueError):
+        return label
+    # Escaped parentheses keep the destination inside a single CommonMark link.
+    destination = quote(url, safe=":/?#[]@!$&'*+,;=%")
+    return f"[{label}]({destination})"
+
+
 def brief_events_query(now: datetime, window_hours: int, limit: int, *, with_sources: bool = False):
     stmt = (
         select(Event)
@@ -153,7 +176,7 @@ def generate_digest_markdown(
         for ent in ev.entities_json or []:
             entity_counter[ent] += 1
 
-    hot_entities = "、".join([f"{k}({v})" for k, v in entity_counter.most_common(8)]) or "暂无"
+    hot_entities = "、".join([f"{digest_inline(k)}({v})" for k, v in entity_counter.most_common(8)]) or "暂无"
 
     lines = [
         f"# {title}",
@@ -176,34 +199,38 @@ def generate_digest_markdown(
         lines.extend([f"最近 {window_hours} 小时暂无新闻事件。", ""])
     else:
         for idx, ev in enumerate(events, start=1):
-            ev_title = ev.title_zh or ev.title
+            ev_title = digest_inline(ev.title_zh or ev.title)
             cred = CREDIBILITY_LABELS.get(ev.credibility_status, ev.credibility_status)
             cat = CATEGORY_LABELS.get(ev.category, ev.category)
-            ents = " · ".join((ev.entities_json or [])[:4]) or "AI"
+            ents = digest_inline(" · ".join((ev.entities_json or [])[:4])) or "AI"
             lines.append(f"### {idx}. {ev_title}")
             lines.append(
                 f"- **标签**：`{cat}` ｜ **可信度**：`{cred}` ｜ **重要度**：`{ev.importance_score:.0f}` ｜ **实体**：{ents}"
             )
             if ev.title_zh and ev.title_zh != ev.title:
-                lines.append(f"- **原标题**：{ev.title}")
+                lines.append(f"- **原标题**：{digest_inline(ev.title)}")
             summary = ev.summary_zh or ev.summary
             if summary:
-                lines.append(f"- **事实摘要**：{summary}")
+                lines.append(f"- **事实摘要**：{digest_inline(summary)}")
             if ev.ai_analysis_json:
                 ai = ev.ai_analysis_json
                 if ai.get("core_change"):
-                    lines.append(f"- **AI 核心变化**：{ai['core_change']}")
+                    lines.append(f"- **AI 核心变化**：{digest_inline(str(ai['core_change']))}")
                 if ai.get("developer_impact"):
-                    lines.append(f"- **开发者影响**：{ai['developer_impact']}")
+                    lines.append(f"- **开发者影响**：{digest_inline(str(ai['developer_impact']))}")
             sources_md = []
             seen_urls: set[str] = set()
-            for link in ev.item_links[:4]:
+            for link in ev.item_links:
                 ri = link.raw_item
-                if ri.canonical_url in seen_urls:
+                if ri.content_kind != "news" or not cutoff <= ensure_utc(ri.published_at) <= now or ri.canonical_url in seen_urls:
                     continue
                 seen_urls.add(ri.canonical_url)
                 sname = ri.source.name if ri.source else link.role
-                sources_md.append(f"[{sname}]({ri.canonical_url})")
+                sources_md.append(digest_source(sname, ri.canonical_url))
+                if len(sources_md) >= 4:
+                    break
+            if not ev.item_links and ev.primary_url:
+                sources_md.append(digest_source("原文", ev.primary_url))
             if sources_md:
                 lines.append(f"- **原始来源**：{' · '.join(sources_md)}")
             lines.append("")
@@ -218,9 +245,9 @@ def generate_digest_markdown(
             link_url = d.discussion_url or d.canonical_url
             d_title = d.title_zh or d.title
             d_excerpt = d.excerpt_zh or d.excerpt
-            lines.append(f"- **[{sname}] [{d_title}]({link_url})**{meta_tag}")
+            lines.append(f"- **{digest_inline(sname)} · {digest_source(d_title, link_url)}**{meta_tag}")
             if d_excerpt:
-                lines.append(f"  > {d_excerpt[:220]}")
+                lines.append(f"  > {digest_inline(d_excerpt[:220])}")
         lines.append("")
 
     lines.append("---")

@@ -62,6 +62,21 @@ def test_daily_suppresses_reprints_but_keeps_real_updates(db_session):
     assert "新进展" in third.markdown and "正式开放 Nova API" in third.markdown
 
 
+def test_issue_keeps_report_text_and_original_link_together(db_session):
+    db = db_session
+    event = report(db, CUTOFF - timedelta(hours=1), excerpt="第一批开发者可以在控制台提交申请，目前仅支持测试账号使用。")
+    event.item_links[0].raw_item.canonical_url = "https://example.org/test(a)?v=1&source=demo"
+    report(db, CUTOFF + timedelta(hours=2), "OpenAI 正式开放 Nova API", event=event, excerpt="现已全量开放。")
+    event.summary = "这是发布后的更新，不应覆盖快照。"
+    db.commit()
+    issue = ensure_daily_edition(db, CUTOFF)
+    assert issue.event_ids == [event.id]
+    assert "test%28a%29?v=1&source=demo" in issue.markdown
+    assert "目前仅支持测试账号使用。" in issue.markdown
+    assert "全量开放" not in issue.markdown and "发布后的更新" not in issue.markdown
+    assert event.item_links[1].raw_item.canonical_url not in issue.markdown
+
+
 def test_daily_concurrent_publisher_returns_winning_snapshot(db_session, monkeypatch):
     db = db_session
     report(db, CUTOFF - timedelta(hours=1))

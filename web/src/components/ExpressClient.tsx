@@ -1,0 +1,1917 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
+import {
+  ArrowUpRight,
+  BookmarkPlus,
+  BookOpen,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  Eye,
+  Flame,
+  Heart,
+  Languages,
+  Layers3,
+  LoaderCircle,
+  MessageCircle,
+  Newspaper,
+  PenLine,
+  Plus,
+  RefreshCw,
+  Repeat2,
+  Search,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Star,
+  Upload,
+  UserPlus,
+  Users,
+  X,
+  Zap,
+} from "lucide-react";
+import { usePersonalAI } from "@/components/PersonalAI";
+import { WritingPreview } from "@/components/WritingPreview";
+import {
+  ADMIN_BASE,
+  PUBLIC_SITE,
+  apiFetch,
+  formatCompactNumber,
+  formatRelativeTime,
+  sourceAvatarMeta,
+} from "@/lib/api";
+import type {
+  ExpressAskResponse,
+  ExpressPostItem,
+  ExpressResponse,
+  MonitoredAccountItem,
+  MonitoredAccountsResponse,
+} from "@/lib/types";
+
+const FOLLOWS_KEY = "aihot.express.follows.v1";
+const BASKET_KEY = "aihot.express.basket.v1";
+const PAGE_BATCH = 30;
+
+const ROLE_TABS = [
+  { key: "all", label: "全部" },
+  { key: "company", label: "公司" },
+  { key: "founder", label: "创始人" },
+  { key: "researcher", label: "研究员" },
+  { key: "developer", label: "开发者" },
+  { key: "blogger", label: "博主" },
+  { key: "investor", label: "投资人" },
+  { key: "cn_creator", label: "中文创作者" },
+] as const;
+
+const EXPRESS_CATEGORIES = [
+  { key: "opinion", label: "观点访谈" },
+  { key: "research_eval", label: "研究评测" },
+  { key: "product_launch", label: "产品发布" },
+  { key: "tutorial", label: "实操教程" },
+  { key: "safety_policy", label: "安全监管" },
+  { key: "new_model", label: "新模型" },
+  { key: "business", label: "商业动态" },
+  { key: "enterprise", label: "企业落地" },
+  { key: "funding", label: "创业投资" },
+  { key: "compute_chip", label: "算力芯片" },
+] as const;
+
+const ROLE_BADGE_STYLE: Record<string, string> = {
+  company: "border-emerald-600/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
+  founder: "border-indigo-600/25 bg-indigo-500/10 text-indigo-800 dark:text-indigo-300",
+  researcher: "border-teal-600/25 bg-teal-500/10 text-teal-800 dark:text-teal-300",
+  developer: "border-sky-600/25 bg-sky-500/10 text-sky-800 dark:text-sky-300",
+  blogger: "border-amber-600/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+  investor: "border-purple-600/25 bg-purple-500/10 text-purple-800 dark:text-purple-300",
+  cn_creator: "border-rose-600/25 bg-rose-500/10 text-rose-800 dark:text-rose-300",
+};
+
+const PLATFORM_LABELS: Record<string, string> = {
+  x: "X 原帖",
+  bluesky: "Bluesky",
+  official: "官方公告",
+  github: "GitHub 发布",
+  blog: "一手专栏",
+};
+
+function matchesPostQuery(post: ExpressPostItem, needle: string): boolean {
+  if (!needle) return true;
+  const nl = needle.toLowerCase();
+  if (
+    post.author_handle.toLowerCase().includes(nl) ||
+    post.author_name.toLowerCase().includes(nl) ||
+    post.author_org.toLowerCase().includes(nl) ||
+    post.original_text.toLowerCase().includes(nl) ||
+    post.translated_text.toLowerCase().includes(nl)
+  ) {
+    return true;
+  }
+  if (post.entities.some((e) => e.toLowerCase().includes(nl))) return true;
+  if (post.tags.some((t) => t.toLowerCase().includes(nl))) return true;
+  if (
+    post.propagations.some(
+      (pr) =>
+        pr.account_handle.toLowerCase().includes(nl) || pr.account_name.toLowerCase().includes(nl)
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function ExpressCard({
+  post,
+  followed,
+  inBasket,
+  onToggleFollow,
+  onFilterAuthor,
+  onFilterCategory,
+  onSendStudio,
+  onToggleBasket,
+}: {
+  post: ExpressPostItem;
+  followed: boolean;
+  inBasket: boolean;
+  onToggleFollow: (handle: string) => void;
+  onFilterAuthor: (handle: string) => void;
+  onFilterCategory: (cat: string) => void;
+  onSendStudio: (posts: ExpressPostItem[], skillSlug: string) => void;
+  onToggleBasket: (post: ExpressPostItem) => void;
+}) {
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [expandedText, setExpandedText] = useState(false);
+  const [showPropagation, setShowPropagation] = useState(false);
+
+  const avatar = sourceAvatarMeta(post.author_name || post.author_handle);
+  const zhText = (post.translated_text || post.original_text || "").trim();
+  const isLong = zhText.length > 320 || zhText.split("\n").length > 6;
+  const displayZh = !expandedText && isLong ? zhText.slice(0, 310).trimEnd() + "…" : zhText;
+  const reposters = post.reposted_by || [];
+
+  return (
+    <article
+      id={`express-${post.post_id}`}
+      className="page-panel p-4 transition-colors hover:border-line-strong sm:p-5"
+    >
+      {/* Multi-account merged propagation banner */}
+      {reposters.length > 0 && !post.forced_reposter && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/20 bg-accent-soft/55 px-3 py-1.5 text-xs text-ink-2">
+          <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-accent-fg">
+            <Repeat2 size={14} className="shrink-0" />
+            <span>
+              {reposters
+                .slice(0, 3)
+                .map((r) => r.account_name)
+                .join("、")}
+              {reposters.length > 3 ? ` 等 ${reposters.length} 位关注账号` : `（${reposters.length} 位监测账号）`}
+              转发 · 传播中
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowPropagation((v) => !v)}
+            className="text-xs font-semibold text-accent-fg hover:underline"
+          >
+            {showPropagation ? "收起传播详情" : "查看传播详情"}
+          </button>
+        </div>
+      )}
+
+      {/* Unmerged single reposter banner when merge_reposts=false */}
+      {post.forced_reposter && post.forced_reposter.action_type !== "post" && (
+        <div className="mb-2.5 flex items-center gap-1.5 text-xs font-medium text-ink-3">
+          <Repeat2 size={13} className="text-accent-fg" />
+          <span>
+            {post.forced_reposter.account_name} (@{post.forced_reposter.account_handle}) 转发于{" "}
+            {formatRelativeTime(post.forced_reposter.acted_at)}
+          </span>
+        </div>
+      )}
+
+      {showPropagation && reposters.length > 0 && (
+        <div className="mb-3.5 space-y-1.5 rounded-lg border border-line bg-subtle p-3 text-xs">
+          <div className="font-semibold text-ink">监测账号传播轨迹（已自动合并去重，仅翻译一次原帖）</div>
+          {post.propagations.map((pr, idx) => (
+            <div key={`${pr.account_handle}-${idx}`} className="flex flex-wrap items-center gap-2 text-ink-2">
+              <button
+                type="button"
+                onClick={() => onFilterAuthor(pr.account_handle)}
+                className="font-semibold text-ink hover:text-accent-fg"
+              >
+                {pr.account_name} (@{pr.account_handle})
+              </button>
+              <span className="rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] text-ink-3">
+                {pr.account_role_label}
+              </span>
+              <span className="text-ink-3">
+                {pr.action_type === "repost" ? "转发" : pr.action_type === "quote" ? "引用点评" : "原始发布"} ·{" "}
+                {formatRelativeTime(pr.acted_at)}
+              </span>
+              {pr.comment_text_zh && (
+                <span className="basis-full border-l-2 border-accent pl-2 text-ink-2">{pr.comment_text_zh}</span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Author header */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          {post.author_avatar ? (
+            <img
+              src={post.author_avatar}
+              alt=""
+              className="h-10 w-10 shrink-0 rounded-full border border-line object-cover"
+              loading="lazy"
+            />
+          ) : (
+            <div
+              className={`grid h-10 w-10 shrink-0 place-items-center rounded-full border text-sm font-bold ${avatar.toneClass}`}
+            >
+              {avatar.initial}
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onFilterAuthor(post.author_handle)}
+                className="truncate text-[15px] font-bold text-ink hover:text-accent-fg"
+              >
+                {post.author_name}
+              </button>
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${
+                  ROLE_BADGE_STYLE[post.author_role] || ROLE_BADGE_STYLE.blogger
+                }`}
+              >
+                {post.author_role_label}
+              </span>
+              {post.is_official && (
+                <span className="inline-flex items-center gap-0.5 rounded border border-emerald-600/30 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                  <ShieldCheck size={11} />
+                  官方
+                </span>
+              )}
+              <span className="text-xs text-ink-3">· {formatRelativeTime(post.published_at)}</span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-ink-3">
+              <button
+                type="button"
+                onClick={() => onFilterAuthor(post.author_handle)}
+                className="hover:text-accent-fg"
+              >
+                @{post.author_handle}
+              </button>
+              {post.author_org && <span>· {post.author_org}</span>}
+              <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px]">
+                {PLATFORM_LABELS[post.platform] || post.platform}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onToggleFollow(post.author_handle)}
+          aria-pressed={followed}
+          title={followed ? "取消关注该作者" : "加入我的关注"}
+          className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+            followed
+              ? "border-accent bg-accent-soft text-accent-fg"
+              : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink"
+          }`}
+        >
+          <Star size={13} className={followed ? "fill-current" : ""} />
+          <span className="hidden sm:inline">{followed ? "已关注" : "关注"}</span>
+        </button>
+      </div>
+
+      {/* Translated body */}
+      <div className="mt-3.5 space-y-2.5">
+        <p className="whitespace-pre-line text-[15px] leading-[1.82] text-ink">{displayZh}</p>
+        {isLong && (
+          <button
+            type="button"
+            onClick={() => setExpandedText((v) => !v)}
+            className="text-xs font-semibold text-accent-fg hover:underline"
+          >
+            {expandedText ? "收起全文" : "展开全文"}
+          </button>
+        )}
+
+        {/* Inline English original expansion */}
+        {showOriginal && post.has_distinct_original && (
+          <div className="rounded-lg border border-line bg-subtle p-3.5 text-[13.5px] leading-7 text-ink-2">
+            <div className="mb-1 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-3">
+              <span>Original Text · 原始英文内容</span>
+              <button type="button" onClick={() => setShowOriginal(false)} className="hover:text-ink">
+                收起
+              </button>
+            </div>
+            <p className="whitespace-pre-line">{post.original_text}</p>
+          </div>
+        )}
+      </div>
+
+      {/* Media grid */}
+      {post.media.length > 0 && (
+        <div
+          className={`mt-3 grid gap-2 ${
+            post.media.length === 1 ? "max-w-lg grid-cols-1" : "grid-cols-2"
+          }`}
+        >
+          {post.media.slice(0, 4).map((m, idx) => (
+            <a
+              key={idx}
+              href={m.url || post.canonical_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group relative block overflow-hidden rounded-xl border border-line bg-subtle"
+            >
+              {m.preview_url || (m.type === "image" && m.url) ? (
+                <img
+                  src={m.preview_url || m.url}
+                  alt={m.alt || "原帖媒体"}
+                  loading="lazy"
+                  className="max-h-60 w-full object-cover transition-transform group-hover:scale-[1.01]"
+                />
+              ) : (
+                <div className="flex h-28 items-center justify-center text-xs text-ink-3">
+                  点击查看原帖视频媒体 ↗
+                </div>
+              )}
+              {m.type === "video" && (
+                <span className="absolute bottom-2 right-2 rounded bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white">
+                  视频{m.duration_sec ? ` · ${m.duration_sec}s` : ""}
+                </span>
+              )}
+            </a>
+          ))}
+        </div>
+      )}
+
+      {/* Quoted original post */}
+      {post.quoted_post && (
+        <div className="mt-3 rounded-xl border border-line bg-subtle/75 p-3.5 text-[13.5px] leading-relaxed text-ink-2">
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-ink">
+              引用 {post.quoted_post.author_name} (@{post.quoted_post.author_handle})
+            </span>
+            {post.quoted_post.url && (
+              <a
+                href={post.quoted_post.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-0.5 text-ink-3 hover:text-accent-fg"
+              >
+                原引帖 <ArrowUpRight size={12} />
+              </a>
+            )}
+          </div>
+          <p className="whitespace-pre-line">
+            {showOriginal
+              ? post.quoted_post.text
+              : post.quoted_post.text_zh || post.quoted_post.text}
+          </p>
+        </div>
+      )}
+
+      {/* Taxonomy & Three-Stage Linkage Badges (Express <-> Brief <-> Deep Read) */}
+      <div className="mt-3.5 flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() => onFilterCategory(post.express_category)}
+          className="rounded-md border border-line bg-subtle px-2 py-0.5 font-medium text-ink-2 hover:border-accent hover:text-accent-fg"
+        >
+          #{post.express_category_label}
+        </button>
+
+        {post.in_daily_brief && (
+          <Link
+            href="/digest"
+            className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-800 hover:brightness-95 dark:text-amber-300"
+          >
+            <Newspaper size={12} />
+            已入选日报
+          </Link>
+        )}
+
+        {post.event_id && post.has_deep_article && (
+          <Link
+            href={`/insights/${post.event_id}`}
+            className="inline-flex items-center gap-1 rounded-md border border-teal-600/30 bg-teal-500/10 px-2 py-0.5 font-semibold text-teal-800 hover:brightness-95 dark:text-teal-300"
+          >
+            <BookOpen size={12} />
+            深度解读
+          </Link>
+        )}
+
+        {post.event_id && (
+          <Link
+            href={`/events/${post.event_id}`}
+            className="inline-flex items-center gap-1 rounded-md border border-accent/25 bg-accent-soft/60 px-2 py-0.5 font-medium text-accent-fg hover:underline"
+            title={post.event_title || "查看关联聚合事件"}
+          >
+            关联事件
+          </Link>
+        )}
+
+        {post.entities.slice(0, 4).map((ent) => (
+          <Link
+            key={ent}
+            href={`/entities/${encodeURIComponent(ent)}`}
+            className="text-ink-3 hover:text-accent-fg"
+          >
+            #{ent}
+          </Link>
+        ))}
+      </div>
+
+      {/* Metrics + Source check + 1-Click Creation Footer */}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs text-ink-3">
+        <div className="flex flex-wrap items-center gap-3.5 tabular-nums">
+          {post.metrics.reposts != null && (
+            <span className="inline-flex items-center gap-1" title="转发数">
+              <Repeat2 size={13} />
+              {formatCompactNumber(post.metrics.reposts)}
+            </span>
+          )}
+          {post.metrics.likes != null && (
+            <span className="inline-flex items-center gap-1" title="喜欢数">
+              <Heart size={13} />
+              {formatCompactNumber(post.metrics.likes)}
+            </span>
+          )}
+          {post.metrics.replies != null && (
+            <span className="inline-flex items-center gap-1" title="评论/回复数">
+              <MessageCircle size={13} />
+              {formatCompactNumber(post.metrics.replies)}
+            </span>
+          )}
+          {post.metrics.views != null && post.metrics.views > 0 && (
+            <span className="inline-flex items-center gap-1" title="浏览/曝光">
+              <Eye size={13} />
+              {formatCompactNumber(post.metrics.views)}
+            </span>
+          )}
+
+          {post.has_distinct_original && (
+            <button
+              type="button"
+              onClick={() => setShowOriginal((v) => !v)}
+              aria-pressed={showOriginal}
+              className="inline-flex items-center gap-1 font-medium text-ink-2 hover:text-accent-fg"
+            >
+              <Languages size={13} />
+              {showOriginal ? "收起原文" : "看原文"}
+            </button>
+          )}
+          <a
+            href={post.canonical_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-0.5 font-medium text-ink-2 hover:text-accent-fg"
+          >
+            {post.platform === "x" ? "看原推" : "看原帖"}
+            <ArrowUpRight size={13} />
+          </a>
+        </div>
+
+        {/* Direct Creation Buttons -> Studio */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onSendStudio([post], "x-single-post")}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-subtle px-2 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
+          >
+            <Send size={12} />
+            写推文
+          </button>
+          <button
+            type="button"
+            onClick={() => onSendStudio([post], "x-hot-thread")}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-subtle px-2 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
+          >
+            <Layers3 size={12} />
+            写串帖
+          </button>
+          <button
+            type="button"
+            onClick={() => onSendStudio([post], "wechat-deep-article")}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-subtle px-2 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
+          >
+            <PenLine size={12} />
+            写文章
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleBasket(post)}
+            aria-pressed={inBasket}
+            title="加入个人选题库，支持多条速递合并成文"
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition ${
+              inBasket
+                ? "border-accent bg-accent-soft text-accent-fg"
+                : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink"
+            }`}
+          >
+            {inBasket ? <Check size={12} /> : <BookmarkPlus size={12} />}
+            {inBasket ? "已入选题" : "选题库"}
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export function ExpressClient({
+  initialData,
+  initialAccounts,
+  initialDate = "today",
+  initialRole = "all",
+  initialCategory = "",
+  initialQuery = "",
+  initialHandle = "",
+  initialPostId = "",
+}: {
+  initialData: ExpressResponse | null;
+  initialAccounts: MonitoredAccountsResponse | null;
+  initialDate?: string;
+  initialRole?: string;
+  initialCategory?: string;
+  initialQuery?: string;
+  initialHandle?: string;
+  initialPostId?: string;
+}) {
+  const { push } = usePageNavigation();
+  const personalAI = usePersonalAI();
+
+  const [data, setData] = useState<ExpressResponse | null>(initialData);
+  const [accountsData, setAccountsData] = useState<MonitoredAccountsResponse | null>(initialAccounts);
+  const [dateMode, setDateMode] = useState<string>(initialDate);
+  const [customDate, setCustomDate] = useState<string>(
+    /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : ""
+  );
+  const [sort, setSort] = useState<"latest" | "hot" | "rising">("latest");
+  const [role, setRole] = useState<string>(initialRole);
+  const [onlyFollowed, setOnlyFollowed] = useState(false);
+  const [category, setCategory] = useState<string>(initialCategory);
+  const [authorFilter, setAuthorFilter] = useState<string>(initialHandle);
+  const [inputValue, setInputValue] = useState<string>(initialQuery);
+
+  const [aiOnly, setAiOnly] = useState(true);
+  const [mergeReposts, setMergeReposts] = useState(true);
+  const [briefOnly, setBriefOnly] = useState(false);
+  const [officialOnly, setOfficialOnly] = useState(false);
+  const [watching, setWatching] = useState(true);
+
+  const [visibleCount, setVisibleCount] = useState(PAGE_BATCH);
+  const [loading, setLoading] = useState(false);
+  const [syncingAdmin, setSyncingAdmin] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  // Personal follows & topic basket in localStorage
+  const [follows, setFollows] = useState<string[]>([]);
+  const [basket, setBasket] = useState<ExpressPostItem[]>([]);
+
+  // Search + AI Q&A state
+  const [asking, setAsking] = useState(false);
+  const [askAnswer, setAskAnswer] = useState<ExpressAskResponse | null>(null);
+  const [personalAnswer, setPersonalAnswer] = useState<string>("");
+  const [askingPersonal, setAskingPersonal] = useState(false);
+  const askAbortRef = useRef<AbortController | null>(null);
+
+  // Right sidebar tab & account recommendation / admin modals
+  const [sideTab, setSideTab] = useState<"active" | "impact" | "repost" | "directory">("active");
+  const [showRecommendModal, setShowRecommendModal] = useState(false);
+  const [recHandle, setRecHandle] = useState("");
+  const [recName, setRecName] = useState("");
+  const [recRole, setRecRole] = useState("blogger");
+  const [recOrg, setRecOrg] = useState("");
+  const [recReason, setRecReason] = useState("");
+  const [recMessage, setRecMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [showBatchModal, setShowBatchModal] = useState(false);
+  const [batchText, setBatchText] = useState("");
+  const [adminMessage, setAdminMessage] = useState<string | null>(null);
+
+  // Hydrate follows & basket from localStorage
+  useEffect(() => {
+    try {
+      const savedFollows = JSON.parse(localStorage.getItem(FOLLOWS_KEY) || "[]");
+      if (Array.isArray(savedFollows)) {
+        setFollows(savedFollows.filter((x): x is string => typeof x === "string"));
+      }
+      const savedBasket = JSON.parse(localStorage.getItem(BASKET_KEY) || "[]");
+      if (Array.isArray(savedBasket)) {
+        setBasket(savedBasket.filter((x) => x && typeof x.post_id === "string").slice(0, 10));
+      }
+    } catch {
+      // Ignore private browsing storage restriction
+    }
+  }, []);
+
+  function toggleFollow(handle: string) {
+    const clean = handle.trim().replace(/^@/, "");
+    setFollows((prev) => {
+      const exists = prev.some((h) => h.toLowerCase() === clean.toLowerCase());
+      const next = exists
+        ? prev.filter((h) => h.toLowerCase() !== clean.toLowerCase())
+        : [...prev, clean];
+      try {
+        localStorage.setItem(FOLLOWS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota
+      }
+      return next;
+    });
+  }
+
+  function toggleBasket(post: ExpressPostItem) {
+    setBasket((prev) => {
+      const exists = prev.some((p) => p.post_id === post.post_id);
+      const next = exists
+        ? prev.filter((p) => p.post_id !== post.post_id)
+        : [...prev.slice(-7), post];
+      try {
+        localStorage.setItem(BASKET_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }
+
+  // Server fetch only when date window, merge_reposts, or manual refresh changes!
+  // Day-level role, category, keyword & author filtering happen in-browser at 0ms latency!
+  const fetchParams = useMemo(() => {
+    const p = new URLSearchParams({
+      date: dateMode,
+      ai_only: "false", // Load both AI and non-AI in window so toggling `只看 AI` is instant in browser
+      merge_reposts: String(mergeReposts),
+      limit: "250",
+    });
+    if (initialPostId && dateMode === initialDate && revision === 0) {
+      p.set("post_id", initialPostId);
+    }
+    return p.toString();
+  }, [dateMode, mergeReposts, initialPostId, initialDate, revision]);
+
+  const initialQueryKey = useRef(fetchParams);
+
+  useEffect(() => {
+    if (!watching) return;
+    const tick = () => {
+      if (!document.hidden) setRevision((v) => v + 1);
+    };
+    const timer = window.setInterval(tick, 60000);
+    return () => window.clearInterval(timer);
+  }, [watching]);
+
+  useEffect(() => {
+    if (initialData && initialQueryKey.current === fetchParams && revision === 0) {
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    apiFetch(`/api/express?${fetchParams}`, { cache: "no-store", signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error();
+        const next: ExpressResponse = await res.json();
+        if (!controller.signal.aborted) {
+          setData(next);
+          setVisibleCount(PAGE_BATCH);
+        }
+      })
+      .catch(() => {
+        // Keep last usable data on transient failure
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [fetchParams, revision]);
+
+  // Reset visible batch size when filters change
+  useEffect(() => {
+    setVisibleCount(PAGE_BATCH);
+  }, [role, onlyFollowed, category, authorFilter, inputValue, aiOnly, briefOnly, officialOnly, sort]);
+
+  // In-browser instant filtering & dynamic facet counts (mirrors xiaohu.ai client-side day filtering!)
+  const followSet = useMemo(() => new Set(follows.map((f) => f.toLowerCase())), [follows]);
+  const allLoadedPosts = data?.posts ?? [];
+
+  const baseFiltered = useMemo(() => {
+    const q = inputValue.trim();
+    const authorLower = authorFilter.trim().replace(/^@/, "").toLowerCase();
+    return allLoadedPosts.filter((p) => {
+      if (aiOnly && !p.is_ai_relevant) return false;
+      if (officialOnly && !p.is_official) return false;
+      if (briefOnly && !p.in_daily_brief) return false;
+      if (onlyFollowed) {
+        const hitAuthor = followSet.has(p.author_handle.toLowerCase());
+        const hitProp = p.propagations.some((pr) => followSet.has(pr.account_handle.toLowerCase()));
+        if (!hitAuthor && !hitProp) return false;
+      }
+      if (authorLower) {
+        const hitAuthor = p.author_handle.toLowerCase() === authorLower;
+        const hitProp = p.propagations.some((pr) => pr.account_handle.toLowerCase() === authorLower);
+        if (!hitAuthor && !hitProp) return false;
+      }
+      if (q && !matchesPostQuery(p, q)) return false;
+      return true;
+    });
+  }, [allLoadedPosts, aiOnly, officialOnly, briefOnly, onlyFollowed, followSet, authorFilter, inputValue]);
+
+  const liveRoleCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: baseFiltered.length };
+    for (const rt of ROLE_TABS) {
+      if (rt.key !== "all") counts[rt.key] = 0;
+    }
+    for (const p of baseFiltered) {
+      counts[p.author_role] = (counts[p.author_role] || 0) + 1;
+    }
+    return counts;
+  }, [baseFiltered]);
+
+  const roleFiltered = useMemo(
+    () => (role === "all" ? baseFiltered : baseFiltered.filter((p) => p.author_role === role)),
+    [baseFiltered, role]
+  );
+
+  const liveCategoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of EXPRESS_CATEGORIES) counts[c.key] = 0;
+    for (const p of roleFiltered) {
+      counts[p.express_category] = (counts[p.express_category] || 0) + 1;
+    }
+    return counts;
+  }, [roleFiltered]);
+
+  const finalPosts = useMemo(() => {
+    const list = category
+      ? roleFiltered.filter((p) => p.express_category === category)
+      : [...roleFiltered];
+    if (sort === "hot") {
+      list.sort(
+        (a, b) =>
+          b.repost_accounts_count - a.repost_accounts_count ||
+          b.importance_score - a.importance_score ||
+          (b.metrics.likes || 0) - (a.metrics.likes || 0)
+      );
+    } else if (sort === "rising") {
+      list.sort(
+        (a, b) =>
+          b.velocity_score - a.velocity_score ||
+          b.repost_accounts_count - a.repost_accounts_count ||
+          Date.parse(b.last_activity_at) - Date.parse(a.last_activity_at)
+      );
+    } else {
+      list.sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at));
+    }
+    return list;
+  }, [roleFiltered, category, sort]);
+
+  const liveBriefCount = useMemo(
+    () => finalPosts.filter((p) => p.in_daily_brief).length,
+    [finalPosts]
+  );
+
+  const dynamicQuickQuestions = useMemo(() => {
+    const q = inputValue.trim();
+    const list: string[] = [];
+    if (q) list.push(`一手账号与 X 上大家怎么看 ${q}？`);
+    if (authorFilter) list.push(`@${authorFilter} 最近关注和发布了什么核心观点？`);
+    for (const item of data?.quick_questions || [
+      "今天大家在聊什么核心 AI 热点？",
+      "今天发布了哪些新模型与产品更新？",
+    ]) {
+      if (!list.includes(item)) list.push(item);
+    }
+    return list.slice(0, 4);
+  }, [inputValue, authorFilter, data?.quick_questions]);
+
+  async function handleAskQuestion(questionText?: string) {
+    const q = (questionText ?? inputValue).trim();
+    if (q.length < 2) return;
+    askAbortRef.current?.abort();
+    const controller = new AbortController();
+    askAbortRef.current = controller;
+    setAsking(true);
+    setPersonalAnswer("");
+    try {
+      const res = await apiFetch("/api/express/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          question: q,
+          date: dateMode,
+          role,
+          category,
+          use_ai: !PUBLIC_SITE,
+        }),
+      });
+      if (!res.ok) throw new Error();
+      const ans: ExpressAskResponse = await res.json();
+      if (!controller.signal.aborted) {
+        setAskAnswer(ans);
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setAskAnswer({
+          question: q,
+          mode: "error",
+          answer_md: "站内问答暂时无法响应，请稍后重试。",
+          citations: [],
+        });
+      }
+    } finally {
+      if (askAbortRef.current === controller) setAsking(false);
+    }
+  }
+
+  async function handlePersonalAIDeepAsk() {
+    if (!askAnswer || !personalAI.configured || askingPersonal) return;
+    setAskingPersonal(true);
+    try {
+      const context = askAnswer.citations.map((c) => ({
+        index: c.index,
+        author: `${c.author_name} (@${c.author_handle})`,
+        role: c.author_role_label,
+        text: c.text_zh,
+      }));
+      const reply = await personalAI.generate(
+        "你是 AI 情报分析师。请仅根据提供的一手速递材料回答用户问题，用 [1]、[2] 标注引用编号，区分官方事实与个人观点，控制在 260 字以内，不编造材料以外的信息。",
+        JSON.stringify({ question: askAnswer.question, dispatches: context })
+      );
+      setPersonalAnswer(reply);
+    } catch (err) {
+      setPersonalAnswer(err instanceof Error ? err.message : "个人 AI 调用失败");
+    } finally {
+      setAskingPersonal(false);
+    }
+  }
+
+  function sendPostsToStudio(selectedPosts: ExpressPostItem[], skillSlug: string) {
+    if (!selectedPosts.length) return;
+    // Single post with linked event & single-event skill can also carry full rich Express text via brief snapshot so original quote is never lost!
+    const single = selectedPosts.length === 1;
+    const title = single
+      ? `${selectedPosts[0].author_name} (@${selectedPosts[0].author_handle}) 一手速递`
+      : `AI 速递选题合集（${selectedPosts.length} 条一手动态）`;
+    const text = selectedPosts
+      .map((p, idx) => {
+        const header = single
+          ? `${p.author_name} (@${p.author_handle} · ${p.author_role_label})：`
+          : `${idx + 1}. ${p.author_name} (@${p.author_handle} · ${p.author_role_label})：`;
+        const body = (p.translated_text || p.original_text || "").trim();
+        const quote = p.quoted_post
+          ? `\n引用 @${p.quoted_post.author_handle}：「${(p.quoted_post.text_zh || p.quoted_post.text).slice(0, 220)}」`
+          : "";
+        return `${header}\n${body}${quote}`;
+      })
+      .join("\n\n");
+    const urls = Array.from(
+      new Set(
+        selectedPosts
+          .flatMap((p) => [p.canonical_url, p.quoted_post?.url || ""])
+          .filter((u) => /^https?:\/\//i.test(u))
+      )
+    ).slice(0, 12);
+
+    try {
+      const key = crypto.randomUUID();
+      sessionStorage.setItem(
+        "aihot.studio.brief.v1." + key,
+        JSON.stringify({
+          title,
+          text,
+          urls,
+          missing: [],
+          count: selectedPosts.length,
+          sourceLabel: "AI 速递一手素材",
+          createdAt: Date.now(),
+          admin: Boolean(ADMIN_BASE),
+        })
+      );
+      push(`/studio?brief=${encodeURIComponent(key)}&skill=${encodeURIComponent(skillSlug)}`);
+    } catch {
+      if (single && selectedPosts[0].event_id) {
+        push(`/studio?event=${encodeURIComponent(selectedPosts[0].event_id)}&skill=${encodeURIComponent(skillSlug)}`);
+      }
+    }
+  }
+
+  async function submitRecommendation(e: React.FormEvent) {
+    e.preventDefault();
+    setRecMessage(null);
+    try {
+      const res = await apiFetch("/api/express/recommendations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          handle: recHandle.trim(),
+          display_name: recName.trim(),
+          role: recRole,
+          organization: recOrg.trim(),
+          reason: recReason.trim(),
+        }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRecMessage({ ok: false, text: out.detail || "提交失败，请检查账号格式后重试。" });
+        return;
+      }
+      setRecMessage({ ok: true, text: `已提交 @${out.handle || recHandle}，站方审核通过后将纳入持续监测。` });
+      setRecHandle("");
+      setRecName("");
+      setRecOrg("");
+      setRecReason("");
+    } catch {
+      setRecMessage({ ok: false, text: "网络异常，请稍后重试。" });
+    }
+  }
+
+  async function refreshAccounts() {
+    const res = await apiFetch("/api/express/accounts?status=all", { cache: "no-store" });
+    if (res.ok) setAccountsData(await res.json());
+  }
+
+  async function handleAdminFetch() {
+    setSyncingAdmin(true);
+    setAdminMessage("正在采集监测账号最新动态并翻译归类…");
+    try {
+      const res = await apiFetch("/api/express/fetch", { method: "POST" });
+      const out = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setAdminMessage(
+          `同步完成：投影新增 ${out.projected_new || 0} 条，Bluesky 新增 ${out.bsky_new || 0} 条，X 接口新增 ${(out.x_api_new || 0) + (out.x_provider_new || 0) + (out.rsshub_new || 0)} 条，新译 ${out.translated || 0} 条。`
+        );
+        setRevision((v) => v + 1);
+        await refreshAccounts();
+      } else {
+        setAdminMessage(out.detail || "同步失败");
+      }
+    } finally {
+      setSyncingAdmin(false);
+    }
+  }
+
+  async function handleAdminModerateAccount(acct: MonitoredAccountItem, nextStatus: "active" | "paused" | "rejected") {
+    const res = await apiFetch(`/api/express/accounts/${acct.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    if (res.ok) {
+      await refreshAccounts();
+      setAdminMessage(`账号 @${acct.handle} 状态已更新为 ${nextStatus}。`);
+    }
+  }
+
+  async function handleBatchImport(e: React.FormEvent) {
+    e.preventDefault();
+    const lines = batchText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!lines.length) return;
+    const accounts = lines.slice(0, 500).map((line) => {
+      // Support `handle, display_name, role, organization` or bare `@handle`
+      const parts = line.split(/[,\t]/).map((s) => s.trim());
+      const handle = parts[0].replace(/^@/, "");
+      const display_name = parts[1] || handle;
+      const roleVal = ROLE_TABS.some((r) => r.key === parts[2] && r.key !== "all") ? parts[2] : "blogger";
+      const organization = parts[3] || "";
+      return { handle, display_name, role: roleVal, organization };
+    });
+    const res = await apiFetch("/api/express/accounts/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accounts }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (res.ok) {
+      setAdminMessage(`批量导入完成：新增 ${out.added || 0} 个监测账号，跳过重复/无效 ${out.skipped || 0} 个。`);
+      setBatchText("");
+      setShowBatchModal(false);
+      await refreshAccounts();
+    } else {
+      setAdminMessage(out.detail || "批量导入失败");
+    }
+  }
+
+  const visiblePosts = finalPosts.slice(0, visibleCount);
+  const pendingAccounts = useMemo(
+    () => (accountsData?.accounts || []).filter((a) => a.status === "pending"),
+    [accountsData]
+  );
+  const activeAccounts = useMemo(
+    () => (accountsData?.accounts || []).filter((a) => a.status === "active"),
+    [accountsData]
+  );
+
+  return (
+    <div className="space-y-4">
+      {/* Header & Stats Summary */}
+      <header className="page-panel p-4 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="section-title">
+                <Zap className="h-5 w-5 text-accent-fg" />
+                AI 速递
+              </h1>
+              <span className="rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-xs font-semibold text-accent-fg">
+                {data?.stats.monitored_accounts ?? accountsData?.total_active ?? 0} 个监测账号 · 实时中文流
+              </span>
+              {data?.fallback_window && (
+                <span className="text-xs text-ink-3">（展示最近 48 小时活跃快照）</span>
+              )}
+            </div>
+            <p className="mt-1 text-xs leading-5 text-ink-2 sm:text-[13px]">
+              第一时间追踪全球 AI 公司、创始人、研究员与核心开发者动态 · 当前匹配{" "}
+              <strong className="font-semibold text-ink">{finalPosts.length}</strong> 条速递 · 入选日报{" "}
+              <strong className="font-semibold text-amber-700 dark:text-amber-300">{liveBriefCount}</strong> 条
+              {data?.stats.repost_count ? ` · 已合并 ${data.stats.repost_count} 次跨账号传播` : ""}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowRecommendModal(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
+            >
+              <UserPlus size={14} />
+              推荐监测账号
+            </button>
+            {!PUBLIC_SITE && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowBatchModal(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink-2 transition hover:border-line-strong hover:text-ink"
+                >
+                  <Upload size={14} />
+                  批量导入
+                </button>
+                <button
+                  type="button"
+                  disabled={syncingAdmin}
+                  onClick={() => void handleAdminFetch()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-white transition hover:brightness-95 disabled:opacity-50"
+                >
+                  <RefreshCw size={14} className={syncingAdmin ? "animate-spin" : ""} />
+                  {syncingAdmin ? "采集中…" : "采集同步"}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              aria-pressed={watching}
+              onClick={() => setWatching((v) => !v)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-subtle px-2.5 text-xs font-medium text-ink-2"
+              title="前台每分钟自动检查新速递"
+            >
+              <span className={`h-2 w-2 rounded-full ${watching ? "bg-emerald-500" : "bg-line-strong"}`} />
+              {watching ? "自动刷新" : "已暂停"}
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => setRevision((v) => v + 1)}
+              className="tool-button border border-line"
+              aria-label="刷新速递"
+              title="刷新速递"
+            >
+              {loading ? <LoaderCircle size={15} className="animate-spin" /> : <RefreshCw size={15} />}
+            </button>
+          </div>
+        </div>
+
+        {adminMessage && (
+          <p role="status" className="mt-3 rounded-lg bg-subtle px-3 py-2 text-xs text-ink-2">
+            {adminMessage}
+          </p>
+        )}
+
+        {/* Unified Search + Instant Filter + AI Q&A Bar */}
+        <form
+          className="mt-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleAskQuestion();
+          }}
+        >
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <div className="relative flex-1">
+              <Search size={16} className="pointer-events-none absolute left-3.5 top-3 text-ink-3" />
+              <input
+                type="search"
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+                maxLength={160}
+                aria-label="搜索监测账号、关键词或向 AI 提问"
+                placeholder="输入人名、公司、关键词即时筛选；按回车向 AI 提问速递情报……"
+                className="h-10 w-full rounded-xl border border-line-strong bg-surface pl-10 pr-3 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-4 focus:ring-accent-soft"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={asking || inputValue.trim().length < 2}
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-white shadow-action transition hover:brightness-95 disabled:opacity-50"
+            >
+              {asking ? <LoaderCircle size={14} className="animate-spin" /> : <Sparkles size={14} />}
+              问速递 AI
+            </button>
+          </div>
+
+          {/* Dynamic Quick Questions */}
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-ink-3">快捷提问：</span>
+            {dynamicQuickQuestions.map((qq) => (
+              <button
+                key={qq}
+                type="button"
+                onClick={() => {
+                  void handleAskQuestion(qq);
+                }}
+                className="rounded-full border border-line bg-subtle px-2.5 py-1 text-ink-2 transition hover:border-accent hover:bg-accent-soft hover:text-accent-fg"
+              >
+                {qq}
+              </button>
+            ))}
+          </div>
+        </form>
+
+        {/* AI Q&A Answer Drawer */}
+        {askAnswer && (
+          <section className="mt-4 rounded-xl border border-accent/30 bg-accent-soft/35 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
+              <div className="flex items-center gap-2 text-sm font-bold text-ink">
+                <Sparkles size={15} className="text-accent-fg" />
+                <span>速递情报问答：{askAnswer.question}</span>
+                <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] font-normal text-ink-3">
+                  {askAnswer.mode === "platform_ai"
+                    ? `模型归纳 (${askAnswer.model_used})`
+                    : "站内引用合成"}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {PUBLIC_SITE && personalAI.configured && askAnswer.citations.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={askingPersonal}
+                    onClick={() => void handlePersonalAIDeepAsk()}
+                    className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 text-xs font-semibold text-white disabled:opacity-50"
+                  >
+                    <Sparkles size={12} />
+                    {askingPersonal ? "解读中…" : `用个人 AI (${personalAI.model}) 深度总结`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAskAnswer(null);
+                    setPersonalAnswer("");
+                  }}
+                  className="text-xs text-ink-3 hover:text-ink"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 text-sm leading-7 text-ink">
+              <WritingPreview content={personalAnswer || askAnswer.answer_md} />
+            </div>
+
+            {askAnswer.citations.length > 0 && (
+              <div className="mt-3 grid gap-2 border-t border-line pt-3 sm:grid-cols-2">
+                {askAnswer.citations.slice(0, 4).map((c) => (
+                  <a
+                    key={c.post_id}
+                    href={c.canonical_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-start gap-2 rounded-lg border border-line bg-surface p-2.5 text-xs text-ink-2 hover:border-accent"
+                  >
+                    <span className="rounded bg-accent-soft px-1.5 py-0.5 font-mono-num font-bold text-accent-fg">
+                      [{c.index}]
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <strong className="block truncate text-ink">
+                        {c.author_name} (@{c.author_handle}) · {c.category_label}
+                      </strong>
+                      <span className="mt-0.5 line-clamp-2">{c.text_zh}</span>
+                    </span>
+                  </a>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Multi-Dimensional Filter Rows */}
+        <div className="mt-4 space-y-3 border-t border-line pt-4">
+          {/* Date Window + Sort */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div role="group" aria-label="时间范围" className="section-tabs">
+                {(
+                  [
+                    ["today", "今天"],
+                    ["yesterday", "昨天"],
+                    ["7d", "近 7 天"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={dateMode === key}
+                    onClick={() => {
+                      setDateMode(key);
+                      setCustomDate("");
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="date"
+                aria-label="选择具体日期"
+                value={customDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCustomDate(val);
+                  if (val) setDateMode(val);
+                  else setDateMode("today");
+                }}
+                className="h-9 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink-2"
+              />
+            </div>
+
+            <div role="group" aria-label="排序方式" className="section-tabs">
+              {(
+                [
+                  ["latest", "最新"],
+                  ["hot", "热门"],
+                  ["rising", "飙升"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={sort === key}
+                  onClick={() => setSort(key)}
+                >
+                  {key === "rising" && <Flame size={13} />}
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Role Filter Bar */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {ROLE_TABS.map((rt) => {
+              const active = !onlyFollowed && role === rt.key;
+              const cnt = liveRoleCounts[rt.key] ?? 0;
+              return (
+                <button
+                  key={rt.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setOnlyFollowed(false);
+                    setRole(rt.key);
+                  }}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+                    active
+                      ? "border-accent bg-accent-soft font-semibold text-accent-fg"
+                      : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink"
+                  }`}
+                >
+                  <span>{rt.label}</span>
+                  <span className="font-mono-num text-[11px] opacity-75">{cnt}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              aria-pressed={onlyFollowed}
+              onClick={() => setOnlyFollowed((v) => !v)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+                onlyFollowed
+                  ? "border-accent bg-accent-soft font-semibold text-accent-fg"
+                  : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink"
+              }`}
+            >
+              <Star size={12} className={onlyFollowed ? "fill-current" : ""} />
+              <span>我的关注</span>
+              <span className="font-mono-num text-[11px] opacity-75">{follows.length}</span>
+            </button>
+          </div>
+
+          {/* 10 Fine-Grained Category Pills */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={category === ""}
+              onClick={() => setCategory("")}
+              className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition ${
+                category === ""
+                  ? "border-accent bg-accent text-white font-semibold"
+                  : "border-line bg-subtle text-ink-2 hover:text-ink"
+              }`}
+            >
+              全部分类 <span className="font-mono-num text-[11px] opacity-85">{roleFiltered.length}</span>
+            </button>
+            {EXPRESS_CATEGORIES.map((c) => {
+              const cnt = liveCategoryCounts[c.key] || 0;
+              const active = category === c.key;
+              return (
+                <button
+                  key={c.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setCategory(active ? "" : c.key)}
+                  className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition ${
+                    active
+                      ? "border-accent bg-accent text-white font-semibold"
+                      : "border-line bg-subtle text-ink-2 hover:border-line-strong hover:text-ink"
+                  }`}
+                >
+                  <span>{c.label}</span>
+                  <span className="font-mono-num text-[11px] opacity-80">{cnt}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Toggles & Active Author Chip */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-2">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={aiOnly}
+                onChange={(e) => setAiOnly(e.target.checked)}
+                className="accent-accent"
+              />
+              只看 AI 相关
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={mergeReposts}
+                onChange={(e) => setMergeReposts(e.target.checked)}
+                className="accent-accent"
+              />
+              合并多账号转发
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={briefOnly}
+                onChange={(e) => setBriefOnly(e.target.checked)}
+                className="accent-accent"
+              />
+              只看日报精选 ({liveBriefCount})
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={officialOnly}
+                onChange={(e) => setOfficialOnly(e.target.checked)}
+                className="accent-accent"
+              />
+              只看官方账号
+            </label>
+
+            {authorFilter && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-accent bg-accent-soft px-2.5 py-0.5 font-semibold text-accent-fg">
+                作者：@{authorFilter}
+                <button
+                  type="button"
+                  onClick={() => setAuthorFilter("")}
+                  aria-label="清除作者筛选"
+                  className="hover:opacity-75"
+                >
+                  <X size={13} />
+                </button>
+              </span>
+            )}
+
+            {(category || role !== "all" || onlyFollowed || authorFilter || inputValue || briefOnly || officialOnly) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCategory("");
+                  setRole("all");
+                  setOnlyFollowed(false);
+                  setAuthorFilter("");
+                  setInputValue("");
+                  setBriefOnly(false);
+                  setOfficialOnly(false);
+                }}
+                className="ml-auto font-medium text-accent-fg hover:underline"
+              >
+                重置全部筛选
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Topic Basket Bar (when user saved 1+ Express posts for multi-item creation) */}
+      {basket.length > 0 && (
+        <div className="page-panel flex flex-wrap items-center justify-between gap-3 border-accent/35 bg-accent-soft/45 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-bold text-accent-fg">个人选题库（已选 {basket.length} 条速递）</span>
+            <span className="text-ink-2">
+              {basket
+                .slice(0, 3)
+                .map((b) => `@${b.author_handle}`)
+                .join("、")}
+              {basket.length > 3 ? " 等" : ""}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => sendPostsToStudio(basket, "x-hot-thread")}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-accent bg-surface px-3 font-semibold text-accent-fg hover:bg-accent-soft"
+            >
+              <Layers3 size={13} />
+              合成 X 串帖
+            </button>
+            <button
+              type="button"
+              onClick={() => sendPostsToStudio(basket, "wechat-deep-article")}
+              className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 font-semibold text-white hover:brightness-95"
+            >
+              <PenLine size={13} />
+              合成深度文章
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBasket([]);
+                try {
+                  localStorage.removeItem(BASKET_KEY);
+                } catch {
+                  // Ignore
+                }
+              }}
+              className="text-ink-3 hover:text-ink"
+            >
+              清空
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Two-Column Layout: Timeline + Right Author/Propagation Hub */}
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+        {/* Left Feed Column */}
+        <section aria-label="AI 速递时间线" className="min-w-0 space-y-3.5">
+          {visiblePosts.length === 0 ? (
+            <div className="page-panel py-16 text-center text-sm text-ink-3">
+              {loading
+                ? "正在载入监测账号速递…"
+                : onlyFollowed && follows.length === 0
+                  ? "你还没有关注任何监测账号。可在右侧「账号库」或任意速递卡片右上角点击「关注」。"
+                  : "当前筛选条件下暂无匹配的速递动态，可切换至「近 7 天」或放宽筛选条件。"}
+            </div>
+          ) : (
+            <>
+              {visiblePosts.map((post) => (
+                <ExpressCard
+                  key={post.id}
+                  post={post}
+                  followed={followSet.has(post.author_handle.toLowerCase())}
+                  inBasket={basket.some((b) => b.post_id === post.post_id)}
+                  onToggleFollow={toggleFollow}
+                  onFilterAuthor={(h) => setAuthorFilter((cur) => (cur.toLowerCase() === h.toLowerCase() ? "" : h))}
+                  onFilterCategory={(cat) => setCategory((cur) => (cur === cat ? "" : cat))}
+                  onSendStudio={sendPostsToStudio}
+                  onToggleBasket={toggleBasket}
+                />
+              ))}
+
+              {finalPosts.length > visibleCount && (
+                <div className="pt-2 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((c) => c + PAGE_BATCH)}
+                    className="inline-flex h-10 items-center gap-2 rounded-xl border border-line-strong bg-surface px-5 text-xs font-semibold text-ink-2 transition hover:border-accent hover:text-accent-fg"
+                  >
+                    <ChevronDown size={15} />
+                    加载更多速递（已展示 {visiblePosts.length} / {finalPosts.length} 条）
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
+        {/* Right Leaderboard & Watchlist Hub */}
+        <aside className="space-y-4 lg:sticky lg:top-[86px]">
+          {/* Admin Pending Recommendations Moderation Box */}
+          {!PUBLIC_SITE && pendingAccounts.length > 0 && (
+            <div className="page-panel border-amber-500/35 p-4">
+              <h2 className="text-xs font-bold text-amber-800 dark:text-amber-300">
+                待审核读者推荐账号 ({pendingAccounts.length})
+              </h2>
+              <div className="mt-2.5 space-y-2.5 text-xs">
+                {pendingAccounts.slice(0, 6).map((acct) => (
+                  <div key={acct.id} className="rounded-lg border border-line bg-subtle p-2.5">
+                    <div className="font-semibold text-ink">
+                      {acct.display_name} (@{acct.handle}) · {acct.role}
+                    </div>
+                    {acct.recommend_reason && (
+                      <p className="mt-0.5 text-ink-2">{acct.recommend_reason}</p>
+                    )}
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleAdminModerateAccount(acct, "active")}
+                        className="rounded bg-emerald-600 px-2 py-0.5 font-semibold text-white"
+                      >
+                        通过并启用
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleAdminModerateAccount(acct, "rejected")}
+                        className="rounded border border-line bg-surface px-2 py-0.5 text-ink-3 hover:text-ink"
+                      >
+                        忽略
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="page-panel p-4">
+            <div className="flex items-center justify-between gap-2 border-b border-line pb-3">
+              <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                <Users size={15} className="text-accent-fg" />
+                监测风向榜
+              </h2>
+              <div className="flex gap-1 text-[11px]">
+                {(
+                  [
+                    ["active", "最活跃"],
+                    ["impact", "影响力"],
+                    ["repost", "共转热帖"],
+                    ["directory", "账号库"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={sideTab === key}
+                    onClick={() => setSideTab(key)}
+                    className={`rounded-md px-2 py-1 font-medium transition ${
+                      sideTab === key
+                        ? "bg-accent-soft font-semibold text-accent-fg"
+                        : "text-ink-3 hover:text-ink"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {sideTab === "active" && (
+              <div className="mt-3 space-y-2">
+                <p className="text-[11px] text-ink-3">今天谁说得最多 · 点击作者直接筛选时间线</p>
+                {(data?.leaderboards.most_active || []).map((item, idx) => (
+                  <div
+                    key={item.handle}
+                    className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition hover:bg-subtle"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAuthorFilter((cur) =>
+                          cur.toLowerCase() === item.handle.toLowerCase() ? "" : item.handle
+                        )
+                      }
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    >
+                      <span
+                        className={`w-4 font-mono-num font-bold ${
+                          idx < 3 ? "text-accent-fg" : "text-ink-3"
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <strong className="block truncate text-ink">{item.name}</strong>
+                        <span className="block truncate text-[11px] text-ink-3">
+                          @{item.handle} · {item.role_label}
+                        </span>
+                      </span>
+                    </button>
+                    <span className="shrink-0 rounded-md bg-subtle px-2 py-0.5 font-mono-num font-semibold text-ink-2">
+                      {item.count} 条
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {sideTab === "impact" && (
+              <div className="mt-3 space-y-2">
+                <p className="text-[11px] text-ink-3">按综合重要度与传播权重排序</p>
+                {(data?.leaderboards.highest_impact || []).map((item, idx) => (
+                  <div
+                    key={item.handle}
+                    className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition hover:bg-subtle"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setAuthorFilter(item.handle)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    >
+                      <span className="w-4 font-mono-num font-bold text-accent-fg">{idx + 1}</span>
+                      <span className="min-w-0 flex-1">
+                        <strong className="block truncate text-ink">{item.name}</strong>
+                        <span className="block truncate text-[11px] text-ink-3">
+                          @{item.handle} · {item.role_label}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleFollow(item.handle)}
+                      className={`rounded border px-2 py-0.5 text-[11px] ${
+                        followSet.has(item.handle.toLowerCase())
+                          ? "border-accent bg-accent-soft text-accent-fg"
+                          : "border-line text-ink-3 hover:text-ink"
+                      }`}
+                    >
+                      {followSet.has(item.handle.toLowerCase()) ? "已关注" : "+ 关注"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {sideTab === "repost" && (
+              <div className="mt-3 space-y-2.5">
+                <p className="text-[11px] text-ink-3">多账号共转与近期高飙升原帖</p>
+                {(data?.leaderboards.most_propagated || []).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      const el = document.getElementById(`express-${p.id}`);
+                      if (el) el.scrollIntoView({ behavior: "smooth" });
+                      else setAuthorFilter(p.author_handle);
+                    }}
+                    className="block w-full rounded-lg border border-line bg-subtle/60 p-2.5 text-left text-xs transition hover:border-accent"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold text-ink">
+                      <span className="truncate">{p.author_name}</span>
+                      <span className="shrink-0 text-[11px] text-accent-fg">
+                        {p.repost_accounts_count > 0
+                          ? `${p.repost_accounts_count} 账号共转`
+                          : `飙升 ${p.velocity_score}`}
+                      </span>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-ink-2">{p.text}</p>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {sideTab === "directory" && (
+              <div className="mt-3 max-h-[420px] space-y-2 overflow-y-auto pr-1">
+                <p className="text-[11px] text-ink-3">
+                  已启用 {activeAccounts.length} 个高质量 AI 监测账号（支持一键关注）
+                </p>
+                {activeAccounts.slice(0, 80).map((acct) => {
+                  const isF = followSet.has(acct.handle.toLowerCase());
+                  return (
+                    <div
+                      key={acct.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-line/70 px-2.5 py-2 text-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setAuthorFilter(acct.handle)}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="truncate font-semibold text-ink">{acct.display_name}</div>
+                        <div className="truncate text-[11px] text-ink-3">
+                          @{acct.handle} · {acct.organization || acct.role}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleFollow(acct.handle)}
+                        className={`shrink-0 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                          isF
+                            ? "border-accent bg-accent-soft text-accent-fg"
+                            : "border-line text-ink-2 hover:border-accent"
+                        }`}
+                      >
+                        {isF ? "已关注" : "关注"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Three-Module Cross-Link Guide Card */}
+          <div className="page-panel space-y-2.5 p-4 text-xs">
+            <div className="font-bold text-ink">情报联动闭环</div>
+            <Link
+              href="/digest"
+              className="flex items-center justify-between rounded-lg border border-line bg-subtle/60 px-3 py-2 text-ink-2 transition hover:border-accent hover:text-accent-fg"
+            >
+              <span className="inline-flex items-center gap-2 font-medium">
+                <Newspaper size={14} className="text-amber-600" />
+                AI 日报（头条 · 主线 · 多轮对比）
+              </span>
+              <ExternalLink size={13} />
+            </Link>
+            <Link
+              href="/insights"
+              className="flex items-center justify-between rounded-lg border border-line bg-subtle/60 px-3 py-2 text-ink-2 transition hover:border-accent hover:text-accent-fg"
+            >
+              <span className="inline-flex items-center gap-2 font-medium">
+                <BookOpen size={14} className="text-teal-600" />
+                深度解读（五段式完整长文）
+              </span>
+              <ExternalLink size={13} />
+            </Link>
+          </div>
+        </aside>
+      </div>
+
+      {/* Reader Account Recommendation Modal */}
+      {showRecommendModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="推荐新的监测账号"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4"
+        >
+          <div className="page-panel w-full max-w-md p-5 shadow-elevated">
+            <div className="flex items-center justify-between border-b border-line pb-3">
+              <h2 className="text-base font-bold text-ink">推荐新增 AI 监测账号</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowRecommendModal(false);
+                  setRecMessage(null);
+                }}
+                className="tool-button"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={submitRecommendation} className="mt-4 space-y-3 text-xs">
+              <label className="block font-medium text-ink-2">
+                X / Bluesky 账号 Handle *
+                <input
+                  required
+                  value={recHandle}
+                  onChange={(e) => setRecHandle(e.target.value)}
+                  placeholder="例如：@AnthropicAI 或 karpathy"
+                  className="mt-1 h-9 w-full rounded-lg border border-line-strong bg-surface px-3 text-sm text-ink"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="block font-medium text-ink-2">
+                  显示名称
+                  <input
+                    value={recName}
+                    onChange={(e) => setRecName(e.target.value)}
+                    placeholder="如 Andrej Karpathy"
+                    className="mt-1 h-9 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink"
+                  />
+                </label>
+                <label className="block font-medium text-ink-2">
+                  角色分类
+                  <select
+                    value={recRole}
+                    onChange={(e) => setRecRole(e.target.value)}
+                    className="mt-1 h-9 w-full rounded-lg border border-line bg-surface px-2 text-sm text-ink"
+                  >
+                    {ROLE_TABS.filter((r) => r.key !== "all").map((r) => (
+                      <option key={r.key} value={r.key}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="block font-medium text-ink-2">
+                所属机构（可选）
+                <input
+                  value={recOrg}
+                  onChange={(e) => setRecOrg(e.target.value)}
+                  placeholder="如 OpenAI / 独立开发者"
+                  className="mt-1 h-9 w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink"
+                />
+              </label>
+              <label className="block font-medium text-ink-2">
+                推荐理由（可选）
+                <textarea
+                  rows={2}
+                  value={recReason}
+                  onChange={(e) => setRecReason(e.target.value)}
+                  placeholder="经常首发哪些有价值的 AI 进展或实测？"
+                  className="mt-1 w-full rounded-lg border border-line bg-surface p-2.5 text-sm text-ink"
+                />
+              </label>
+              {recMessage && (
+                <p className={recMessage.ok ? "text-emerald-700 dark:text-emerald-300" : "text-rose-600"}>
+                  {recMessage.text}
+                </p>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowRecommendModal(false)}
+                  className="h-9 rounded-lg border border-line px-3.5 font-medium text-ink-2"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex h-9 items-center gap-1 rounded-lg bg-accent px-4 font-semibold text-white"
+                >
+                  <Plus size={14} />
+                  提交推荐
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Batch Import Modal */}
+      {!PUBLIC_SITE && showBatchModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="批量导入监测账号"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4"
+        >
+          <div className="page-panel w-full max-w-lg p-5 shadow-elevated">
+            <div className="flex items-center justify-between border-b border-line pb-3">
+              <h2 className="text-base font-bold text-ink">批量导入监测账号（最多 500 个/批）</h2>
+              <button type="button" onClick={() => setShowBatchModal(false)} className="tool-button">
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleBatchImport} className="mt-4 space-y-3 text-xs">
+              <p className="text-ink-2">
+                每行一个账号，格式：<code className="rounded bg-subtle px-1">handle, 名称, 角色(company/founder/researcher/developer/blogger/investor/cn_creator), 机构</code>（也可仅填 handle）：
+              </p>
+              <textarea
+                rows={7}
+                required
+                value={batchText}
+                onChange={(e) => setBatchText(e.target.value)}
+                placeholder={"AnthropicAI, Anthropic, company, Anthropic\nsama, Sam Altman, founder, OpenAI\nkarpathy, Andrej Karpathy, researcher, Eureka Labs"}
+                className="w-full rounded-lg border border-line-strong bg-surface p-3 font-mono text-xs text-ink"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBatchModal(false)}
+                  className="h-9 rounded-lg border border-line px-3.5 font-medium text-ink-2"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="h-9 rounded-lg bg-accent px-4 font-semibold text-white"
+                >
+                  立即导入
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

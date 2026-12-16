@@ -1,0 +1,522 @@
+from __future__ import annotations
+
+import math
+import re
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.database import ensure_utc, utc_now
+from app.models import Event, ExpressPost, ExpressPropagation, MonitoredAccount
+from app.pipeline.classifier import MAJOR_ENTITIES, extract_entities, is_ai_relevant
+from app.pipeline.clustering import compute_event_similarity
+from app.pipeline.extractor import detect_language
+from app.pipeline.translator import translate_texts_en_to_zh
+
+# 10 primary categories aligned with real-world AI express taxonomy
+EXPRESS_CATEGORY_LABELS: dict[str, str] = {
+    "opinion": "观点访谈",
+    "research_eval": "研究评测",
+    "product_launch": "产品发布",
+    "tutorial": "实操教程",
+    "safety_policy": "安全监管",
+    "new_model": "新模型",
+    "business": "商业动态",
+    "enterprise": "企业落地",
+    "funding": "创业投资",
+    "compute_chip": "算力芯片",
+}
+
+EXPRESS_CATEGORY_RULES: list[tuple[str, re.Pattern[str]]] = [
+    (
+        "new_model",
+        re.compile(
+            r"\b(new\s+model|open[- ]?weight|weights?\s+(?:released|available)|checkpoint|foundation\s+model|"
+            r"gpt-?[456](?:\.\d+)?|o[134]-(?:mini|pro|preview)|claude[\s-]?[345](?:\.\d+)?|"
+            r"gemini[\s-]?[23](?:\.\d+)?|grok[\s-]?[234]|deepseek-?[rv]\d*|qwen-?[234](?:\.\d+)?|"
+            r"llama[\s-]?[34]|glm-?[45]|kimi-?k\d|minimax-?m\d)\b|"
+            r"新模型|开源模型|开放权重|模型发布|发布.*模型|权重开源|上线.*模型",
+            re.I,
+        ),
+    ),
+    (
+        "compute_chip",
+        re.compile(
+            r"\b(blackwell|rubin|h100|h200|b200|gb200|nvlink|cuda|tensorrt|tpu|trainium|asic|"
+            r"wafer|tsmc|hbm[34]?|datacenter|gigawatt|cluster|vram|fp8|fp4|nvfp4|inference\s+chip)\b|"
+            r"算力|芯片|显卡|数据中心|半导体|集群|万卡|晶圆|光模块|功耗",
+            re.I,
+        ),
+    ),
+    (
+        "funding",
+        re.compile(
+            r"\b(raises?|raised|funding|seed\s+round|series\s+[a-f]|valuation|acquir(?:es|ed|ing)|"
+            r"acquisition|ipo|venture|backed\s+by|y\s+combinator|yc\s+[wsf]\d{2})\b|"
+            r"融资|估值|领投|种子轮|天使轮|收购|并购|创投|募资",
+            re.I,
+        ),
+    ),
+    (
+        "safety_policy",
+        re.compile(
+            r"\b(safety|alignment|regulation|policy|lawsuit|copyright|governance|eu\s+ai\s+act|"
+            r"export\s+control|antitrust|senate|congress|white\s+house|red[- ]?teaming|jailbreak|"
+            r"guardrail|constitutional\s+ai|asl-\d)\b|"
+            r"安全|监管|法案|合规|版权|诉讼|对齐|治理|审查|禁令|伦理",
+            re.I,
+        ),
+    ),
+    (
+        "tutorial",
+        re.compile(
+            r"\b(how\s+to|tutorial|step[- ]by[- ]step|guide|cookbook|walkthrough|tips?\s+for|"
+            r"prompt\s+template|cheat\s*sheet|hands[- ]on|setup|build\s+a|built\s+with|demo\s+code|"
+            r"claude\.md|cursorrules|skill\.md)\b|"
+            r"教程|实操|手把手|指南|技巧|提示词模板|工作流搭建|配置方法|最佳实践|保姆级",
+            re.I,
+        ),
+    ),
+    (
+        "research_eval",
+        re.compile(
+            r"\b(arxiv|paper|preprint|benchmark|eval(?:s|uation)?|leaderboard|swe-?bench|gpqa|aime|"
+            r"mmlu|livecodebench|arena|ablation|rlhf|grpo|post-?training|scaling\s+law|theorem|"
+            r"attention\s+mechanism|distillation)\b|"
+            r"论文|研究|评测|基准|跑分|榜单|盲测|消融实验|强化学习|微调实验|技术报告",
+            re.I,
+        ),
+    ),
+    (
+        "product_launch",
+        re.compile(
+            r"\b(introducing|announcing|launched|launching|now\s+available|rolling\s+out|changelog|"
+            r"release\s+notes?|new\s+feature|desktop\s+app|mobile\s+app|api\s+update|sdk|plugin|"
+            r"integration|v\d+\.\d+)\b|"
+            r"正式上线|重磅发布|发布.*功能|新功能|更新日志|版本更新|公测|内测开放|客户端|插件",
+            re.I,
+        ),
+    ),
+    (
+        "enterprise",
+        re.compile(
+            r"\b(enterprise|production\s+deployment|customer\s+story|case\s+study|fortune\s+500|"
+            r"b2b|on-?prem(?:ise)?|sla|soc2|hipaa|workplace|internal\s+agents?|team\s+adoption)\b|"
+            r"企业落地|私有化部署|客户案例|生产环境|政企|行业落地|内部提效|规模化应用",
+            re.I,
+        ),
+    ),
+    (
+        "business",
+        re.compile(
+            r"\b(arr|revenue|pricing|price\s+cut|subscription|pro\s+plan|max\s+plan|market\s+share|"
+            r"partnership|deal|commercial|monetization|churn|gross\s+margin)\b|"
+            r"商业动态|营收|降价|定价|订阅制|商业化|合作伙伴|市场份额|财报|毛利",
+            re.I,
+        ),
+    ),
+]
+
+
+def classify_express_category(text: str, *, author_role: str = "blogger", is_official: bool = False) -> str:
+    """Assign exactly 1 primary category out of the 10 express categories."""
+    clean = (text or "").strip()
+    if not clean:
+        return "product_launch" if is_official else "opinion"
+
+    # Check headline / first 220 chars first for stronger topical precision
+    head = clean[:220]
+    for cat, pattern in EXPRESS_CATEGORY_RULES:
+        if pattern.search(head):
+            # Avoid tagging third-party commentary on a new model as an official new_model launch if it's pure eval
+            if cat == "new_model" and re.search(r"\b(benchmark|eval|tested|vs\.?|compared)\b|实测|测评|对比", head, re.I):
+                if not is_official:
+                    return "research_eval"
+            return cat
+
+    for cat, pattern in EXPRESS_CATEGORY_RULES:
+        if pattern.search(clean[:700]):
+            return cat
+
+    if is_official or author_role == "company":
+        return "product_launch"
+    if author_role == "investor":
+        return "business"
+    return "opinion"
+
+
+def compute_express_scores(
+    *,
+    is_official: bool,
+    author_priority: int,
+    express_category: str,
+    entities: list[str],
+    metrics: dict[str, Any],
+    repost_accounts_count: int,
+    published_at: datetime,
+    now: datetime | None = None,
+) -> tuple[float, float]:
+    """Return (importance_score, velocity_score) on a 0..100 scale."""
+    ref_now = ensure_utc(now) or utc_now()
+    pub = ensure_utc(published_at) or ref_now
+    age_hours = max(0.25, (ref_now - pub).total_seconds() / 3600.0)
+
+    likes = int(metrics.get("likes") or metrics.get("points") or 0)
+    reposts = int(metrics.get("reposts") or 0)
+    replies = int(metrics.get("replies") or metrics.get("num_comments") or 0)
+    views = int(metrics.get("views") or metrics.get("impressions") or 0)
+
+    cat_bonus = {
+        "new_model": 18.0,
+        "product_launch": 15.0,
+        "research_eval": 13.0,
+        "compute_chip": 12.0,
+        "funding": 11.0,
+        "safety_policy": 10.0,
+        "tutorial": 10.0,
+        "enterprise": 9.0,
+        "business": 9.0,
+        "opinion": 8.0,
+    }.get(express_category, 8.0)
+
+    official_pts = 20.0 if is_official else 8.0
+    priority_pts = (max(40, min(100, author_priority)) / 100.0) * 18.0
+    major_hits = len(set(entities) & MAJOR_ENTITIES)
+    entity_pts = min(16.0, major_hits * 6.5)
+
+    raw_eng = likes + reposts * 2.5 + replies * 2.0 + math.sqrt(max(0, views) / 50.0)
+    eng_pts = min(18.0, math.log1p(max(0.0, raw_eng)) * 2.4)
+    # Multi-account watched repost signal is one of the strongest insider attention indicators!
+    propagation_pts = min(22.0, max(0, repost_accounts_count - 1) * 8.5)
+
+    importance = min(
+        100.0,
+        round(official_pts + priority_pts + cat_bonus + entity_pts + eng_pts + propagation_pts, 1),
+    )
+
+    eng_per_hour = raw_eng / pow(age_hours + 0.5, 0.85)
+    vph = float(metrics.get("velocity_per_hour") or metrics.get("impressions_per_hour") or 0.0)
+    freshness = math.exp(-age_hours / 18.0)
+    velocity = min(
+        100.0,
+        round(
+            (math.log1p(eng_per_hour) * 14.0 + math.log1p(max(0.0, vph) / 100.0) * 8.0 + propagation_pts * 1.4 + (14.0 if is_official else 0.0))
+            * freshness,
+            1,
+        ),
+    )
+    return importance, velocity
+
+
+def match_express_to_event(
+    db: Session,
+    *,
+    text: str,
+    entities: list[str],
+    canonical_url: str,
+    published_at: datetime,
+    recent_events: list[Event] | None = None,
+) -> str | None:
+    """Link an ExpressPost to an existing Event when sharing canonical URL or strong entity+lexical overlap."""
+    if not text:
+        return None
+    pub = ensure_utc(published_at) or utc_now()
+    candidates = recent_events
+    if candidates is None:
+        cutoff = pub - timedelta(hours=72)
+        upper = pub + timedelta(hours=48)
+        candidates = db.scalars(
+            select(Event)
+            .where(Event.last_activity_at >= cutoff, Event.first_seen_at <= upper)
+            .order_by(Event.importance_score.desc(), Event.last_activity_at.desc())
+            .limit(120)
+        ).all()
+
+    best_id: str | None = None
+    best_score = 0.0
+    first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), text[:140])[:180]
+    for ev in candidates:
+        if canonical_url and ev.primary_url and canonical_url == ev.primary_url:
+            return ev.id
+        ev_ents = list(ev.entities_json or [])
+        shared = set(entities) & set(ev_ents)
+        sim = compute_event_similarity(
+            item_title=first_line,
+            item_excerpt=text[:360],
+            item_entities=entities,
+            event_title=ev.title,
+            event_summary=ev.summary or "",
+            event_entities=ev_ents,
+        )
+        combined = sim + (0.08 * len(shared))
+        if (sim >= 0.34 or (shared and sim >= 0.24)) and combined > best_score:
+            best_score = combined
+            best_id = ev.id
+    return best_id
+
+
+def upsert_express_post_and_propagation(
+    db: Session,
+    *,
+    platform: str,
+    external_post_id: str,
+    canonical_url: str,
+    original_text: str,
+    author_handle: str,
+    author_name: str = "",
+    author_role: str = "blogger",
+    author_org: str = "",
+    author_avatar: str = "",
+    is_official: bool = False,
+    primary_account: MonitoredAccount | None = None,
+    acting_account: MonitoredAccount | None = None,
+    action_type: str = "post",
+    acted_at: datetime | None = None,
+    comment_text: str = "",
+    action_url: str = "",
+    translated_text: str | None = None,
+    media: list[dict[str, Any]] | None = None,
+    quoted_post: dict[str, Any] | None = None,
+    metrics: dict[str, Any] | None = None,
+    tags: list[str] | None = None,
+    default_entities: list[str] | None = None,
+    published_at: datetime | None = None,
+    raw_item_id: str | None = None,
+    event_id: str | None = None,
+    recent_events: list[Event] | None = None,
+) -> tuple[ExpressPost, bool]:
+    """Insert or merge an ExpressPost by (platform, external_post_id) and record account propagation.
+
+    Returns (post, is_new_post).
+    """
+    now = utc_now()
+    pub_ts = ensure_utc(published_at) or now
+    act_ts = ensure_utc(acted_at) or pub_ts
+    clean_text = (original_text or "").strip()
+    clean_handle = (author_handle or "unknown").strip().lstrip("@")
+    clean_name = (author_name or clean_handle).strip()
+
+    existing = db.scalar(
+        select(ExpressPost).where(
+            ExpressPost.platform == platform,
+            ExpressPost.external_post_id == external_post_id,
+        )
+    )
+
+    incoming_metrics = {k: v for k, v in (metrics or {}).items() if v is not None}
+    is_new = existing is None
+
+    if existing is None:
+        lang = detect_language(clean_text)
+        default_ents = list(default_entities or (primary_account.entity_aliases if primary_account else []) or [])
+        quoted_txt = str((quoted_post or {}).get("text") or "")
+        entities = extract_entities(clean_text[:200], f"{clean_text[200:600]} {quoted_txt}", default_entities=default_ents)
+        ai_rel = is_ai_relevant(clean_text[:220], f"{clean_text[220:600]} {quoted_txt}") or bool(entities)
+        cat = classify_express_category(clean_text, author_role=author_role, is_official=is_official)
+
+        t_text = translated_text.strip() if translated_text and translated_text.strip() else None
+        t_status = "pending"
+        if lang == "zh":
+            t_text = t_text or clean_text
+            t_status = "native_zh"
+        elif t_text:
+            t_status = "free_translated"
+
+        resolved_event_id = event_id or (
+            match_express_to_event(
+                db,
+                text=clean_text,
+                entities=entities,
+                canonical_url=canonical_url,
+                published_at=pub_ts,
+                recent_events=recent_events,
+            )
+            if ai_rel
+            else None
+        )
+
+        prio = primary_account.priority if primary_account else (acting_account.priority if acting_account else 80)
+        imp, vel = compute_express_scores(
+            is_official=is_official,
+            author_priority=prio,
+            express_category=cat,
+            entities=entities,
+            metrics=incoming_metrics,
+            repost_accounts_count=1 if acting_account else 0,
+            published_at=pub_ts,
+            now=now,
+        )
+
+        post = ExpressPost(
+            platform=platform,
+            external_post_id=external_post_id,
+            canonical_url=canonical_url[:1024],
+            primary_account_id=primary_account.id if primary_account else None,
+            author_handle=clean_handle[:120],
+            author_name=clean_name[:160],
+            author_role=author_role,
+            author_org=(author_org or (primary_account.organization if primary_account else ""))[:120],
+            author_avatar=(author_avatar or (primary_account.avatar_url if primary_account else ""))[:640],
+            is_official=is_official,
+            original_text=clean_text,
+            translated_text=t_text,
+            language=lang,
+            translation_status=t_status,
+            is_ai_relevant=ai_rel,
+            express_category=cat,
+            entities_json=entities,
+            tags_json=list(dict.fromkeys((tags or []) + (primary_account.domain_tags if primary_account else [])))[:8],
+            media_json=list(media or [])[:6],
+            quoted_post_json=quoted_post,
+            metrics_json=incoming_metrics,
+            repost_accounts_count=0,
+            importance_score=imp,
+            velocity_score=vel,
+            event_id=resolved_event_id,
+            raw_item_id=raw_item_id,
+            published_at=pub_ts,
+            first_seen_at=now,
+            last_activity_at=max(pub_ts, act_ts),
+        )
+        db.add(post)
+        db.flush()
+    else:
+        post = existing
+        old_m = dict(post.metrics_json or {})
+        merged_m = {**old_m, **incoming_metrics}
+        # Compute growth delta when metrics change between distinct observations
+        if old_m.get("likes") is not None and incoming_metrics.get("likes") is not None:
+            if int(incoming_metrics["likes"]) != int(old_m["likes"]):
+                merged_m["likes_delta"] = max(0, int(incoming_metrics["likes"]) - int(old_m["likes"]))
+        if old_m.get("views") is not None and incoming_metrics.get("views") is not None:
+            if int(incoming_metrics["views"]) != int(old_m["views"]):
+                merged_m["views_delta"] = max(0, int(incoming_metrics["views"]) - int(old_m["views"]))
+        post.metrics_json = merged_m
+        if not post.media_json and media:
+            post.media_json = list(media)[:6]
+        if not post.quoted_post_json and quoted_post:
+            post.quoted_post_json = quoted_post
+        if not post.translated_text and translated_text:
+            post.translated_text = translated_text.strip()
+            post.translation_status = "free_translated"
+        if not post.event_id and event_id:
+            post.event_id = event_id
+        if act_ts > (ensure_utc(post.last_activity_at) or pub_ts):
+            post.last_activity_at = act_ts
+
+    # Record propagation action for the acting monitored account (or primary account)
+    actor = acting_account or primary_account
+    if actor is not None:
+        existing_prop = db.scalar(
+            select(ExpressPropagation).where(
+                ExpressPropagation.post_id == post.id,
+                ExpressPropagation.account_id == actor.id,
+                ExpressPropagation.action_type == action_type,
+            )
+        )
+        if existing_prop is None:
+            c_clean = (comment_text or "").strip()
+            c_zh = c_clean if (c_clean and detect_language(c_clean) == "zh") else None
+            prop = ExpressPropagation(
+                post_id=post.id,
+                account_id=actor.id,
+                action_type=action_type,
+                acted_at=act_ts,
+                comment_text=c_clean,
+                comment_text_zh=c_zh,
+                action_url=(action_url or canonical_url)[:1024],
+            )
+            db.add(prop)
+            db.flush()
+            actor.total_posts = (actor.total_posts or 0) + 1
+            if actor.last_post_at is None or act_ts > (ensure_utc(actor.last_post_at) or act_ts):
+                actor.last_post_at = act_ts
+
+        # Update distinct propagation count (including original author + reposting/quoting accounts)
+        distinct_actors = (
+            db.scalar(
+                select(func.count(func.distinct(ExpressPropagation.account_id))).where(
+                    ExpressPropagation.post_id == post.id
+                )
+            )
+            or 0
+        )
+        repost_actors = (
+            db.scalar(
+                select(func.count(func.distinct(ExpressPropagation.account_id))).where(
+                    ExpressPropagation.post_id == post.id,
+                    ExpressPropagation.action_type.in_(("repost", "quote")),
+                )
+            )
+            or 0
+        )
+        post.repost_accounts_count = repost_actors
+        prio = primary_account.priority if primary_account else actor.priority
+        imp, vel = compute_express_scores(
+            is_official=post.is_official,
+            author_priority=prio,
+            express_category=post.express_category,
+            entities=list(post.entities_json or []),
+            metrics=dict(post.metrics_json or {}),
+            repost_accounts_count=max(distinct_actors, repost_actors + 1),
+            published_at=post.published_at,
+            now=now,
+        )
+        post.importance_score = imp
+        post.velocity_score = vel
+
+    return post, is_new
+
+
+async def translate_pending_express_posts(db: Session, *, limit: int = 80) -> int:
+    """Batch-translate untranslated ExpressPost bodies and quoted posts with zero API cost."""
+    pending = db.scalars(
+        select(ExpressPost)
+        .where(ExpressPost.translated_text.is_(None), ExpressPost.original_text != "")
+        .order_by(ExpressPost.published_at.desc())
+        .limit(limit)
+    ).all()
+    if not pending:
+        return 0
+
+    to_translate: list[ExpressPost] = []
+    for p in pending:
+        if detect_language(p.original_text) == "zh":
+            p.translated_text = p.original_text
+            p.translation_status = "native_zh"
+        else:
+            to_translate.append(p)
+
+    translated_count = 0
+    if to_translate:
+        srcs = [p.original_text[:720] for p in to_translate]
+        zh_list = await translate_texts_en_to_zh(srcs)
+        for p, zh in zip(to_translate, zh_list):
+            if zh and zh.strip():
+                p.translated_text = zh.strip()
+                p.translation_status = "free_translated"
+                if zh.strip() != p.original_text.strip():
+                    translated_count += 1
+            else:
+                p.translation_status = "pending"
+
+        # Translate quoted posts if present
+        quote_posts = [
+            p for p in to_translate
+            if isinstance(p.quoted_post_json, dict)
+            and p.quoted_post_json.get("text")
+            and not p.quoted_post_json.get("text_zh")
+        ]
+        if quote_posts:
+            q_srcs = [str(p.quoted_post_json["text"])[:480] for p in quote_posts]
+            q_zhs = await translate_texts_en_to_zh(q_srcs)
+            for p, qzh in zip(quote_posts, q_zhs):
+                if qzh:
+                    qp = dict(p.quoted_post_json or {})
+                    qp["text_zh"] = qzh
+                    p.quoted_post_json = qp
+
+    db.commit()
+    return translated_count

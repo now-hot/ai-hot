@@ -10,11 +10,14 @@ from sqlalchemy.orm import Session
 from app.ai.provider import load_ai_config
 from app.config import settings
 from app.database import SessionLocal, engine, get_db, init_db
-from app.models import DailyEdition, Event, RawItem, Source
+from app.crawler.express_collector import sync_raw_items_into_express
+from app.models import DailyEdition, Event, ExpressPost, MonitoredAccount, RawItem, Source
 from app.pipeline.content_skills import seed_builtin_content_skills
-from app.routers import admin_auth, agent, digest, discourse, events, graph, items, mcp, settings as settings_router, sources, stream, studio
+from app.routers import admin_auth, agent, digest, discourse, events, express, graph, insights, items, mcp, muse, rankings, settings as settings_router, sources, stream, studio
 from app.scheduler import start_scheduler, stop_scheduler
+from app.seed_express_accounts import seed_monitored_accounts
 from app.seed_sources import seed_initial_sources
+from app.seed_muse import seed_muse
 
 
 @asynccontextmanager
@@ -24,6 +27,9 @@ async def lifespan(_app: FastAPI):
     try:
         seed_initial_sources(db)
         seed_builtin_content_skills(db)
+        seed_muse(db)
+        seed_monitored_accounts(db)
+        sync_raw_items_into_express(db, lookback_days=14, limit=400)
     finally:
         db.close()
 
@@ -54,8 +60,12 @@ app.add_middleware(
 app.include_router(admin_auth.router)
 app.include_router(agent.router)
 app.include_router(events.router)
+app.include_router(express.router)
+app.include_router(insights.router)
 app.include_router(discourse.router)
 app.include_router(graph.router)
+app.include_router(rankings.router)
+app.include_router(muse.router)
 app.include_router(items.router)
 app.include_router(sources.router)
 app.include_router(digest.router)
@@ -87,5 +97,7 @@ def health_check(db: Session = Depends(get_db)):
             "sources": db.scalar(select(func.count(Source.id))) or 0,
             "raw_items": db.scalar(select(func.count(RawItem.id))) or 0,
             "events": db.scalar(select(func.count(Event.id))) or 0,
+            "monitored_accounts": db.scalar(select(func.count(MonitoredAccount.id)).where(MonitoredAccount.status == "active")) or 0,
+            "express_posts": db.scalar(select(func.count(ExpressPost.id))) or 0,
         },
     }

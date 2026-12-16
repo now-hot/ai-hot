@@ -236,7 +236,8 @@ async def fetch_bluesky(source: Source) -> CrawlResult:
 
 
 def _mastodon_entry(status: dict, *, min_engagement: int, ai_filter: bool) -> CrawledEntry | None:
-    if status.get("reblog") or status.get("sensitive") or status.get("in_reply_to_id"):
+    if (status.get("reblog") or status.get("sensitive") or status.get("in_reply_to_id")
+            or (status.get("account") or {}).get("bot")):
         return None
     url = (status.get("url") or status.get("uri") or "").strip()
     text = clean_html_to_excerpt(status.get("content") or "", max_chars=560)

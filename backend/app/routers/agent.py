@@ -19,9 +19,10 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
 from app.database import ensure_utc, get_db, utc_now
-from app.models import DailyEdition, Event, EventItem, RawItem
+from app.models import DailyEdition, Event, EventItem, ExpressPost, RawItem
 from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS
 from app.pipeline.editorial import classify_progress, select_highlights, selection_reason
+from app.pipeline.express_classifier import EXPRESS_CATEGORY_LABELS
 
 PREFIX = "/api/v1/agent"
 router = APIRouter(prefix=PREFIX, tags=["agent"])
@@ -51,6 +52,22 @@ class SearchQuery(FeedQuery):
     window: Literal["24h", "7d", "30d"] = "7d"
 
 
+class ExpressFeedQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    window: Literal["24h", "7d", "30d"] = "24h"
+    role: Literal["all", "company", "founder", "researcher", "developer", "blogger", "investor", "cn_creator"] = "all"
+    category: str | None = None
+    limit: int = Field(default=15, ge=1, le=30)
+    q: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @field_validator("category")
+    @classmethod
+    def known_express_category(cls, value: str | None) -> str | None:
+        if value is not None and value not in EXPRESS_CATEGORY_LABELS:
+            raise ValueError("未知速递分类")
+        return value
+
+
 def _origin() -> str:
     # Never bind a downloadable skill to the request Host or to a container hostname.
     return settings.aihot_public_origin or "http://127.0.0.1:3002"
@@ -66,8 +83,8 @@ def _text(value: str, limit: int = 240) -> str:
     return value if len(value) <= limit else value[:limit] + "…"
 
 
-def _md(value: str) -> str:
-    return re.sub(r"([\\\[\]*_\x60|~])", r"\\\1", html.escape(_text(value), quote=False))
+def _md(value: str, limit: int = 240) -> str:
+    return re.sub(r"([\\\[\]*_\x60|~])", r"\\\1", html.escape(_text(value, limit=limit), quote=False))
 
 
 def _markdown(body: str) -> Response:
@@ -164,6 +181,53 @@ def edition(db: DB):
     if not latest_issue:
         return _markdown("# 公开日报\n\n暂无已发布的日报。")
     return _markdown(latest_issue.markdown.replace("](/events/", f"]({_origin()}/events/"))
+
+
+@router.get("/express")
+def express_feed(db: DB, query: Annotated[ExpressFeedQuery, Query()]):
+    now = utc_now()
+    start = now - timedelta(hours=WINDOWS[query.window])
+    stmt = (
+        select(ExpressPost)
+        .where(
+            ExpressPost.is_ai_relevant.is_(True),
+            ExpressPost.published_at.between(start, now),
+        )
+        .order_by(ExpressPost.importance_score.desc(), ExpressPost.published_at.desc())
+    )
+    if query.role != "all":
+        stmt = stmt.where(ExpressPost.author_role == query.role)
+    if query.category:
+        stmt = stmt.where(ExpressPost.express_category == query.category)
+    if query.q:
+        fields = (
+            ExpressPost.author_handle,
+            ExpressPost.author_name,
+            ExpressPost.original_text,
+            ExpressPost.translated_text,
+            cast(ExpressPost.entities_json, String),
+        )
+        stmt = stmt.where(or_(*(field.icontains(query.q, autoescape=True) for field in fields)))
+    rows = db.scalars(stmt.limit(query.limit)).all()
+    lines = ["# AI 速递（监测账号一手动态）", "", f"{_time(start)} 至 {_time(now)}（UTC+8） · {len(rows)} 条速递", ""]
+    if not rows:
+        lines.append("暂无符合条件的一手速递。")
+        return _markdown("\n".join(lines))
+    origin = _origin()
+    for idx, row in enumerate(rows, 1):
+        cat = EXPRESS_CATEGORY_LABELS.get(row.express_category, "观点访谈")
+        role_tag = "官方" if row.is_official else row.author_role
+        event_link = f" · [关联事件]({origin}/events/{row.event_id})" if row.event_id else ""
+        repost_note = f" · {row.repost_accounts_count} 位监测账号转发" if row.repost_accounts_count else ""
+        lines.extend([
+            f"## {idx}. {_md(row.author_name)} (@{_md(row.author_handle)}) · {cat}",
+            "",
+            f"{_time(row.published_at)} · {role_tag}{repost_note} · [原帖链接]({row.canonical_url}){event_link}",
+            "",
+            f"> {_md(row.translated_text or row.original_text, limit=320)}",
+            "",
+        ])
+    return _markdown("\n".join(lines))
 
 
 @router.get("/hot")
@@ -264,6 +328,7 @@ def capabilities():
 匿名 GET，以下路径均相对于 {base}。结果时间为 UTC+8。
 
 - 最新新闻 {base}/latest
+- 一手速递 {base}/express，按监测的 AI 公司、创始人、研究员与开发者账号查询实时中文速递，支持 window、role、category、q、limit。
 - 规则精选 {base}/featured，按重要度与信源证据筛选、去重，支持与最新新闻相同的筛选参数。
 - 最新一期公开日报 {base}/edition，按页面所示刊期引用，默认每天北京时间 08:00 出刊。
 - 热点排行 {base}/hot，按独立信源的近期报道加权，每个信源只计一次。

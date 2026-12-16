@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 import feedparser
@@ -11,6 +13,15 @@ from app.database import utc_now
 from app.models import Source
 from app.pipeline.classifier import is_ai_relevant
 from app.pipeline.extractor import clean_html_to_excerpt
+
+
+# Match only the footer added by Discourse, never counts quoted in a post.
+_DISCOURSE_FOOTER = re.compile(
+    r"(?:<p>\s*)?<small>\s*([0-9]{1,9})\s*(?:posts?|个帖子)\s*-\s*"
+    r"([0-9]{1,9})\s*(?:participants?|位参与者)\s*</small>\s*(?:</p>\s*)?"
+    r"(?:(?:<p>\s*)?<a\b[^>]*>\s*(?:Read full topic|阅读完整话题)\s*</a>\s*(?:</p>\s*)?)?\Z",
+    re.IGNORECASE,
+)
 
 
 async def fetch_rss_source(source: Source) -> CrawlResult:
@@ -28,6 +39,11 @@ async def fetch_rss_source(source: Source) -> CrawlResult:
     day_only = bool(cfg.get("day_only"))
     ai_filter_only = bool(cfg.get("ai_filter_only", False))
     title_ai_filter_only = bool(cfg.get("title_ai_filter_only", False))
+    forum = urlsplit(source.url) if cfg.get("discourse_forum") is True else None
+    if forum:
+        # A Discourse install can live in a subdirectory. Exclude /t/<id>/<reply>.
+        prefix = re.escape(forum.path.rpartition("/")[0])
+        topic_path = re.compile(prefix + r"/t/(?:(?![0-9]+/)[\w%-]+/)?([1-9][0-9]*)/?")
 
     try:
         async with build_http_client(headers) as client:
@@ -49,19 +65,43 @@ async def fetch_rss_source(source: Source) -> CrawlResult:
     parsed = feedparser.parse(resp.content)
     if parsed.bozo and not parsed.entries:
         return CrawlResult(status="error", error=f"Invalid feed XML: {parsed.bozo_exception}")
-    if metadata_only and not parsed.version:
+    if (metadata_only or forum) and not parsed.version:
         return CrawlResult(status="error", error="Expected RSS or Atom")
 
     entries: list[CrawledEntry] = []
+    found_counts = False
+    dated_entry = False
+    seen_topics: set[str] = set()
     now = utc_now()
-    for raw in parsed.entries if metadata_only else parsed.entries[:max_items]:
+    for raw in parsed.entries if metadata_only or forum else parsed.entries[:max_items]:
         title = (raw.get("title") or "").strip()
         link = (raw.get("link") or "").strip()
         if not title or not link:
             continue
 
+        external_id = str(raw.get("id") or link)[:512]
         metrics = {}
-        if metadata_only:
+        if forum:
+            try:
+                target = urlsplit(link)
+                published_at = parsedate_to_datetime(raw.get("published") or "")
+                if published_at.tzinfo is None:
+                    continue
+                published_at = published_at.astimezone(timezone.utc)
+            except (ValueError, OverflowError):
+                continue
+            if published_at > now + timedelta(minutes=5):
+                continue
+            if target.scheme != "https" or target.netloc.lower() != forum.hostname:
+                continue
+            topic = topic_path.fullmatch(target.path)
+            if not topic:
+                continue
+            link = target._replace(query="", fragment="").geturl()
+            external_id = f"{forum.hostname}-topic-{topic[1]}"
+            if external_id in seen_topics:
+                continue
+        elif metadata_only:
             target = urlsplit(link)
             stamp = raw.get("published_parsed")
             if target.scheme != "https" or not target.hostname or target.username is not None or not stamp:
@@ -69,6 +109,7 @@ async def fetch_rss_source(source: Source) -> CrawlResult:
             published_at = datetime(*stamp[:6], tzinfo=timezone.utc)
             if published_at > now + timedelta(minutes=5):
                 continue
+            dated_entry = True
             if day_only or len(raw.get("published") or "") == 10:
                 published_at = published_at.replace(hour=0, minute=0, second=0)
                 metrics["published_precision"] = "day"
@@ -76,11 +117,22 @@ async def fetch_rss_source(source: Source) -> CrawlResult:
             pub_raw = raw.get("published_parsed") or raw.get("updated_parsed") or raw.get("published") or raw.get("updated")
             published_at = parse_datetime_utc(pub_raw)
 
-        raw_summary = "" if metadata_only else raw.get("summary") or raw.get("description") or ""
+        raw_summary = "" if metadata_only and not forum else raw.get("summary") or raw.get("description") or ""
         if not metadata_only and not raw_summary and raw.get("content"):
             content_blocks = raw.get("content")
             if isinstance(content_blocks, list) and content_blocks:
                 raw_summary = content_blocks[0].get("value", "")
+
+        if forum:
+            footer = _DISCOURSE_FOOTER.search(raw_summary)
+            if not footer:
+                continue
+            found_counts = True
+            posts, participants = map(int, footer.groups())
+            if posts < 2 or participants < 2:
+                continue
+            metrics = {"platform": "Discourse", "post_count": posts, "participants": participants}
+            raw_summary = "" if metadata_only else raw_summary[:footer.start()]
 
         excerpt = clean_html_to_excerpt(raw_summary, max_chars=560)
         if title_ai_filter_only:
@@ -91,10 +143,13 @@ async def fetch_rss_source(source: Source) -> CrawlResult:
 
         tags = [t.get("term", "").strip() for t in (raw.get("tags") or []) if isinstance(t, dict) and t.get("term")]
 
+        if forum:
+            seen_topics.add(external_id)
         entries.append(
             CrawledEntry(
-                external_id=str(raw.get("id") or link)[:512],
+                external_id=external_id,
                 url=link,
+                discussion_url=link if forum else None,
                 title=title[:500],
                 excerpt=excerpt,
                 author=(raw.get("author") or None),
@@ -107,7 +162,9 @@ async def fetch_rss_source(source: Source) -> CrawlResult:
         if len(entries) >= max_items:
             break
 
-    if metadata_only and not entries:
+    if forum and parsed.entries and not found_counts:
+        return CrawlResult(status="error", error="No dated Discourse topics with post and participant counts")
+    if metadata_only and not dated_entry and not (forum and found_counts):
         return CrawlResult(status="error", error="Feed has no usable dated entries")
     return CrawlResult(
         status="ok",

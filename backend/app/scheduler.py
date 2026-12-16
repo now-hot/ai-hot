@@ -7,9 +7,12 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from app.ai.analyzer import analyze_pending_events
 from app.ai.provider import load_ai_config
 from app.config import settings
+from app.crawler.express_collector import run_express_collection_cycle
 from app.crawler.manager import fetch_sources_batch, run_post_ingest_enrichment, select_due_sources
+from app.crawler.muse import run_muse
 from app.database import SessionLocal, utc_now
 from app.pipeline.editions import ensure_daily_edition
+from app.pipeline.intraday_brief import ensure_intraday_snapshots
 
 logger = logging.getLogger("aihot.scheduler")
 scheduler = AsyncIOScheduler(timezone="UTC")
@@ -73,7 +76,21 @@ async def _scheduled_enrich_job() -> None:
 
 def publish_daily_edition() -> None:
     with SessionLocal() as db:
-        ensure_daily_edition(db, utc_now())
+        now = utc_now()
+        ensure_daily_edition(db, now)
+        ensure_intraday_snapshots(db, now=now)
+
+
+async def _scheduled_express_job() -> None:
+    db = SessionLocal()
+    try:
+        stats = await run_express_collection_cycle(db, poll_remote=True, translate=True)
+        if any(stats.values()):
+            logger.info("AI Express cycle finished: %s", stats)
+    except Exception:
+        logger.exception("Scheduled AI Express collection failed")
+    finally:
+        db.close()
 
 
 def start_scheduler(*, source_type: str | None = None) -> None:
@@ -133,6 +150,16 @@ def start_scheduler(*, source_type: str | None = None) -> None:
         coalesce=True,
         misfire_grace_time=1800,
     )
+    if source_type in (None, "muse"):
+        scheduler.add_job(
+            run_muse, trigger="interval", hours=2, next_run_time=utc_now(),
+            id="muse_discovery", replace_existing=True, max_instances=1, coalesce=True,
+        )
+    if source_type in (None, "express"):
+        scheduler.add_job(
+            _scheduled_express_job, trigger="interval", minutes=5,
+            id="express_accounts_poll", replace_existing=True, max_instances=1, coalesce=True,
+        )
     scheduler.start()
     logger.info(
         "APScheduler started (fast lane every 1m, normal lane every 4m, enrichment every 1m)"

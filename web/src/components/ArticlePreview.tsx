@@ -11,13 +11,14 @@ type ArticleProps = {
   content: string;
   platform: "wechat" | "toutiao";
   focused?: boolean;
+  controls?: boolean;
   showTools?: boolean;
   images: StudioImage[];
 };
 
 const action = "inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium hover:bg-subtle disabled:opacity-50";
 
-function articleBody(content: string, title: string) {
+export function articleBody(content: string, title: string) {
   return content.trim().replace(/^(?:#{1,2}[ \t]+)?([^\n]+)\n/, (line, first: string) =>
     first.trim() === title.trim() ? "" : line).trim();
 }
@@ -48,24 +49,120 @@ function placePictures(images: StudioImage[]) {
   };
 }
 
-// Preserve link destinations and list markers when pasting into a plain text editor.
-function articleText(article: HTMLElement) {
-  const copy = article.cloneNode(true) as HTMLElement;
-  for (const figure of copy.querySelectorAll("figure")) figure.remove();
-  for (const link of copy.querySelectorAll("a")) {
-    const href = link.getAttribute("href");
-    if (href && href !== link.textContent) link.append(`（${href}）`);
+// Resolve actual paste targets from the same CommonMark tree as the preview.
+// Keep explicit quotes and attributions. Raw HTML and remote images never enter the output.
+export function articleText(body: string) {
+  const root = fromMarkdown(body);
+  const links = new Map(root.children.flatMap(n => n.type === "definition" ? [[n.identifier, n.url] as const] : []));
+  function plain(node: typeof root.children[number]): string {
+    switch (node.type) {
+      case "text": case "code": case "inlineCode": return node.value;
+      case "break": return "\n";
+      case "list": return node.children.map((child, i) =>
+        (node.ordered ? String((node.start ?? 1) + i) + ". " : "• ") + plain(child)).join("\n");
+      case "listItem": case "blockquote": return node.children.map(plain).join("\n");
+      case "link": case "linkReference": {
+        const label = node.children.map(plain).join("");
+        const href = node.type === "link" ? node.url : links.get(node.identifier);
+        return href && /^https?:\/\//i.test(href) && label !== href ? label + "（" + href + "）" : label;
+      }
+      default: return "children" in node ? node.children.map(plain).join("") : "";
+    }
   }
-  for (const list of copy.querySelectorAll("ul, ol")) {
-    const start = Number(list.getAttribute("start") || 1);
-    Array.from(list.children).forEach((li, i) => li.prepend(list.tagName === "OL" ? `${start + i}. ` : "• "));
+  const text = root.children.map(plain).filter(Boolean).join("\n\n").trim();
+  const first = root.children.find(n => n.type === "paragraph");
+  const lead = (first ? plain(first) : text).replace(/\s+/g, " ").trim();
+  // Offer a complete sentence only. Cutting at a fixed character might remove a condition.
+  const sentences = lead.match(/[^。！？!?]*[。！？!?]+[”’」』]?|[^。！？!?]+$/gu) ?? [];
+  let summary = "";
+  for (const sentence of sentences) {
+    if (Array.from(summary + sentence).length > 120) break;
+    summary += sentence;
   }
-  for (const br of copy.querySelectorAll("br")) br.replaceWith("\n");
-  for (const block of copy.querySelectorAll("p, h2, h3, h4, li, pre, blockquote")) block.append("\n");
-  return copy.textContent?.replace(/\n{3,}/g, "\n\n").trim() || "";
+  return { text, summary: summary.trim() };
 }
 
-export const ArticlePreview = memo(function ArticlePreview({ title, content, platform, focused = false, showTools = true, images: allImages }: ArticleProps) {
+export async function copyArticle(article: HTMLElement, plain: string) {
+  if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        "text/html": new Blob([article.outerHTML], { type: "text/html" }),
+        "text/plain": new Blob([plain], { type: "text/plain" }),
+      })]);
+      return true;
+    } catch {
+      // Embedded browsers may allow plain text only.
+    }
+  }
+  if (!plain) throw new Error("当前浏览器无法复制配图。");
+  await navigator.clipboard.writeText(plain);
+  return false;
+}
+
+export function articleDocument(node: HTMLElement, title: string, localPictures?: string[]) {
+  const doc = document.implementation.createHTMLDocument(title);
+  doc.documentElement.lang = "zh-CN";
+  doc.head.insertAdjacentHTML("afterbegin", '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">');
+  doc.body.style.cssText = "max-width:680px;margin:32px auto;padding:0 20px;overflow-wrap:anywhere";
+  // A detached document keeps relative assets in a ZIP from being fetched on the site.
+  const copy = doc.importNode(node, true);
+  if (localPictures) {
+    const imgs = copy.querySelectorAll("img");
+    if (imgs.length !== localPictures.length) throw new Error("图文位置已变化，请核对配图后再导出。");
+    imgs.forEach((img, i) => img.setAttribute("src", localPictures[i]));
+  } else {
+    const headline = doc.createElement("h1");
+    headline.textContent = title;
+    doc.body.append(headline);
+  }
+  doc.body.append(copy);
+  return "<!doctype html>" + doc.documentElement.outerHTML;
+}
+
+export const ArticleSection = memo(function ArticleSection({ body, wechat, images, articleRef }: {
+  body: string; wechat: boolean; images: StudioImage[]; articleRef: React.Ref<HTMLElement>;
+}) {
+  const accent = wechat ? "#087958" : "#bb342d";
+  const heading = {
+    color: "#18212c", fontSize: wechat ? "18px" : "20px", fontWeight: 700,
+    lineHeight: 1.55, margin: "24px 0 12px", borderLeft: `3px solid ${accent}`, paddingLeft: "10px",
+  };
+  return (
+    <section ref={articleRef} style={{ fontFamily: "system-ui, PingFang SC, Microsoft YaHei, sans-serif",
+      fontSize: "16px", color: "#2a3038", lineHeight: wechat ? 1.9 : 1.8, overflowWrap: "anywhere" }}>
+      <Markdown skipHtml disallowedElements={["img"]} remarkPlugins={images.length ? [placePictures(images)] : []} components={{
+        figure: ({ node }) => {
+          const image = images[Number(node?.properties.value)];
+          if (!image?.src) return null;
+          return (
+            <figure style={{ margin: "20px auto", width: `${image.width}%`, textAlign: "center" }}>
+              <img src={image.src} alt={image.caption || image.card?.text || "配图"}
+                style={{ display: "block", width: "100%", height: "auto", margin: "0 auto" }} />
+              {image.caption && <figcaption style={{ marginTop: "8px", fontSize: "13px", color: "#687386", lineHeight: 1.6 }}>
+                {image.caption}
+              </figcaption>}
+            </figure>
+          );
+        },
+        h1: ({ children }) => <h2 style={heading}>{children}</h2>,
+        h2: ({ children }) => <h2 style={heading}>{children}</h2>,
+        h3: ({ children }) => <h3 style={{ margin: "22px 0 10px", color: accent, fontSize: "17px", fontWeight: 700 }}>{children}</h3>,
+        p: ({ children }) => <p style={{ margin: "0 0 16px", whiteSpace: "pre-line" }}>{children}</p>,
+        strong: ({ children }) => <strong style={{ color: wechat ? accent : "#111827", fontWeight: 700 }}>{children}</strong>,
+        blockquote: ({ children }) => <blockquote style={{ margin: "18px 0", padding: "12px 14px 1px", color: "#485366",
+          borderLeft: `3px solid ${accent}`, backgroundColor: wechat ? "#f0f8f5" : "#fff5f2" }}>{children}</blockquote>,
+        ul: ({ children }) => <ul style={{ listStyle: "disc", paddingLeft: "24px", marginBottom: "16px" }}>{children}</ul>,
+        ol: ({ children, start }) => <ol start={start} style={{ listStyle: "decimal", paddingLeft: "24px", marginBottom: "16px" }}>{children}</ol>,
+        pre: ({ children }) => <pre style={{ backgroundColor: "#f5f6f8", padding: "12px", whiteSpace: "pre-wrap", fontSize: "14px" }}>{children}</pre>,
+        a: ({ href, children }) => href && /^https?:\/\//i.test(href)
+          ? <a href={href} style={{ color: accent, textDecoration: "underline" }} target="_blank" rel="noopener noreferrer">{children}</a>
+          : <span>{children}</span>,
+      }}>{body}</Markdown>
+    </section>
+  );
+});
+
+export const ArticlePreview = memo(function ArticlePreview({ title, content, platform, focused = false, controls = true, showTools = true, images: allImages }: ArticleProps) {
   const images = useMemo(() => allImages.filter(image => image.after !== -1), [allImages]);
   const covers = allImages.filter(image => image.after === -1);
   const article = useRef<HTMLElement>(null);
@@ -73,14 +170,9 @@ export const ArticlePreview = memo(function ArticlePreview({ title, content, pla
   const [manual, setManual] = useState("");
   const [headings, setHeadings] = useState<string[]>([]);
   const wechat = platform === "wechat";
-  const accent = wechat ? "#087958" : "#bb342d";
   const body = articleBody(content, title);
   const missing = images.some(image => !image.src);
   const empty = !body && !images.length;
-  const heading = {
-    color: "#18212c", fontSize: wechat ? "18px" : "20px", fontWeight: 700,
-    lineHeight: 1.55, margin: "24px 0 12px", borderLeft: `3px solid ${accent}`, paddingLeft: "10px",
-  };
   useEffect(() => {
     setNotice("");
     setManual("");
@@ -92,30 +184,20 @@ export const ArticlePreview = memo(function ArticlePreview({ title, content, pla
     const node = article.current;
     if (!node) return;
     setManual("");
-    const plain = articleText(node);
-    if (!plain && (kind !== "rich" || !images.length)) return setNotice("暂无可复制的正文。");
-    let text = plain;
-    if (kind === "summary") {
-      const lead = (node.querySelector("p")?.textContent || plain).replace(/\s+/g, " ").trim();
-      const chars = Array.from(lead);
-      text = chars.length > 120 ? chars.slice(0, 119).join("") + "…" : lead;
+    const { text: plain, summary } = articleText(body);
+    const text = kind === "summary" ? summary : plain;
+    if (!text && (kind !== "rich" || !images.length)) {
+      setNotice(kind === "summary" ? "首句过长，请自行提炼摘要。" : "暂无可复制的正文。");
+      return;
     }
-    if (kind === "rich" && navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
-      try {
-        await navigator.clipboard.write([new ClipboardItem({
-          "text/html": new Blob([node.outerHTML], { type: "text/html" }),
-          "text/plain": new Blob([plain], { type: "text/plain" }),
-        })]);
-        setNotice(images.length ? `已复制正文和 ${images.length} 张配图。若平台过滤图片，请从「图文编排」逐张复制或下载。` : "已复制排版正文");
-        return;
-      } catch {
-        // Some embedded browsers only support plain text.
-      }
-    }
-    if (!text) return setNotice("请从「图文编排」逐张复制或下载图片。");
     try {
-      await navigator.clipboard.writeText(text);
-      setNotice(kind === "rich" ? "当前浏览器仅复制了纯文本" : kind === "summary" ? "已复制首段摘要" : "已复制纯文本正文");
+      if (kind === "rich") {
+        const rich = await copyArticle(node, plain);
+        setNotice(!rich ? "当前浏览器仅复制了纯文本" : images.length ? `已复制正文和 ${images.length} 张配图。若平台过滤图片，请逐张上传。` : "已复制排版正文");
+      } else {
+        await navigator.clipboard.writeText(text);
+        setNotice(kind === "summary" ? "已复制首段摘要" : "已复制纯文本正文");
+      }
     } catch {
       setManual(text);
       setNotice("剪贴板不可用，请手动复制。");
@@ -125,14 +207,8 @@ export const ArticlePreview = memo(function ArticlePreview({ title, content, pla
   function download() {
     const node = article.current;
     if (!node) return;
-    const doc = document.implementation.createHTMLDocument(title);
-    doc.documentElement.lang = "zh-CN";
-    doc.head.insertAdjacentHTML("afterbegin", '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">');
-    doc.body.style.cssText = "max-width:680px;margin:32px auto;padding:0 20px;overflow-wrap:anywhere";
-    const headline = doc.createElement("h1");
-    headline.textContent = title;
-    doc.body.append(headline, node.cloneNode(true));
-    const file = new Blob(["<!doctype html>", doc.documentElement.outerHTML], { type: "text/html;charset=utf-8" });
+    const html = articleDocument(node, title);
+    const file = new Blob([html], { type: "text/html;charset=utf-8" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(file);
     link.download = `${title.replace(/[\\/:*?"<>|]/g, "").trim().slice(0, 80) || platform}.html`;
@@ -142,9 +218,9 @@ export const ArticlePreview = memo(function ArticlePreview({ title, content, pla
 
   return (
     <div className="min-w-0 space-y-3">
-      {(!focused || showTools || headings.length > 1) && (
+      {((controls && (!focused || showTools)) || headings.length > 1) && (
         <div className="sticky top-0 z-10 flex flex-wrap items-center gap-1 bg-canvas py-1 text-ink-2">
-          {(!focused || showTools) && (
+          {controls && (!focused || showTools) && (
             <>
               <button type="button" disabled={empty || missing} onClick={() => void copy("rich")}
                 className={`${action} bg-accent-soft text-accent-fg`}><Copy size={15} />{images.length ? "复制图文" : "复制排版正文"}</button>
@@ -183,7 +259,7 @@ export const ArticlePreview = memo(function ArticlePreview({ title, content, pla
             className="w-full rounded-lg border border-line bg-surface p-3 text-sm text-ink" />}
         </div>
       )}
-      {covers.map(image => image.src && (
+      {controls && covers.map(image => image.src && (
         <div key={image.id} className="flex flex-wrap items-center gap-1 rounded-lg bg-subtle p-2 text-xs text-ink-2">
           <img src={image.src} alt={image.name} className="mr-1 h-10 w-20 rounded object-contain" />
           <span className="mr-auto">独立封面 · 不含在正文中</span>
@@ -199,39 +275,7 @@ export const ArticlePreview = memo(function ArticlePreview({ title, content, pla
         <div className="[&_h2]:scroll-mt-14 [&_h3]:scroll-mt-14 dark:[&_section]:!text-ink-2 dark:[&_h2]:!text-ink
           dark:[&_h3]:!text-ink dark:[&_strong]:!text-ink dark:[&_a]:!text-accent-fg dark:[&_blockquote]:!bg-subtle
           dark:[&_blockquote]:!text-ink-2 dark:[&_pre]:!bg-subtle">
-          <section ref={article} style={{ fontFamily: "system-ui, PingFang SC, Microsoft YaHei, sans-serif",
-            fontSize: "16px", color: "#2a3038", lineHeight: wechat ? 1.9 : 1.8, overflowWrap: "anywhere" }}>
-            <Markdown skipHtml disallowedElements={["img"]} remarkPlugins={images.length ? [placePictures(images)] : []} components={{
-              figure: ({ node }) => {
-                const image = images[Number(node?.properties.value)];
-                if (!image?.src) return null;
-                return (
-                  <figure style={{ margin: "20px auto", width: `${image.width}%`, textAlign: "center" }}>
-                    <img src={image.src} alt={image.caption || image.card?.text || "配图"}
-                      style={{ display: "block", width: "100%", height: "auto", margin: "0 auto" }} />
-                    {image.caption && <figcaption style={{ marginTop: "8px", fontSize: "13px", color: "#687386", lineHeight: 1.6 }}>
-                      {image.caption}
-                    </figcaption>}
-                  </figure>
-                );
-              },
-              h1: ({ children }) => <h2 style={heading}>{children}</h2>,
-              h2: ({ children }) => <h2 style={heading}>{children}</h2>,
-              h3: ({ children }) => <h3 style={{ margin: "22px 0 10px", color: accent, fontSize: "17px", fontWeight: 700 }}>{children}</h3>,
-              p: ({ children }) => !wechat && typeof children === "string" && ["原稿事实", "多方观点与社区反馈", "个人观察"].includes(children)
-                ? <h2 style={heading}>{children}</h2>
-                : <p style={{ margin: "0 0 16px", whiteSpace: "pre-line" }}>{children}</p>,
-              strong: ({ children }) => <strong style={{ color: wechat ? accent : "#111827", fontWeight: 700 }}>{children}</strong>,
-              blockquote: ({ children }) => <blockquote style={{ margin: "18px 0", padding: "12px 14px 1px", color: "#485366",
-                borderLeft: `3px solid ${accent}`, backgroundColor: wechat ? "#f0f8f5" : "#fff5f2" }}>{children}</blockquote>,
-              ul: ({ children }) => <ul style={{ listStyle: "disc", paddingLeft: "24px", marginBottom: "16px" }}>{children}</ul>,
-              ol: ({ children, start }) => <ol start={start} style={{ listStyle: "decimal", paddingLeft: "24px", marginBottom: "16px" }}>{children}</ol>,
-              pre: ({ children }) => <pre style={{ backgroundColor: "#f5f6f8", padding: "12px", whiteSpace: "pre-wrap", fontSize: "14px" }}>{children}</pre>,
-              a: ({ href, children }) => href && /^https?:\/\//i.test(href)
-                ? <a href={href} style={{ color: accent, textDecoration: "underline" }} target="_blank" rel="noopener noreferrer">{children}</a>
-                : <span>{children}</span>,
-            }}>{body}</Markdown>
-          </section>
+          <ArticleSection articleRef={article} wechat={wechat} images={images} body={body} />
         </div>
       )}
     </div>

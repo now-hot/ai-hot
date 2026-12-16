@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+
+import httpx
 
 from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
 from app.crawler.security import safe_http_get
@@ -134,6 +136,58 @@ def select_deep_hn_comments(children: list[dict], max_comments: int = 4) -> list
     return picked
 
 
+async def _sample_recent_activity(client: httpx.AsyncClient, entries: list[CrawledEntry]) -> None:
+    """Count lower bounds from one page of the latest 500 comments across all HN stories."""
+    timestamps: dict[str, list[int]] = {
+        entry.external_id: [] for entry in entries if entry.external_id and entry.external_id.startswith("hn:")
+    }
+    if not timestamps:
+        return
+
+    sampled_at = utc_now()
+    now = int(sampled_at.timestamp())
+    url = (
+        "https://hn.algolia.com/api/v1/search_by_date"
+        f"?tags=comment&numericFilters=created_at_i>{now - 3600}&hitsPerPage=500"
+        "&attributesToRetrieve=objectID,story_id,story_title,created_at_i&attributesToHighlight=none"
+    )
+    try:
+        resp = await safe_http_get(client, url, max_retries=0, max_redirects=0)
+        if resp.status_code != 200:
+            return
+        payload = resp.json()
+    except Exception:
+        return
+    hits = payload.get("hits") if isinstance(payload, dict) else None
+    if not isinstance(hits, list):
+        return
+
+    seen: set[str] = set()
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        story = f"hn:{hit.get('story_id')}"
+        comment_id = str(hit.get("objectID") or "").strip()
+        created = hit.get("created_at_i")
+        if story not in timestamps or not comment_id.isdecimal() or comment_id in seen:
+            continue
+        if not isinstance(created, int) or not now - 3600 < created <= now:
+            continue
+        seen.add(comment_id)
+        timestamps[story].append(created)
+
+    for entry in entries:
+        if entry.external_id not in timestamps:
+            continue
+        times = timestamps[entry.external_id]
+        entry.raw_metrics.update(
+            recent_comments_1h=len(times),
+            recent_comments_15m=sum(t > now - 900 for t in times),
+            last_comment_at=datetime.fromtimestamp(max(times), tz=timezone.utc).isoformat() if times else None,
+            activity_sampled_at=sampled_at.isoformat(),
+        )
+
+
 async def fetch_hackernews_ai(source: Source) -> CrawlResult:
     """Fetch hot AI discussions from Hacker News (last 48h) and enrich top threads with deep, stance-tagged comments."""
     cfg = source.config_json or {}
@@ -231,6 +285,8 @@ async def fetch_hackernews_ai(source: Source) -> CrawlResult:
                     )
                 )
 
+            if cfg.get("recent_activity"):
+                await _sample_recent_activity(client, entries)
             return CrawlResult(status="ok", entries=entries)
     except Exception as exc:
         return CrawlResult(status="error", error=f"HN Algolia HTTP error: {exc}")

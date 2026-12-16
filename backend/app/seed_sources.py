@@ -10,12 +10,12 @@ SOURCE_PACKS: list[dict[str, str]] = [
     {
         "slug": "official-labs",
         "name": "大厂官方一手",
-        "description": "OpenAI、Anthropic、Google DeepMind、DeepSeek、xAI、Qwen 与 Hugging Face 官方公告",
+        "description": "模型实验室公告、Cursor、研究博客、NVIDIA 中文技术博客与 MCP 开发动态",
     },
     {
         "slug": "community-discourse",
         "name": "观点热议与实测",
-        "description": "HN 高赞评论、Lobste.rs、Dev.to、smol.ai AINews、TLDR AI、Reddit 与独立评测观点帖",
+        "description": "HN 近期评论、Hugging Face、OpenAI、LangChain、中英文技术论坛及独立评测",
     },
     {
         "slug": "ai-coding-agents",
@@ -273,8 +273,8 @@ INITIAL_SOURCES: list[dict] = [
         "default_category": "industry",
         "language": "en",
         "priority": 90,
-        "poll_interval_minutes": 15,
-        "config_json": {"min_points": 40, "max_items": 15, "max_comment_fetches": 6},
+        "poll_interval_minutes": 5,
+        "config_json": {"min_points": 40, "max_items": 15, "max_comment_fetches": 6, "recent_activity": True},
     },
     {
         "slug": "lobsters-ai",
@@ -1033,7 +1033,7 @@ INITIAL_SOURCES: list[dict] = [
         "default_category": "industry",
         "language": "en",
         "priority": 80,
-        "poll_interval_minutes": 20,
+        "poll_interval_minutes": 10,
         "config_json": {
             "queries": ["LLM", "AI model", "Claude", "OpenAI"],
             "actors": ["simonwillison.net", "karpathy.bsky.social"],
@@ -1053,7 +1053,7 @@ INITIAL_SOURCES: list[dict] = [
         "default_category": "industry",
         "language": "en",
         "priority": 74,
-        "poll_interval_minutes": 30,
+        "poll_interval_minutes": 12,
         "config_json": {"tags": ["LLM", "AI", "MachineLearning"], "include_trends": True, "max_items": 12},
     },
     *[
@@ -1566,6 +1566,54 @@ INITIAL_SOURCES.extend([
 ])
 
 
+# Forum activity is reported by the publisher. A weekly list can change even
+# when the underlying topic was started several days earlier.
+for slug, name, url, language, category in [
+    ("hf-forum", "Hugging Face 论坛", "https://discuss.huggingface.co/top.rss?period=weekly", "en", "opensource"),
+    ("openai-forum", "OpenAI 开发者社区", "https://community.openai.com/top.rss?period=weekly", "en", "product"),
+    ("langchain-forum", "LangChain 论坛", "https://forum.langchain.com/top.rss?period=weekly", "en", "agent"),
+    ("pytorch-forum", "PyTorch 论坛", "https://discuss.pytorch.org/top.rss?period=weekly", "en", "research"),
+    ("emacs-china-forum", "Emacs China", "https://emacs-china.org/latest.rss", "zh", "ai_coding"),
+    ("tidb-cn-forum", "TiDB 中文社区", "https://pingkai.cn/tidbcommunity/forum/latest.rss", "zh", "industry"),
+    ("fit2cloud-forum", "FIT2CLOUD 社区", "https://bbs.fit2cloud.com/latest.rss", "zh", "product"),
+]:
+    INITIAL_SOURCES.append({
+        "slug": slug, "name": name, "source_type": "rss", "url": url,
+        "group_name": "community", "content_kind": "discourse", "pack_slug": "community-discourse",
+        "credibility_tier": "community", "default_category": category, "language": language,
+        "priority": 80, "poll_interval_minutes": 20 if language == "zh" else 60,
+        "config_json": {
+            "discourse_forum": True, "title_ai_filter_only": language == "zh",
+            "max_items": 30, "max_age_days": 7,
+        },
+    })
+
+for slug, name, url, category, entity, interval in [
+    ("cursor-releases", "Cursor 更新日志", "https://cursor.com/changelog/rss.xml", "ai_coding", "Cursor", 30),
+    ("apple-ml-research", "Apple 机器学习研究", "https://machinelearning.apple.com/rss.xml", "research", "Apple", 120),
+    ("microsoft-research", "Microsoft Research", "https://www.microsoft.com/en-us/research/feed/", "research", "Microsoft", 60),
+    ("google-research", "Google Research", "https://research.google/blog/rss/", "research", "Google", 60),
+    ("nvidia-tech-cn", "NVIDIA 中文技术博客", "https://developer.nvidia.cn/blog/feed/", "product", "NVIDIA", 60),
+    ("pytorch-blog", "PyTorch 官方博客", "https://pytorch.org/blog/feed/", "opensource", "PyTorch", 60),
+    ("cloudflare-ai", "Cloudflare AI", "https://blog.cloudflare.com/tag/ai/rss/", "product", "Cloudflare", 60),
+    ("mcp-blog", "MCP 官方博客", "https://blog.modelcontextprotocol.io/index.xml", "agent", "MCP", 120),
+]:
+    INITIAL_SOURCES.append({
+        "slug": slug, "name": name, "source_type": "rss", "url": url,
+        "group_name": "official", "content_kind": "news", "pack_slug": "official-labs",
+        "credibility_tier": "official", "default_category": category,
+        "language": "zh" if slug == "nvidia-tech-cn" else "en",
+        "priority": 86, "poll_interval_minutes": interval,
+        "config_json": {
+            "metadata_only": True, "default_entities": [entity], "max_items": 8, "max_age_days": 14,
+            "title_ai_filter_only": slug in {"microsoft-research", "google-research", "nvidia-tech-cn"},
+        },
+    })
+
+
+_COMMUNITY_INTERVALS = {"hackernews-ai": 15, "bluesky-ai": 20, "mastodon-ai": 30}
+
+
 # Only upgrade the old built-in endpoints, preserving admin-set URLs, enablement and intervals.
 _NEWSROOM_UPGRADES = {
     "anthropic-news": ("https://www.anthropic.com/news", 15),
@@ -1602,6 +1650,14 @@ def seed_initial_sources(db: Session) -> int:
             if spec["slug"] == "openai-news" and existing.url == spec["url"] and existing.poll_interval_minutes == 10:
                 existing.poll_interval_minutes = spec["poll_interval_minutes"]
                 changed = True
+            if (spec["slug"] in _COMMUNITY_INTERVALS and existing.url == spec["url"]
+                    and existing.source_type == spec["source_type"]):
+                if existing.poll_interval_minutes == _COMMUNITY_INTERVALS[spec["slug"]]:
+                    existing.poll_interval_minutes = spec["poll_interval_minutes"]
+                    changed = True
+                if spec["slug"] == "hackernews-ai" and "recent_activity" not in (existing.config_json or {}):
+                    existing.config_json = {**(existing.config_json or {}), "recent_activity": True}
+                    changed = True
             if existing.pack_slug != spec["pack_slug"]:
                 existing.pack_slug = spec["pack_slug"]
                 changed = True

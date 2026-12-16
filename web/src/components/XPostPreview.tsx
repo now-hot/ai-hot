@@ -4,13 +4,20 @@ import { useEffect, useState } from "react";
 import { ArrowUpRight, Check, Copy, Download, Plus, Scissors, Trash2 } from "lucide-react";
 import { copyImage, imageFilename, type StudioImage } from "@/lib/studioMedia";
 
-const limit = 280;
+export const X_LIMIT = 280;
 export const divider = "\n---\n";
 const action = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg px-2 text-[13px] font-medium hover:bg-subtle disabled:cursor-not-allowed disabled:opacity-40";
 
 export function readParts(content: string): string[] {
   const text = content.replace(/\r\n/g, "\n");
-  if (/^---[ \t]*$/m.test(text)) return text.split(/(?:^|\n)---[ \t]*(?:\n|$)/);
+  if (/^---[ \t]*$/m.test(text)) {
+    // Split on the line only. Adjacent dividers represent an empty post.
+    const parts = text.split(/^---[ \t]*$/m).map(part => part.replace(/^\n|\n$/g, ""));
+    // Normalize a fully numbered import before editing or reordering the thread.
+    return parts.every((part, i) => part.trimStart().startsWith((i + 1) + "/" + parts.length + " "))
+      ? parts.map(part => part.trimStart().replace(/^\d+\/\d+ /, ""))
+      : parts;
+  }
   // Earlier drafts included a redundant heading and numbered paragraphs, sometimes skipping 4/.
   const legacy = text.replace(/^# [^\n]+\n+(?:> 创作切入点：[^\n]*\n+)?(?=1\/\d* )/, "");
   if (/^1\/\d* /.test(legacy) && /\n2\/\d* /.test(legacy)) {
@@ -63,6 +70,17 @@ function splitLong(text: string, budget: number): string[] {
   return result.length ? result : [""];
 }
 
+// The same numbered strings go to X, the clipboard and the downloadable package.
+export function xPosts(parts: string[]) {
+  const numbered = parts.length > 1 && parts.every((part, i) => part.trimStart().startsWith((i + 1) + "/" + parts.length + " "));
+  return parts.map((part, i) => {
+    const prefix = parts.length > 1 ? (i + 1) + "/" + parts.length + " " : "";
+    const body = (numbered ? part.trimStart().slice(prefix.length) : part).trim().normalize("NFC");
+    const text = body ? prefix + body : "";
+    return { prefix, text, length: lengthOf(text) };
+  });
+}
+
 export function XPostPreview({ content, thread, onChange, images, disabled = false }: {
   content: string;
   thread: boolean;
@@ -73,11 +91,7 @@ export function XPostPreview({ content, thread, onChange, images, disabled = fal
   const parts = thread ? readParts(content) : [content];
   const [copied, setCopied] = useState<number | null>(null);
   const [imageNotice, setImageNotice] = useState("");
-  const posts = parts.map((part, i) => {
-    const prefix = parts.length > 1 ? (i + 1) + "/" + parts.length + " " : "";
-    const text = part.trim() ? prefix + part.trim() : "";
-    return { prefix, text, length: lengthOf(text) };
-  });
+  const posts = xPosts(parts);
   useEffect(() => {
     if (copied === null) return;
     const timer = window.setTimeout(() => setCopied(null), 1700);
@@ -101,7 +115,7 @@ export function XPostPreview({ content, thread, onChange, images, disabled = fal
   function split() {
     // Reserve space for both numbers even when the split increases the digit count.
     const maxParts = parts.length + posts.reduce((sum, p) => sum + Math.ceil(p.length / 100), 0);
-    const budget = limit - String(maxParts).length * 2 - 2;
+    const budget = X_LIMIT - String(maxParts).length * 2 - 2;
     const next: string[] = [];
     const positions = parts.map(part => {
       const first = next.length + 1;
@@ -111,7 +125,7 @@ export function XPostPreview({ content, thread, onChange, images, disabled = fal
     update(next, positions);
   }
 
-  const hasOverflow = posts.some(post => post.length > limit);
+  const hasOverflow = posts.some(post => post.length > X_LIMIT);
   return (
     <section aria-label={thread ? "X 串帖" : "X 单帖"} className="min-w-0">
       {images.length > 0 && (
@@ -137,8 +151,8 @@ export function XPostPreview({ content, thread, onChange, images, disabled = fal
           <li key={index} className="min-w-0 space-y-2 py-3">
             <div className="flex items-center justify-between gap-2 text-[13px]">
               <span className="font-semibold tabular-nums text-ink">{prefix || (thread ? "第 1 条" : "X 单帖")}</span>
-              <span aria-live="polite" className={length > limit ? "font-medium text-rose-600 dark:text-rose-300" : "tabular-nums text-ink-3"}>
-                估算 {length} / {limit}{length > limit && " · 超出 " + (length - limit)}
+              <span aria-live="polite" className={length > X_LIMIT ? "font-medium text-rose-600 dark:text-rose-300" : "tabular-nums text-ink-3"}>
+                估算 {length} / {X_LIMIT}{length > X_LIMIT && " · 超出 " + (length - X_LIMIT)}
               </span>
             </div>
             <textarea aria-label={"第 " + (index + 1) + " 条帖子"} value={parts[index]}
@@ -172,7 +186,7 @@ export function XPostPreview({ content, thread, onChange, images, disabled = fal
                 {copied === index ? <Check size={15} /> : <Copy size={15} />}{copied === index ? "已复制" : "复制"}
               </button>
               <button type="button" className={action + " border border-line-strong px-3"}
-                disabled={disabled || !text || length > limit}
+                disabled={disabled || !text || length > X_LIMIT}
                 onClick={() => window.open("https://x.com/intent/tweet?" + new URLSearchParams({ text }), "_blank", "noopener,noreferrer")}>
                 在 X 起草<ArrowUpRight size={15} />
               </button>

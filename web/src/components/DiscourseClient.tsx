@@ -6,8 +6,18 @@ import {
   ArrowRight, ArrowUpRight, ChevronDown, Languages, LoaderCircle, MessageSquare, PenLine,
   RefreshCw, Search, ThumbsUp,
 } from "lucide-react";
-import { apiFetch, CREDIBILITY_META, STANCE_META, formatRelativeTime } from "@/lib/api";
-import type { DiscoursePost, DiscourseResponse } from "@/lib/types";
+import { apiFetch, CATEGORY_LABELS, CREDIBILITY_META, STANCE_META, formatRelativeTime } from "@/lib/api";
+import type { CommunityChannel, DiscoursePost, DiscourseResponse } from "@/lib/types";
+
+const channels = [["all", "全部"], ["x", "X 热榜"], ["forum", "论坛讨论"], ["social", "社交动态"], ["articles", "观点文章"]] as const;
+const boardNames: Record<string, string> = {
+  "xbangdan-topics": "X榜单 · 话题", "xbangdan-posts": "X榜单 · 热帖", "xpaiming-posts": "X排名 · 全球",
+};
+const boardStatuses = { ok: "已同步", restricted: "访问受限", waiting: "尚未同步", unavailable: "暂不可用", stale: "同步延迟" };
+const filterStyle = "h-9 w-full truncate rounded-lg border border-line bg-surface px-1.5 text-xs text-ink-2 sm:px-2 sm:text-[13px]";
+const clockTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
 
 const compactCount = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
 
@@ -42,6 +52,31 @@ function Discussion({ post }: { post: DiscoursePost }) {
       </h2>
       {excerpt && excerpt.trim() !== heading.trim() && (
         <p className="whitespace-pre-line text-[15px] leading-[1.9] text-ink-2 sm:text-base">{excerpt}</p>
+      )}
+      {post.activity_sampled_at && post.recent_comments_1h != null && (
+        <div className="border-l-2 border-accent pl-3 text-[13px] leading-6 text-ink-2">
+          <p className="font-semibold tabular-nums">近 15 分钟 {post.recent_comments_15m ?? 0} 条 · 近 1 小时 {post.recent_comments_1h} 条</p>
+          <p className="text-xs text-ink-3">截至 {clockTime.format(new Date(post.activity_sampled_at))}，从 Hacker News 最近 500 条评论中采样，实际数量可能更高。</p>
+        </div>
+      )}
+      {post.channel === "x" && (
+        <div className="space-y-2 border-l-2 border-accent pl-3 text-xs leading-5 text-ink-2">
+          <p>原帖发布于 {formatRelativeTime(post.published_at)}{post.first_seen_at && " · 首次收录于 " + formatRelativeTime(post.first_seen_at)}</p>
+          {post.board_snapshots?.map(snap => (
+            <div key={snap.slug} className="flex flex-wrap items-baseline gap-x-3 tabular-nums">
+              <span className="font-medium text-ink">{boardNames[snap.slug]}</span>
+              {snap.impressions != null && <span>{compactCount.format(snap.impressions)} 曝光</span>}
+              {snap.points != null && <span>{compactCount.format(snap.points)} 赞</span>}
+              {snap.impressions_per_hour != null && <span>{compactCount.format(snap.impressions_per_hour)} 曝光/时</span>}
+              {snap.impressions_delta != null && snap.compared_at && (
+                <span title={"上次采样 " + new Date(snap.compared_at).toLocaleString("zh-CN")}>
+                  较上次曝光 {snap.impressions_delta > 0 ? "+" : ""}{compactCount.format(snap.impressions_delta)}
+                </span>
+              )}
+              <span className="text-ink-3">{formatRelativeTime(snap.observed_at)} 观测</span>
+            </div>
+          ))}
+        </div>
       )}
       {post.entities.length > 0 && (
         <div className="flex flex-wrap gap-x-3 gap-y-2 text-xs text-ink-3">
@@ -99,8 +134,14 @@ function Discussion({ post }: { post: DiscoursePost }) {
   );
 }
 
-export function DiscourseClient({ initialData }: { initialData: DiscourseResponse | null }) {
+export function DiscourseClient({ initialData, initialChannel = "all" }: {
+  initialData: DiscourseResponse | null; initialChannel?: CommunityChannel;
+}) {
   const [data, setData] = useState(initialData);
+  const [channel, setChannel] = useState<CommunityChannel>(initialChannel);
+  const [category, setCategory] = useState("");
+  const [days, setDays] = useState("14");
+  const [watching, setWatching] = useState(true);
   const [sourceSlug, setSourceSlug] = useState("");
   const [sort, setSort] = useState<"hot" | "recent">("hot");
   const [q, setQ] = useState("");
@@ -109,13 +150,31 @@ export function DiscourseClient({ initialData }: { initialData: DiscourseRespons
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(!initialData);
   const list = useRef<HTMLDivElement>(null);
-  const params = new URLSearchParams({ sort, limit: "50" });
+  const params = new URLSearchParams({ sort, limit: "50", channel, days });
+  if (category) params.set("category", category);
   if (sourceSlug) params.set("source_slug", sourceSlug);
   if (q.trim()) params.set("q", q.trim());
   const query = params.toString();
   const loaded = useRef({ query, revision });
-  const posts = data?.posts ?? [];
+  const posts = loaded.current.query === query ? data?.posts ?? [] : [];
   const current = posts.find(post => post.id === selected) ?? posts[0];
+  const filtersOn = !!(q || sourceSlug || category || days !== "14");
+  function resetFilters() {
+    setQ(""); setSourceSlug(""); setCategory(""); setDays("14");
+  }
+
+  useEffect(() => {
+    if (!watching) return;
+    const tick = () => {
+      if (!document.hidden) setRevision(v => v + 1);
+    };
+    const timer = window.setInterval(tick, 60000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [watching]);
 
   useEffect(() => {
     if (loaded.current.query === query && loaded.current.revision === revision) {
@@ -149,43 +208,98 @@ export function DiscourseClient({ initialData }: { initialData: DiscourseRespons
 
   return (
     <div className="flex min-w-0 flex-col max-sm:-my-3 lg:h-[calc(100dvh-120px)] lg:min-h-[520px]">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 max-sm:-mx-4 max-sm:mb-0 max-sm:bg-surface max-sm:px-4 max-sm:py-3.5">
-        <div className="flex items-baseline gap-4">
-          <h1 className="section-title">社区热议</h1>
-          {data && <span className="text-xs tabular-nums text-ink-3">已载入 {posts.length} 条讨论</span>}
+      <header className="mb-3 space-y-3 max-sm:-mx-4 max-sm:bg-surface max-sm:px-4 max-sm:py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-baseline gap-3">
+            <h1 className="section-title">社区热议</h1>
+            <span className="hidden text-xs tabular-nums text-ink-3 sm:block">
+              {data?.as_of && clockTime.format(new Date(data.as_of)) + " 更新 · "}已载入 {posts.length} 条
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" aria-pressed={watching} aria-label="自动刷新" onClick={() => setWatching(v => !v)}
+              title="每分钟检查一次站内数据，后台标签页暂停" className="flex min-h-9 items-center gap-2 text-xs font-medium text-ink-2 hover:text-accent-fg">
+              <span className={"size-2 rounded-full " + (watching ? "bg-emerald-500" : "bg-line-strong")} />
+              {watching ? "每分钟刷新" : "已暂停"}
+            </button>
+            <button type="button" className="tool-button" title="刷新讨论" aria-label="刷新讨论" disabled={loading} onClick={() => setRevision(v => v + 1)}>
+              {loading ? <LoaderCircle size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+            </button>
+          </div>
         </div>
-        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
-          <label className="relative w-full sm:w-52 xl:w-64">
-            <Search size={16} className="pointer-events-none absolute left-3 top-2.5 text-ink-3" />
-            <input type="search" aria-label="搜索讨论" value={q} maxLength={160} onChange={e => setQ(e.target.value)}
-              placeholder="搜索讨论、模型或工具" className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-2 text-[13px] placeholder:text-ink-3" />
-          </label>
-          <select aria-label="选择社区" value={sourceSlug} onChange={e => setSourceSlug(e.target.value)}
-            className="h-9 min-w-0 flex-1 truncate rounded-lg border border-line bg-surface px-2 text-xs text-ink-2 sm:w-44 sm:flex-none">
-            <option value="">全部社区</option>
-            {data?.sources.map(src => <option key={src.slug} value={src.slug}>{src.name} · {src.total_items}</option>)}
-          </select>
-          <div role="group" aria-label="排序" className="section-tabs shrink-0">
-            {([["hot", "热门"], ["recent", "最新"]] as const).map(([value, label]) => (
-              <button type="button" key={value} onClick={() => setSort(value)} aria-pressed={sort === value}
-                className="sm:px-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div role="group" aria-label="讨论频道" className="flex w-full items-center justify-between gap-2 border-b border-line sm:w-auto sm:justify-start sm:gap-6">
+            {channels.map(([key, label]) => (
+              <button key={key} type="button" aria-pressed={channel === key} aria-label={label}
+                onClick={() => { setChannel(key); setSourceSlug(""); }}
+                className="flex min-h-10 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent text-xs font-medium text-ink-2 hover:text-accent-fg aria-pressed:border-accent aria-pressed:text-accent-fg min-[360px]:text-[13px] sm:text-sm">
                 {label}
+                {data?.channel_counts && <span className="hidden text-xs tabular-nums text-ink-3 sm:inline">{data.channel_counts[key] || 0}</span>}
               </button>
             ))}
           </div>
-          <button type="button" className="tool-button" title="刷新讨论" aria-label="刷新讨论" disabled={loading} onClick={() => setRevision(v => v + 1)}>
-            {loading ? <LoaderCircle size={16} className="animate-spin" /> : <RefreshCw size={16} />}
-          </button>
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <label className="relative min-w-0 flex-1">
+              <Search size={15} className="pointer-events-none absolute left-2.5 top-2.5 text-ink-3" />
+              <input type="search" aria-label="搜索讨论" value={q} maxLength={160} onChange={e => setQ(e.target.value)}
+                placeholder="搜索讨论或模型" className="h-9 w-full rounded-lg border border-line bg-surface pl-8 pr-2 text-[13px] placeholder:text-ink-3 sm:w-56" />
+            </label>
+            <div role="group" aria-label="排序" className="section-tabs shrink-0">
+              {([["hot", "热门"], ["recent", "最新"]] as const).map(([value, label]) => (
+                <button type="button" key={value} onClick={() => setSort(value)} aria-pressed={sort === value}
+                  title={value === "hot" ? "综合近期互动、原帖时间和来源多样性" : "按原帖发布时间排列"} className="sm:px-4">
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
-      </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="grid w-full grid-cols-[minmax(0,1.1fr)_1fr_1fr] gap-1.5 sm:w-auto sm:grid-cols-[188px_122px_114px]">
+            <select aria-label="选择社区" value={sourceSlug} onChange={e => setSourceSlug(e.target.value)} className={filterStyle}>
+              <option value="">全部来源</option>
+              {sourceSlug && !data?.sources.some(s => s.slug === sourceSlug) && <option value={sourceSlug}>{boardNames[sourceSlug] || "所选来源"} · 0</option>}
+              {data?.sources.map(src => <option key={src.slug} value={src.slug}>{src.name} · {src.total_items}</option>)}
+            </select>
+            <select aria-label="内容分类" value={category} onChange={e => setCategory(e.target.value)} className={filterStyle}>
+              <option value="">全部分类</option>
+              {Object.entries(CATEGORY_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+            <select aria-label="发布时间" value={days} onChange={e => setDays(e.target.value)} className={filterStyle}>
+              <option value="1">近 24 小时</option>
+              <option value="3">近 3 天</option>
+              <option value="7">近 7 天</option>
+              <option value="14">近 14 天</option>
+            </select>
+          </div>
+          {filtersOn && <button type="button" className="min-h-8 px-1 text-xs text-accent-fg" onClick={resetFilters}>清除筛选</button>}
+          {channel === "x" && <span className="text-xs leading-5 text-ink-3 sm:ml-auto">按原帖时间筛选，榜单数据可能滞后。</span>}
+        </div>
+        {channel === "x" && !!data?.boards?.length && (
+          <div aria-label="榜单状态" className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-line pt-3 text-xs text-ink-2">
+            {data.boards.map(board => (
+              <div key={board.slug} className="flex items-center gap-1.5">
+                <button type="button" onClick={() => setSourceSlug(slug => slug === board.slug ? "" : board.slug)}
+                  aria-pressed={sourceSlug === board.slug} className="font-medium hover:text-accent-fg aria-pressed:text-accent-fg aria-pressed:underline">
+                  {boardNames[board.slug]} · {board.total_items}
+                </button>
+                <span className={board.status === "restricted" ? "text-amber-700 dark:text-amber-300" : "text-ink-3"}>
+                  {board.status === "ok" && board.last_success_at ? formatRelativeTime(board.last_success_at) + " 同步" : boardStatuses[board.status]}
+                </span>
+                <a href={board.url} aria-label={"访问" + boardNames[board.slug]} target="_blank" rel="noreferrer"
+                  className="p-1 text-ink-3 hover:text-accent-fg"><ArrowUpRight size={14} /></a>
+              </div>
+            ))}
+          </div>
+        )}
+      </header>
       {failed && <div className="mb-4 flex items-center gap-3 text-sm text-ink-2" role="alert">
-        {data ? "更新失败，仍显示上次结果。" : "讨论暂时无法加载。"}
+        {data && loaded.current.query === query ? "更新失败，仍显示上次结果。" : "讨论暂时无法加载。"}
         <button type="button" className="text-accent-fg" onClick={() => setRevision(v => v + 1)}>重试</button>
       </div>}
       {!posts.length && !failed && (
         <div className="border-t border-line py-16 text-center text-sm text-ink-3" role="status">
-          {loading ? "正在加载讨论…" : sourceSlug || q ? "没有符合条件的讨论" : "暂无讨论"}
-          {(sourceSlug || q) && !loading && <button type="button" onClick={() => { setQ(""); setSourceSlug(""); }} className="ml-3 text-accent-fg">清除筛选</button>}
+          {loading ? "正在加载讨论…" : filtersOn ? "没有符合条件的讨论" : "该时段暂无可展示的讨论"}
         </div>
       )}
       {current && (
@@ -207,7 +321,9 @@ export function DiscourseClient({ initialData }: { initialData: DiscourseRespons
                       </span>
                       <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-ink-3">
                         <span className="truncate text-ink-2">{post.source_name}</span>
+                        <span>{CATEGORY_LABELS[post.category] || "行业观察"}</span>
                         <span>{formatRelativeTime(post.published_at)}</span>
+                        {!!post.recent_comments_1h && <span className="font-medium text-accent-fg">1 小时内 {post.recent_comments_1h}+ 条评论</span>}
                         {post.points != null && <span className="inline-flex items-center gap-1" title="社区得分"><ThumbsUp size={13} />{compactCount.format(post.points)}</span>}
                         {post.num_comments != null && <span className="inline-flex items-center gap-1" title="评论数"><MessageSquare size={13} />{compactCount.format(post.num_comments)}</span>}
                         {post.impressions != null && <span>{compactCount.format(post.impressions)} 曝光</span>}

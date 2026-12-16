@@ -8,9 +8,12 @@ import sys
 
 from app.ai.analyzer import analyze_pending_events
 from app.ai.provider import load_ai_config
+from app.crawler.express_collector import run_express_collection_cycle
 from app.crawler.manager import fetch_sources_batch, select_due_sources
+from app.crawler.muse import run_muse
 from app.database import SessionLocal, init_db
 from app.scheduler import publish_daily_edition, start_scheduler, stop_scheduler
+from app.seed_express_accounts import seed_monitored_accounts
 from app.seed_sources import seed_initial_sources
 
 logging.basicConfig(
@@ -53,6 +56,7 @@ async def run_daemon(run_immediately: bool = True, source_type: str | None = Non
     db = SessionLocal()
     try:
         added = seed_initial_sources(db)
+        seed_monitored_accounts(db)
         if added:
             logger.info("Seeded %d initial free sources.", added)
     finally:
@@ -91,14 +95,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     init_db()
+    if args.once and args.source_type == "muse":
+        result = asyncio.run(run_muse())
+        return int(bool(result["errors"]))
     db = SessionLocal()
     try:
         seed_initial_sources(db)
+        seed_monitored_accounts(db)
     finally:
         db.close()
 
     if args.once:
         asyncio.run(run_once(force_all=args.all, source_type=args.source_type))
+        if not args.source_type:
+            asyncio.run(run_muse())
+            with SessionLocal() as db:
+                asyncio.run(run_express_collection_cycle(db, poll_remote=True, translate=True))
         publish_daily_edition()
     else:
         asyncio.run(run_daemon(run_immediately=not args.skip_initial, source_type=args.source_type))

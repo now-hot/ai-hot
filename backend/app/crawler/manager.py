@@ -4,7 +4,7 @@ import asyncio
 import time
 from collections import defaultdict
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
@@ -28,7 +28,7 @@ from app.crawler.rss import fetch_rss_source
 from app.crawler.rsshub_bridge import fetch_rsshub_bridge
 from app.crawler.social import fetch_bluesky, fetch_mastodon
 from app.crawler.webpage import fetch_webpage_newsroom
-from app.crawler.x_rankings import fetch_x_rankings
+from app.crawler.x_rankings import BOARDS, fetch_x_rankings, x_subject
 from app.database import ensure_utc, utc_now
 from app.models import FetchRun, RawItem, Source
 from app.pipeline.classifier import classify_category, extract_entities
@@ -36,6 +36,8 @@ from app.pipeline.clustering import cluster_item_into_event, recompute_event_agg
 from app.pipeline.extractor import canonicalize_url, compute_content_hash, detect_language
 from app.pipeline.insight_engine import enrich_top_recent_events
 from app.pipeline.translator import translate_untranslated_records
+from app.crawler.express_collector import sync_raw_items_into_express
+from app.pipeline.express_classifier import translate_pending_express_posts
 
 
 async def _dispatch_crawler(source: Source, known_urls: set[str]) -> CrawlResult:
@@ -83,6 +85,41 @@ async def _dispatch_crawler(source: Source, known_urls: set[str]) -> CrawlResult
     if stype == "rsshub_bridge":
         return await fetch_rsshub_bridge(source)
     return CrawlResult(status="error", error=f"Unsupported source_type: {stype}")
+
+
+_COUNTERS = ("points", "num_comments", "post_count", "participants", "impressions", "impressions_per_hour")
+
+
+def _community_metrics(
+    source: Source, incoming: dict, previous: dict, observed_at: datetime,
+) -> dict:
+    """Keep one observation per board. Counters on different boards need not agree."""
+    values = {k: v for k, v in incoming.items() if v is not None or k == "last_comment_at"}
+    if previous.get("top_comments"):
+        # A failed optional thread fetch must not erase the last usable discussion or its translations.
+        translated = {(c.get("author"), c.get("text")): c["text_zh"] for c in previous["top_comments"]
+                      if c.get("text_zh")}
+        if values.get("top_comments"):
+            values["top_comments"] = [
+                {**comment, "text_zh": text} if (text := translated.get((comment.get("author"), comment.get("text"))))
+                else comment for comment in values["top_comments"]
+            ]
+        else:
+            values.pop("top_comments", None)
+
+    stamp = observed_at.isoformat()
+    if source.source_type == "x_rankings" and BOARDS.get(source.slug) == source.url:
+        boards = dict(previous.get("boards") or {})
+        prior = boards.get(source.slug) or {}
+        board = {key: values[key] for key in _COUNTERS if key in values}
+        # Both upward and downward revisions are possible. Never infer a gain on first sight.
+        if "impressions" in board and prior.get("impressions") is not None:
+            board["impressions_delta"] = board["impressions"] - prior["impressions"]
+            board["compared_at"] = prior["observed_at"]
+        boards[source.slug] = {**board, "observed_at": stamp}
+        values["boards"] = boards
+
+    return {**previous, **values, "observed_at": stamp}
 
 
 def _ingest_crawl_result(db: Session, source: Source, result: CrawlResult, duration_ms: int) -> dict:
@@ -148,6 +185,10 @@ def _ingest_crawl_result(db: Session, source: Source, result: CrawlResult, durat
     touched_event_ids: set[str] = set()
     anchored = bool(cfg.get("preserve_fragment"))
     metadata_only = bool(cfg.get("metadata_only"))
+    refresh_metrics = source.content_kind == "discourse" and (
+        source.source_type in {"x_rankings", "hackernews", "bluesky", "mastodon"}
+        or cfg.get("discourse_forum") is True
+    )
 
     for entry in result.entries:
         canon_url = canonicalize_url(entry.url, preserve_fragment=anchored)
@@ -159,17 +200,31 @@ def _ingest_crawl_result(db: Session, source: Source, result: CrawlResult, durat
         if pub_ts < freshness_cutoff:
             continue
 
-        # Refresh X snapshots without treating an updated counter as a new publication.
-        if source.source_type == "x_rankings":
+        metrics = entry.raw_metrics
+        if refresh_metrics:
+            # A renamed Discourse topic keeps its numeric id. Other URLs can refer
+            # to multiple independent stories, so never merge on a URL alone.
             existing = db.scalar(select(RawItem).where(RawItem.canonical_url == canon_url))
+            if existing is None and cfg.get("discourse_forum") and entry.external_id:
+                existing = db.scalar(select(RawItem).where(
+                    RawItem.source_id == source.id, RawItem.external_id == entry.external_id,
+                ))
             if existing is not None:
-                snapshot = {**existing.raw_metrics_json, **entry.raw_metrics}
-                if existing.external_id == entry.external_id and existing.raw_metrics_json != snapshot:
-                    existing.raw_metrics_json = snapshot
+                old = existing.raw_metrics_json or {}
+                shared_x = (source.source_type == "x_rankings" and old.get("platform") == "X"
+                            and existing.source.source_type == "x_rankings")
+                if (existing.content_kind != "discourse" or not entry.external_id
+                        or existing.external_id != entry.external_id
+                        or (existing.source_id != source.id and not shared_x)):
+                    continue
+                snapshot = _community_metrics(source, metrics, old, now)
+                existing.raw_metrics_json = snapshot
+                if any(old.get(key) != snapshot.get(key) for key in _COUNTERS):
                     for link in existing.event_links:
                         recompute_event_aggregates(db, link.event)
                         touched_event_ids.add(link.event_id)
                 continue
+            metrics = _community_metrics(source, metrics, {}, now)
         elif db.scalar(select(RawItem.id).where(RawItem.canonical_url == canon_url)) is not None:
             continue
 
@@ -187,8 +242,9 @@ def _ingest_crawl_result(db: Session, source: Source, result: CrawlResult, durat
                 continue
 
         lang = entry.language or detect_language(f"{entry.title} {entry.excerpt}")
-        entities = extract_entities(entry.title, entry.excerpt, default_entities=default_entities)
-        category = classify_category(entry.title, entry.excerpt, default_category=source.default_category)
+        subject = x_subject(entry.title) if source.source_type == "x_rankings" else entry.title
+        entities = extract_entities(subject, entry.excerpt, default_entities=default_entities)
+        category = classify_category(subject, entry.excerpt, default_category=source.default_category)
 
         clean_title = entry.title.strip()[:512]
         clean_excerpt = (entry.excerpt or "")[:600]
@@ -208,7 +264,7 @@ def _ingest_crawl_result(db: Session, source: Source, result: CrawlResult, durat
             entities_json=entities,
             tags_json=entry.tags[:10],
             raw_metrics_json={
-                **entry.raw_metrics,
+                **metrics,
                 **({"metadata_only": True} if metadata_only else {}),
             },
             content_hash=chash,
@@ -280,9 +336,15 @@ async def run_post_ingest_enrichment(
         limit=enrich_limit,
         fetch_remote=True,
     )
+    express_proj = sync_raw_items_into_express(db, lookback_days=7, limit=250)
+    express_translated = 0
+    if settings.enable_free_translation:
+        express_translated = await translate_pending_express_posts(db, limit=60)
     return {
         **translation_stats,
         **enrich_stats,
+        "express_projected": express_proj["new_posts"],
+        "express_translated": express_translated,
     }
 
 
@@ -406,6 +468,10 @@ def effective_poll_interval_minutes(src: Source) -> int:
     """Base interval, doubled per consecutive failure (capped) so broken sources don't hammer upstreams."""
     base = max(2, src.poll_interval_minutes or 20)
     failures = min(src.consecutive_failures or 0, 8)
+    if src.source_type == "x_rankings" and failures >= 3 and any(
+        reason in (src.last_error or "") for reason in ("access restricted", "HTTP 403", "HTTP 429")
+    ):
+        return max(base, 24 * 60)
     if failures <= 0:
         return base
     return max(base, min(base * (2**failures), settings.crawler_failure_backoff_max_minutes))

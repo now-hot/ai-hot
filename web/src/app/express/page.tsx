@@ -1,0 +1,42 @@
+import type { Metadata } from "next";
+import { ExpressClient } from "@/components/ExpressClient";
+import { serverFetchJson } from "@/lib/serverApi";
+import type { ExpressResponse, MonitoredAccountsResponse } from "@/lib/types";
+
+export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "AI 速递 · 一手监测账号中文时间线 — AI HOT",
+  description: "持续跟踪全球核心 AI 公司、创始人、研究员、独立开发者与博主的一手动态，自动中文翻译、10 类归档、多账号转发合并与创作直连。",
+};
+
+export default async function ExpressPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ date?: string; role?: string; category?: string; q?: string; post?: string; handle?: string }>;
+}) {
+  const sp = await searchParams;
+  const initDate = typeof sp.date === "string" && sp.date.trim() ? sp.date.trim() : "today";
+  const initPostId = typeof sp.post === "string" ? sp.post.trim() : "";
+
+  const apiQuery = new URLSearchParams({ date: initDate, limit: "200" });
+  if (initPostId) apiQuery.set("post_id", initPostId);
+
+  const [expressData, accountsData] = await Promise.all([
+    serverFetchJson<ExpressResponse>(`/api/express?${apiQuery.toString()}`),
+    serverFetchJson<MonitoredAccountsResponse>("/api/express/accounts?status=all"),
+  ]);
+
+  return (
+    <ExpressClient
+      initialData={expressData}
+      initialAccounts={accountsData}
+      initialDate={initDate}
+      initialRole={typeof sp.role === "string" ? sp.role : "all"}
+      initialCategory={typeof sp.category === "string" ? sp.category : ""}
+      initialQuery={typeof sp.q === "string" ? sp.q : ""}
+      initialHandle={typeof sp.handle === "string" ? sp.handle : ""}
+      initialPostId={initPostId}
+    />
+  );
+}

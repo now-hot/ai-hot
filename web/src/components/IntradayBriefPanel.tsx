@@ -1,0 +1,628 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
+import {
+  ArrowUpRight,
+  BookOpen,
+  CheckCheck,
+  Clock,
+  Flame,
+  Layers,
+  LoaderCircle,
+  PenLine,
+  RefreshCw,
+  Sparkles,
+  Users,
+  Zap,
+} from "lucide-react";
+import { ADMIN_BASE, CREDIBILITY_META, apiFetch, formatRelativeTime } from "@/lib/api";
+import type { IntradayBriefItem, IntradayBriefResponse } from "@/lib/types";
+import { intradayMaterial, intradayStory } from "@/app/digest/issue";
+
+const SEEN_BRIEF_KEY = "aihot.brief.seen.v1";
+
+export function IntradayBriefPanel({
+  initialIntraday,
+  initialDate,
+}: {
+  initialIntraday: IntradayBriefResponse | null;
+  initialDate: string;
+}) {
+  const { push } = usePageNavigation();
+  const [data, setData] = useState<IntradayBriefResponse | null>(initialIntraday);
+  const [briefDate, setBriefDate] = useState<string>(
+    initialDate || initialIntraday?.brief_date || ""
+  );
+  const [slot, setSlot] = useState<string>(initialIntraday?.active_slot || "live");
+  const [onlyNew, setOnlyNew] = useState(false);
+  const [activeGroup, setActiveGroup] = useState<string>("all");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const roundRequest = useRef<AbortController | null>(null);
+  const [seenIds, setSeenIds] = useState<string[]>([]);
+  const [hasSeenRecord, setHasSeenRecord] = useState(false);
+
+  const activeDateKey = data?.brief_date || briefDate || "today";
+
+  // Load reader's last-read event IDs for this date from localStorage
+  useEffect(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SEEN_BRIEF_KEY) || "{}");
+      const arr = raw?.[activeDateKey];
+      if (Array.isArray(arr)) {
+        setSeenIds(arr.filter((x): x is string => typeof x === "string"));
+        setHasSeenRecord(true);
+      } else {
+        setSeenIds([]);
+        setHasSeenRecord(false);
+      }
+    } catch {
+      setSeenIds([]);
+      setHasSeenRecord(false);
+    }
+  }, [activeDateKey]);
+
+  function markCurrentRead() {
+    if (!data?.brief.event_ids?.length) return;
+    const nextIds = Array.from(new Set([...seenIds, ...data.brief.event_ids]));
+    setSeenIds(nextIds);
+    setHasSeenRecord(true);
+    setOnlyNew(false);
+    try {
+      const raw = JSON.parse(localStorage.getItem(SEEN_BRIEF_KEY) || "{}");
+      const updated = { ...(raw && typeof raw === "object" ? raw : {}), [activeDateKey]: nextIds };
+      localStorage.setItem(SEEN_BRIEF_KEY, JSON.stringify(updated));
+    } catch {
+      // Ignore storage quota
+    }
+  }
+
+  async function fetchRound(nextDate: string, nextSlot: string) {
+    roundRequest.current?.abort();
+    const controller = new AbortController();
+    roundRequest.current = controller;
+    setError("");
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ round_slot: nextSlot });
+      if (nextDate) params.set("date", nextDate);
+      const res = await apiFetch(`/api/editions/intraday?${params.toString()}`, {
+        cache: "no-store", signal: controller.signal,
+      });
+      if (!res.ok) throw new Error();
+      const json: IntradayBriefResponse = await res.json();
+      if (controller.signal.aborted) return;
+      setData(json);
+      setBriefDate(json.brief_date);
+      setSlot(json.active_slot);
+      setActiveGroup("all");
+      if (data?.brief_date !== json.brief_date) setOnlyNew(false);
+    } catch {
+      if (controller.signal.aborted) return;
+      setBriefDate(data?.brief_date || nextDate);
+      setError(data ? "更新失败，仍显示切换前的日报。请重试。" : "未能加载日报。");
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!initialIntraday) void fetchRound(briefDate, "live");
+    return () => roundRequest.current?.abort();
+  }, []);
+
+  const seenSet = useMemo(() => new Set(seenIds), [seenIds]);
+  const brief = useMemo(() => {
+    if (!data) return;
+    return {
+      ...data.brief,
+      headlines: data.brief.headlines.map(intradayStory),
+      storylines: data.brief.storylines.map(s => ({ ...s, items: s.items.map(intradayStory) })),
+      quick_scan: data.brief.quick_scan.map(g => ({ ...g, items: g.items.map(intradayStory) })),
+    };
+  }, [data]);
+
+  function isItemUnreadOrNew(item: IntradayBriefItem): boolean {
+    if (hasSeenRecord) return !seenSet.has(item.event_id);
+    return item.is_new;
+  }
+
+  const unreadCount = useMemo(() => {
+    if (!brief) return 0;
+    const allItems = [
+      ...brief.headlines,
+      ...brief.storylines.flatMap((s) => s.items),
+      ...brief.quick_scan.flatMap((g) => g.items),
+    ];
+    return allItems.filter((it) => isItemUnreadOrNew(it)).length;
+  }, [brief, hasSeenRecord, seenSet]);
+
+  function sendItemsToStudio(items: ReturnType<typeof intradayStory>[], title: string, skillSlug = "wechat-deep-article") {
+    if (!items.length || loading) return;
+    const material = intradayMaterial(items, title, window.location.origin);
+    try {
+      const key = crypto.randomUUID();
+      sessionStorage.setItem(
+        "aihot.studio.brief.v1." + key,
+        JSON.stringify({ ...material, createdAt: Date.now(), admin: Boolean(ADMIN_BASE) })
+      );
+      push(`/studio?brief=${encodeURIComponent(key)}&skill=${encodeURIComponent(skillSlug)}`);
+    } catch {
+      setError("此标签页无法暂存素材，请复制原文后到发帖工坊粘贴。");
+    }
+  }
+
+  if (!brief) {
+    return (
+      <div className="py-12 text-center text-sm text-ink-3">
+        {loading ? "正在汇总当日多轮情报日报…" : error || "暂无当日日报数据"}
+        {error && !loading && <button type="button" className="ml-2 text-accent-fg" onClick={() => void fetchRound(briefDate, "live")}>重试</button>}
+      </div>
+    );
+  }
+
+  const headlines = onlyNew ? brief.headlines.filter(isItemUnreadOrNew) : brief.headlines;
+  const storylines = brief.storylines
+    .map((sl) => ({
+      ...sl,
+      items: onlyNew ? sl.items.filter(isItemUnreadOrNew) : sl.items,
+    }))
+    .filter((sl) => sl.items.length > 0);
+  const quickGroups = brief.quick_scan
+    .filter((g) => activeGroup === "all" || g.group_key === activeGroup)
+    .map((g) => ({
+      ...g,
+      items: onlyNew ? g.items.filter(isItemUnreadOrNew) : g.items,
+    }))
+    .filter((g) => g.items.length > 0);
+
+  return (
+    <div className="space-y-6 pt-3">
+      {/* Multi-Round Bar & Funnel Stats */}
+      <div className="rounded-xl border border-line bg-subtle/65 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 max-md:w-full">
+            <div role="group" aria-label="日报更新轮次"
+              className="section-tabs max-w-full max-md:grid max-md:w-full max-md:grid-cols-2 max-md:[&>button]:min-w-0 max-md:[&>button]:flex-col max-md:[&>button]:gap-0 max-md:[&>button]:px-1 max-md:[&>button]:py-1.5 max-md:[&_span]:text-xs">
+              <button
+                type="button"
+                aria-pressed={slot === "live"}
+                onClick={() => void fetchRound(briefDate, "live")}
+              >
+                实时汇总 <span>({brief.stats.retained_count})</span>
+              </button>
+              {(data?.rounds || []).map((r) => (
+                <button
+                  key={r.slot}
+                  type="button"
+                  aria-pressed={slot === r.slot}
+                  onClick={() => void fetchRound(briefDate, r.slot)}
+                >
+                  {r.label} <span>({r.total_count}{r.added_count > 0 ? ` · +${r.added_count}` : ""})</span>
+                </button>
+              ))}
+            </div>
+
+            <input
+              type="date"
+              aria-label="选择日报日期"
+              value={briefDate || brief.brief_date}
+              onChange={(e) => {
+                const next = e.target.value;
+                setBriefDate(next);
+                void fetchRound(next, "live");
+              }}
+              className="h-8 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink-2"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1 text-ink-3">
+              <Clock size={13} />
+              {brief.next_round_label}
+            </span>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void fetchRound(briefDate, slot)}
+              className="tool-button h-8 w-8 border border-line bg-surface"
+              title="刷新本轮日报"
+            >
+              {loading ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+            </button>
+          </div>
+        </div>
+
+        {error && <p role="alert" className="mt-2 text-sm text-ink-2">{error}</p>}
+
+        {/* Funnel Telemetry & Diff Controls */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs text-ink-2">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
+            <span>
+              阅读线索 <strong className="text-ink">{brief.stats.clues_scanned}</strong> 条
+            </span>
+            <span>
+              精选保留 <strong className="text-ink">{brief.stats.retained_count}</strong> 条
+            </span>
+            <span>
+              头条 <strong className="text-accent-fg">{brief.stats.headline_count}</strong> 条
+            </span>
+            <span>
+              行业主线 <strong className="text-accent-fg">{brief.stats.storyline_count}</strong> 条
+            </span>
+            <span>
+              分类速查 <strong className="text-ink">{brief.stats.quick_scan_count}</strong> 条
+            </span>
+            <Link href="/insights" className="font-medium text-teal-700 hover:underline dark:text-teal-300">
+              深度解读 {brief.stats.deep_reads_count} 篇 ↗
+            </Link>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(hasSeenRecord || brief.has_baseline_round) && (
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink">
+                <input
+                  type="checkbox"
+                  checked={onlyNew}
+                  onChange={(e) => setOnlyNew(e.target.checked)}
+                  className="accent-accent"
+                />
+                只看{hasSeenRecord ? "上次阅读后新增" : "较上轮新增"} ({unreadCount})
+              </label>
+            )}
+            <button
+              type="button"
+              onClick={markCurrentRead}
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
+            >
+              <CheckCheck size={13} />
+              标记当前已读
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* LAYER 1: 今日头条 (Headlines) */}
+      {headlines.length > 0 && (
+        <section aria-label="第一层：今日头条" className="space-y-3.5">
+          <div className="flex items-center justify-between">
+            <h2 className="flex items-center gap-2 text-base font-bold text-ink sm:text-lg">
+              <Flame size={18} className="text-orange-600 dark:text-orange-400" />
+              第一层 · 今日头条
+              <span className="text-xs font-normal text-ink-3 max-sm:hidden">直接锁定最值得优先阅读的核心变化与关键数字</span>
+            </h2>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            {headlines.map((item, idx) => {
+              const cred = CREDIBILITY_META[item.credibility_status] || CREDIBILITY_META.unverified;
+              const isNew = isItemUnreadOrNew(item);
+              return (
+                <article
+                  key={item.event_id}
+                  id={`brief-${item.event_id}`}
+                  className="flex flex-col justify-between rounded-xl border border-line-strong bg-surface p-4 shadow-card sm:p-5"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="rounded bg-accent px-2 py-0.5 font-mono-num font-bold text-white">
+                        头条 0{idx + 1}
+                      </span>
+                      {isNew && (
+                        <span className="rounded border border-emerald-600/30 bg-emerald-500/10 px-1.5 py-0.5 font-bold text-emerald-700 dark:text-emerald-300">
+                          NEW 新增
+                        </span>
+                      )}
+                      <span className={`rounded border px-2 py-0.5 font-medium ${cred.badgeClass}`}>
+                        {cred.label}
+                      </span>
+                      <span className="text-ink-3">{item.category_label}</span>
+                      <span className="ml-auto text-ink-3">{formatRelativeTime(item.published_at)}</span>
+                    </div>
+
+                    <h3 className="mt-2.5 text-[17px] font-bold leading-snug text-ink sm:text-[19px]">
+                      <Link href={`/events/${item.event_id}`} className="hover:text-accent-fg">
+                        {item.title}
+                      </Link>
+                    </h3>
+
+                    {item.summary ? (
+                      <p className="mt-2 text-sm leading-7 text-ink-2">{item.summary}</p>
+                    ) : (
+                      <p className="mt-2 text-xs leading-5 text-ink-3">本轮仅有标题，写稿前请补充原文。</p>
+                    )}
+
+                    {item.hard_signals.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {item.hard_signals.map((sig) => (
+                          <span
+                            key={sig}
+                            className="rounded-md border border-accent/25 bg-accent-soft/70 px-2 py-0.5 font-mono-num text-xs font-semibold text-accent-fg"
+                          >
+                            {sig}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <dl className="mt-3 space-y-1 rounded-lg bg-subtle/80 p-3 text-xs leading-5 text-ink-2">
+                      <div>
+                        <dt className="inline font-semibold text-ink">入选理由：</dt>
+                        <dd className="inline">{item.selection_reason}（{item.source_count} 个独立信源）</dd>
+                      </div>
+                      <div>
+                        <dt className="inline font-semibold text-ink">受影响人群：</dt>
+                        <dd className="inline inline-flex items-center gap-1">
+                          <Users size={11} className="text-ink-3" />
+                          {item.affected_audience}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  {/* Bidirectional Links: Express <-> Brief <-> Deep Read <-> Studio */}
+                  <footer className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <a
+                        href={item.primary_url || item.eventPath}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 font-medium text-ink-2 hover:text-accent-fg"
+                      >
+                        {item.source_name} 原文 <ArrowUpRight size={13} />
+                      </a>
+                      {item.express_post_id && (
+                        <Link
+                          href={`/express?post=${encodeURIComponent(item.express_post_id)}`}
+                          className="inline-flex items-center gap-1 font-medium text-accent-fg hover:underline"
+                        >
+                          <Zap size={12} />
+                          回看一手速递
+                        </Link>
+                      )}
+                      {item.has_deep_article && (
+                        <Link
+                          href={`/insights/${item.event_id}`}
+                          className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline dark:text-teal-300"
+                        >
+                          <BookOpen size={12} />
+                          深度解读长文
+                        </Link>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => sendItemsToStudio([item], item.title)}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-accent/35 bg-accent-soft px-2.5 font-semibold text-accent-fg hover:brightness-95"
+                    >
+                      <PenLine size={12} />
+                      写这条
+                    </button>
+                  </footer>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* LAYER 2: 行业主线 (Storylines) */}
+      {storylines.length > 0 && (
+        <section aria-label="第二层：行业主线" className="space-y-3.5">
+          <h2 className="flex items-center gap-2 text-base font-bold text-ink sm:text-lg">
+            <Layers size={18} className="text-accent-fg" />
+            第二层 · 行业主线
+            <span className="text-xs font-normal text-ink-3 max-sm:hidden">将多条分散动态串联成结构化趋势脉络</span>
+          </h2>
+
+          <div className="grid gap-4">
+            {storylines.map((sl) => (
+              <div key={sl.id} className="rounded-xl border border-line bg-surface p-4 sm:p-5">
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line pb-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-bold text-ink">{sl.title}</h3>
+                      <span className="rounded-full bg-subtle px-2 py-0.5 text-xs font-medium text-ink-2">
+                        串联 {sl.items.length} 条相关进展
+                      </span>
+                      {sl.new_count > 0 && (
+                        <span className="rounded border border-emerald-600/30 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                          +{sl.new_count} 新增
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs leading-6 text-ink-2 sm:text-[13px]">{sl.synthesis}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => sendItemsToStudio(sl.items, sl.title)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-line-strong bg-subtle px-3 text-xs font-semibold text-ink hover:border-accent hover:text-accent-fg"
+                  >
+                    <Sparkles size={13} />
+                    整条主线写综述
+                  </button>
+                </div>
+
+                <div className="mt-3 divide-y divide-line">
+                  {sl.items.map((it) => {
+                    const isNew = isItemUnreadOrNew(it);
+                    return (
+                      <div key={it.event_id} className="flex flex-wrap items-start justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isNew && (
+                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                                NEW
+                              </span>
+                            )}
+                            <Link
+                              href={`/events/${it.event_id}`}
+                              className="text-sm font-semibold text-ink hover:text-accent-fg"
+                            >
+                              {it.title}
+                            </Link>
+                          </div>
+                          <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-ink-2">{it.summary || "本轮仅有标题"}</p>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2.5 text-xs">
+                          {it.express_post_id && (
+                            <Link
+                              href={`/express?post=${encodeURIComponent(it.express_post_id)}`}
+                              className="text-accent-fg hover:underline"
+                            >
+                              速递
+                            </Link>
+                          )}
+                          <Link
+                            href={`/insights/${it.event_id}`}
+                            className="text-teal-700 hover:underline dark:text-teal-300"
+                          >
+                            解读
+                          </Link>
+                          <a
+                            href={it.primary_url || it.eventPath}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-0.5 text-ink-3 hover:text-ink"
+                          >
+                            出处 <ArrowUpRight size={12} />
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* LAYER 3: 分类速查 (Categorized Quick Scan) */}
+      <section aria-label="第三层：分类速查" className="space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-ink sm:text-lg">
+            第三层 · 分类速查
+            <span className="ml-2 text-xs font-normal text-ink-3 max-sm:hidden">按关注领域快速扫读其余有效情报</span>
+          </h2>
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            <button
+              type="button"
+              aria-pressed={activeGroup === "all"}
+              onClick={() => setActiveGroup("all")}
+              className={`rounded-full border px-2.5 py-1 ${
+                activeGroup === "all"
+                  ? "border-accent bg-accent text-white font-semibold"
+                  : "border-line bg-subtle text-ink-2"
+              }`}
+            >
+              全部领域
+            </button>
+            {brief.quick_scan.map((g) => (
+              <button
+                key={g.group_key}
+                type="button"
+                aria-pressed={activeGroup === g.group_key}
+                onClick={() => setActiveGroup(activeGroup === g.group_key ? "all" : g.group_key)}
+                className={`rounded-full border px-2.5 py-1 ${
+                  activeGroup === g.group_key
+                    ? "border-accent bg-accent text-white font-semibold"
+                    : "border-line bg-subtle text-ink-2 hover:text-ink"
+                }`}
+              >
+                {g.group_label} ({g.count})
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {quickGroups.length === 0 ? (
+          <p className="rounded-xl border border-line py-10 text-center text-xs text-ink-3">
+            {onlyNew ? "没有更多未读/新增的速查条目。" : "当前领域暂无更多速查条目。"}
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {quickGroups.map((grp) => (
+              <div key={grp.group_key} className="rounded-xl border border-line bg-surface p-4">
+                <div className="mb-2.5 flex items-center justify-between border-b border-line pb-2">
+                  <h3 className="text-sm font-bold text-ink">
+                    {grp.group_label}
+                    <span className="ml-2 font-mono-num text-xs font-normal text-ink-3">{grp.items.length} 条</span>
+                  </h3>
+                </div>
+                <div className="divide-y divide-line/70">
+                  {grp.items.map((it) => {
+                    const isNew = isItemUnreadOrNew(it);
+                    return (
+                      <div
+                        key={it.event_id}
+                        className="flex flex-wrap items-baseline justify-between gap-2 py-2.5 text-sm first:pt-0 last:pb-0"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isNew && (
+                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                                NEW
+                              </span>
+                            )}
+                            <span className="rounded bg-subtle px-1.5 py-0.5 text-[11px] text-ink-3">
+                              {it.credibility_label}
+                            </span>
+                            <Link
+                              href={`/events/${it.event_id}`}
+                              className="font-semibold text-ink hover:text-accent-fg"
+                            >
+                              {it.title}
+                            </Link>
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-xs leading-5 text-ink-2">{it.summary || "本轮仅有标题"}</p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2.5 text-xs">
+                          {it.express_post_id && (
+                            <Link
+                              href={`/express?post=${encodeURIComponent(it.express_post_id)}`}
+                              className="text-accent-fg hover:underline"
+                            >
+                              速递
+                            </Link>
+                          )}
+                          <Link
+                            href={`/insights/${it.event_id}`}
+                            className="text-teal-700 hover:underline dark:text-teal-300"
+                          >
+                            解读
+                          </Link>
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() => sendItemsToStudio([it], it.title, "x-single-post")}
+                            className="text-ink-2 hover:text-accent-fg"
+                          >
+                            写稿
+                          </button>
+                          <a
+                            href={it.primary_url || it.eventPath}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-ink-3 hover:text-ink"
+                          >
+                            原文 ↗
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

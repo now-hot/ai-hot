@@ -122,11 +122,13 @@ class EventCardOut(BaseModel):
     ai_analysis_json: dict[str, Any] | None = None
     ai_processed_at: datetime | None = None
     deep_brief_json: dict[str, Any] | None = None
+    deep_article_json: dict[str, Any] | None = None
     first_seen_at: datetime
     last_activity_at: datetime
     source_names: list[str] = Field(default_factory=list)
     discussion_count: int = 0
     has_repo_intel: bool = False
+    has_deep_article: bool = False
 
 
 class EventNoteIn(BaseModel):
@@ -273,6 +275,7 @@ class ContentSkillOut(BaseModel):
     output_structure: str = ""
     rules_json: dict[str, Any] = Field(default_factory=dict)
     example_output: str = ""
+    editorial_guide: str = ""
     is_builtin: bool = False
     enabled: bool = True
     usage_count: int = 0
@@ -314,6 +317,7 @@ class SkillImportMarkdownRequest(BaseModel):
 
 class PostWritingInputs(BaseModel):
     skill_id: str = Field(..., min_length=1)
+    writing_style: str = Field(default="", max_length=600)
     selected_facts: list[str] = Field(default_factory=list, max_length=12)
     selected_quotes: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
     my_reflection: str = Field(default="", max_length=2500)
@@ -321,13 +325,25 @@ class PostWritingInputs(BaseModel):
 
 class GeneratePostRequest(PostWritingInputs):
     template_only: bool = False
+    require_ai: bool = False
+    auto_select: bool = False
     event_ids: list[str] = Field(default_factory=list)
-    custom_topic: str = Field(default="", max_length=3000)
+    selected_fact_event_ids: list[str] = Field(default_factory=list, max_length=12)
+    material_urls: list[str] = Field(default_factory=list, max_length=12)
+    custom_topic: str = Field(default="", max_length=12000)
     extra_instruction: str = Field(default="", max_length=1200)
+
+
+class PostSelection(BaseModel):
+    start: int = Field(ge=0, strict=True, description="选区起点，按 Unicode 码点从零计数")
+    text: str = Field(min_length=1, max_length=12000, pattern=r"\S")
 
 
 class PolishPostRequest(PostWritingInputs):
     updated_at: datetime
+    adapt_platform: bool = False
+    selection: PostSelection | None = None
+    extra_instruction: str = Field(default="", max_length=1200)
 
 
 class GeneratedPostOut(BaseModel):
@@ -351,3 +367,106 @@ class GeneratedPostUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=300)
     content_md: str | None = None
     status: str | None = Field(default=None, pattern="^(draft|ready|published|archived)$")
+
+
+ACCOUNT_ROLE_PATTERN = "^(company|founder|researcher|developer|blogger|investor|cn_creator)$"
+
+
+class MonitoredAccountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    handle: str
+    display_name: str
+    role: str
+    organization: str = ""
+    domain_tags: list[str] = Field(default_factory=list)
+    bio: str = ""
+    avatar_url: str = ""
+    x_handle: str = ""
+    bsky_actor: str = ""
+    rss_url: str = ""
+    github_repo: str = ""
+    entity_aliases: list[str] = Field(default_factory=list)
+    priority: int = 80
+    poll_interval_minutes: int = 15
+    is_official: bool = False
+    status: str = "active"
+    recommend_reason: str = ""
+    last_fetched_at: datetime | None = None
+    last_post_at: datetime | None = None
+    total_posts: int = 0
+
+
+class MonitoredAccountCreate(BaseModel):
+    handle: str = Field(..., min_length=2, max_length=80)
+    display_name: str = Field(..., min_length=1, max_length=160)
+    role: str = Field(default="blogger", pattern=ACCOUNT_ROLE_PATTERN)
+    organization: str = Field(default="", max_length=120)
+    domain_tags: list[str] = Field(default_factory=list, max_length=10)
+    bio: str = Field(default="", max_length=420)
+    avatar_url: str = Field(default="", max_length=640)
+    x_handle: str = Field(default="", max_length=64)
+    bsky_actor: str = Field(default="", max_length=128)
+    rss_url: str = Field(default="", max_length=1024)
+    github_repo: str = Field(default="", max_length=160)
+    entity_aliases: list[str] = Field(default_factory=list, max_length=10)
+    priority: int = Field(default=80, ge=1, le=100)
+    poll_interval_minutes: int = Field(default=15, ge=2, le=1440)
+    is_official: bool = False
+    status: str = Field(default="active", pattern="^(active|pending|paused|rejected)$")
+
+
+class MonitoredAccountUpdate(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=160)
+    role: str | None = Field(default=None, pattern=ACCOUNT_ROLE_PATTERN)
+    organization: str | None = Field(default=None, max_length=120)
+    domain_tags: list[str] | None = None
+    bio: str | None = Field(default=None, max_length=420)
+    x_handle: str | None = Field(default=None, max_length=64)
+    bsky_actor: str | None = Field(default=None, max_length=128)
+    rss_url: str | None = Field(default=None, max_length=1024)
+    github_repo: str | None = Field(default=None, max_length=160)
+    entity_aliases: list[str] | None = None
+    priority: int | None = Field(default=None, ge=1, le=100)
+    poll_interval_minutes: int | None = Field(default=None, ge=2, le=1440)
+    is_official: bool | None = None
+    status: str | None = Field(default=None, pattern="^(active|pending|paused|rejected)$")
+
+
+class MonitoredAccountBatchImport(BaseModel):
+    accounts: list[MonitoredAccountCreate] = Field(..., min_length=1, max_length=500)
+
+
+class AccountRecommendationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    handle: str = Field(..., min_length=2, max_length=64)
+    display_name: str = Field(default="", max_length=120)
+    role: str = Field(default="blogger", pattern=ACCOUNT_ROLE_PATTERN)
+    organization: str = Field(default="", max_length=120)
+    reason: str = Field(default="", max_length=420)
+
+
+class ExpressIngestItem(BaseModel):
+    platform: str = Field(default="x", pattern="^(x|bluesky|official|github|blog)$")
+    external_post_id: str = Field(..., min_length=2, max_length=256)
+    canonical_url: str = Field(..., min_length=8, max_length=1024)
+    author_handle: str = Field(..., min_length=1, max_length=120)
+    author_name: str = Field(default="", max_length=160)
+    author_role: str = Field(default="blogger", pattern=ACCOUNT_ROLE_PATTERN)
+    author_org: str = Field(default="", max_length=120)
+    author_avatar: str = Field(default="", max_length=640)
+    original_text: str = Field(..., min_length=1, max_length=12000)
+    translated_text: str | None = Field(default=None, max_length=12000)
+    published_at: datetime | None = None
+    reposted_by_handle: str | None = Field(default=None, max_length=120)
+    action_type: str = Field(default="post", pattern="^(post|repost|quote)$")
+    comment_text: str = Field(default="", max_length=4000)
+    media: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
+    quoted_post: dict[str, Any] | None = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class ExpressIngestBatchRequest(BaseModel):
+    items: list[ExpressIngestItem] = Field(..., min_length=1, max_length=200)

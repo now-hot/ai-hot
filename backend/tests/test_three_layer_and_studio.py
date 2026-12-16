@@ -441,7 +441,7 @@ def test_studio_three_layer_generation_across_platforms_and_x_budget(client, db_
                 "skill_id": slug,
                 "event_ids": [ev.id],
                 "selected_facts": selected_facts,
-                "selected_quotes": selected_quotes,
+                "selected_quotes": [] if platform == "x_post" else selected_quotes,
                 "my_reflection": my_reflection,
             },
         )
@@ -450,31 +450,28 @@ def test_studio_three_layer_generation_across_platforms_and_x_budget(client, db_
         assert post["platform"] == platform
         meta = post["metadata_json"]
         assert meta["used_facts_count"] == 2
-        assert meta["used_quotes_count"] == 2
+        assert meta["used_quotes_count"] == (0 if platform == "x_post" else 2)
+        assert meta["source_urls"][0] == ev.primary_url
+        assert (selected_quotes[0]["url"] in meta["source_urls"]) == (platform != "x_post")
         assert meta["has_my_reflection"] is True
         outputs[platform] = post["content_md"]
 
-    # WeChat: strict 3-layer headings + exact attribution + unselected fact excluded
-    wc = outputs["wechat"]
-    assert "## 原稿事实" in wc
-    assert "核心事实一：" in wc and "核心事实二：" in wc
-    assert "未勾选的背景段" not in wc
-    assert "## 社区与第三方声音" in wc
-    assert "> Hacker News @eng_alice：「在真实生产仓库跑了一上午，缓存命中后成本比上代低了一半。」" in wc
-    assert "> Reddit @dev_bob：「长任务下权限审计依然是企业落地最大障碍，不能盲目放开自动提交。」" in wc
-    assert "## 观察与思考" in wc
-    assert my_reflection in wc
-    assert "## 参考来源" in wc and ev.primary_url in wc
-    assert wc.index("## 原稿事实") < wc.index("## 社区与第三方声音") < wc.index("## 观察与思考")
-
-    # Toutiao: facts + 多方观点与社区反馈 + 个人观察 + source
-    tt = outputs["toutiao"]
-    assert "核心事实一：" in tt and "未勾选的背景段" not in tt
-    assert "多方观点与社区反馈" in tt
-    assert "Hacker News @eng_alice" in tt and "Reddit @dev_bob" in tt
-    assert "个人观察" in tt and my_reflection in tt
-    assert f"来源 · {ev.primary_url}" in tt
-    assert tt.index("核心事实一：") < tt.index("多方观点与社区反馈") < tt.index("个人观察")
+    # Keep the layers distinct through attribution and paragraph order,
+    # without printing editorial scaffolding or automatic reference blocks.
+    for platform in ("wechat", "toutiao"):
+        body = outputs[platform]
+        for unwanted in ("原稿事实", "核心事实一", "核心事实二", "社区与第三方声音",
+                         "多方观点与社区反馈", "观察与思考", "个人观察", "未勾选", "参考来源",
+                         "https://", "来源 · "):
+            assert unwanted not in body
+        assert body.count("推理速度提升 2.3 倍，API 输入价格降至每百万 Token 1.5 美元。") == 1
+        assert body.count("新增原生长程代码执行与沙箱恢复能力，支持多仓库协同修改。") == 1
+        for quote in selected_quotes:
+            credit = f"{quote['platform']} @{quote['author']}：「{quote['quote_zh']}」"
+            assert body.count(credit) == 1
+            assert ("> " + credit in body) == (platform == "wechat")
+        assert body.index("推理速度") < body.index("多仓库") < body.index("@eng_alice") < body.index("@dev_bob")
+        assert body.endswith(my_reflection)
 
     # X Thread: separated by --- with distinct quote post & reflection post
     xt = outputs["x_thread"]
@@ -492,7 +489,7 @@ def test_studio_three_layer_generation_across_platforms_and_x_budget(client, db_
     assert my_reflection in xp
     assert _x_weighted_len(xp) <= 280
 
-    # X Single Post with very long reflection still stays strictly within 280 weighted chars and preserves link
+    # Explicitly selected writing must not be silently cut to fit an X post.
     long_reflection = "这是一段非常长的个人原创深度复盘思考，" * 20 + "末尾总结。"
     r_long = client.post(
         "/api/studio/preview",
@@ -504,11 +501,15 @@ def test_studio_three_layer_generation_across_platforms_and_x_budget(client, db_
             "my_reflection": long_reflection,
         },
     )
-    assert r_long.status_code == 200
-    xp_long = r_long.json()["content_md"]
-    assert ev.primary_url in xp_long
-    assert _x_weighted_len(xp_long) <= 280
-    assert r_long.json()["metadata_json"]["has_my_reflection"] is True
+    assert r_long.status_code == 400
+    assert "280" in r_long.json()["detail"] and "X 串帖" in r_long.json()["detail"]
+    thread = client.post("/api/studio/preview", json={
+        "skill_id": "x-hot-thread", "event_ids": [ev.id], "selected_facts": selected_facts,
+        "selected_quotes": selected_quotes, "my_reflection": long_reflection,
+    }).json()
+    assert long_reflection in thread["content_md"]
+    assert ev.primary_url in thread["content_md"]
+    assert thread["metadata_json"]["has_my_reflection"] is True
 
 
 @pytest.mark.asyncio
@@ -534,7 +535,7 @@ async def test_studio_three_layer_llm_prompt_blocks(db_session, monkeypatch):
                 "title": "Model Z 深度观察",
                 "hooks": ["Model Z 变了什么"],
                 "summary": "简明摘要",
-                "content_md": "## 原稿事实\nModel Z 上线。\n\n## 社区与第三方声音\n> HN @tester：「很好用」\n\n## 观察与思考\n值得关注。",
+                "content_md": "## 原稿事实\nModel Z 上下文提升到 1M Token。\n\n## 社区与第三方声音\n> Hacker News @tester：「实测吞吐翻倍。」\n\n## 观察与思考\n值得关注。",
                 "hashtags": ["#AI"],
                 "cover_prompt": "Editorial tech illustration",
             },
@@ -564,13 +565,13 @@ async def test_studio_three_layer_llm_prompt_blocks(db_session, monkeypatch):
     )
 
     assert len(captured_messages) == 2
-    user_prompt = captured_messages[1]["content"]
-    assert "=== 一、已选原稿事实（仅作客观依据） ===" in user_prompt
-    assert "Model Z 上下文提升到 1M Token。" in user_prompt
-    assert "=== 二、已选第三方真实评论（须保留作者与平台署名，严禁改写为作者本人观点） ===" in user_prompt
-    assert "Hacker News @tester" in user_prompt
-    assert "=== 三、作者本人的原创感悟（作为文章主立意与点评收尾） ===" in user_prompt
-    assert "长上下文不再稀缺，真正的护城河是稳定性。" in user_prompt
+    user_prompt = json.loads(captured_messages[1]["content"])
+    assert user_prompt["事件"][0]["已选摘录"] == ["Model Z 上下文提升到 1M Token。"]
+    assert "Model Z 发布了新特性。" not in captured_messages[1]["content"]
+    assert user_prompt["明确选中的评论"] == [{"署名": "Hacker News @tester", "逐字原文": "实测吞吐翻倍。"}]
+    assert user_prompt["作者观点"] == "长上下文不再稀缺，真正的护城河是稳定性。"
+    assert "##" not in post.content_md
+    assert "1M Token" in post.content_md and "Hacker News @tester：「实测吞吐翻倍。」" in post.content_md
 
     assert post.metadata_json["ai_enhanced"] is True
     assert post.metadata_json["used_facts_count"] == 1
@@ -612,16 +613,20 @@ def test_rich_event_zero_ai_preview_builds_structured_post_not_raw_copy(client, 
     db_session.commit()
 
     wc = client.post("/api/studio/preview", json={"skill_id": "wechat-deep-article", "event_ids": [ev.id]}).json()
-    assert "## 原稿事实" in wc["content_md"]
-    assert "## 社区与第三方声音" in wc["content_md"]
-    assert "Hacker News @audio_dev" in wc["content_md"]
-    assert "## 观察与思考" in wc["content_md"]
-    assert "Whisper" in wc["content_md"]
-
     xt = client.post("/api/studio/preview", json={"skill_id": "x-hot-thread", "event_ids": [ev.id]}).json()
+    for draft in (wc, xt):
+        text = draft["content_md"]
+        for term in ("## 原稿事实", "## 社区与第三方声音", "## 观察与思考", "Whisper", "开发者",
+                     "社区", "@audio_dev", "自托管", "商品化"):
+            assert term not in text
+        assert text.count("$0.19/小时") == 1
+        assert "新增 Live 实时流式转写版本" in text
+        assert "尚未公布大并发长音频的限速配额。" in text
+        assert draft["metadata_json"]["used_quotes_count"] == 0
+        assert draft["metadata_json"]["source_urls"] == [ev.primary_url]
+    assert ev.primary_url not in wc["content_md"] and ev.primary_url in xt["content_md"]
     parts = [p.strip() for p in xt["content_md"].split("\n\n---\n\n")]
-    assert len(parts) >= 4
-    assert any("Hacker News @audio_dev" in p for p in parts)
+    assert len(parts) >= 3
     assert all(_x_weighted_len(p) <= 280 for p in parts)
 
 

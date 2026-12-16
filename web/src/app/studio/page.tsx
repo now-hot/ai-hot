@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 export default async function StudioPage({
   searchParams,
 }: {
-  searchParams: Promise<{ event?: string; skill?: string; platform?: string; tab?: string; post?: string }>;
+  searchParams: Promise<{ event?: string; skill?: string; platform?: string; tab?: string; post?: string; brief?: string }>;
 }) {
   const sp = await searchParams;
   const [skills, posts, events, aiSettings] = await Promise.all([
@@ -31,7 +31,8 @@ export default async function StudioPage({
 
   return (
     <StudioClient
-      key={JSON.stringify([sp.event, sp.skill, sp.platform, sp.post, sp.tab])}
+      key={JSON.stringify([sp.event, sp.skill, sp.platform, sp.post, sp.tab, sp.brief])}
+      briefKey={typeof sp.brief === "string" && !sp.event && !sp.post ? sp.brief : ""}
       initialSkills={(skills || []).filter((skill) => !PUBLIC_SITE || (skill.is_builtin && skill.enabled))}
       initialPosts={posts || []}
       initialEvents={events || []}

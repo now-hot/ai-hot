@@ -9,13 +9,13 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import ensure_utc, get_db, utc_now
-from app.models import Event, EventItem, RawItem
+from app.models import Event, EventItem, ExpressPost, RawItem
 from app.pipeline.classifier import VENDOR_ENTITIES
 
 router = APIRouter(prefix="/api", tags=["graph-repos-search"])
 
 _MODEL_ENTITIES = {"GPT", "Claude", "Gemini", "Grok", "Qwen", "DeepSeek", "Mistral", "Llama"}
-_CODING_ENTITIES = {"Claude Code", "Codex", "Cursor", "OpenHands", "OpenCode", "LangChain", "Dify", "MCP"}
+_CODING_ENTITIES = {"Claude Code", "Codex", "Cursor", "OpenHands", "OpenCode", "LangChain", "Dify", "MCP", "Meta Muse"}
 _INFRA_ENTITIES = {"NVIDIA", "Ollama", "vLLM", "llama.cpp", "SGLang", "LiteLLM", "Unsloth", "Hugging Face"}
 
 _TOPIC_GROUP_META: list[tuple[str, str]] = [
@@ -413,6 +413,7 @@ def command_palette_search(
                 for ev in top_evs
             ],
             "discourse": [],
+            "express": [],
             "entities": [{"name": k, "count": v} for k, v in ent_counts.most_common(6)],
         }
 
@@ -453,6 +454,24 @@ def command_palette_search(
         .all()
     )
 
+    matched_express = (
+        db.scalars(
+            select(ExpressPost)
+            .where(
+                ExpressPost.is_ai_relevant.is_(True),
+                or_(
+                    ExpressPost.author_handle.ilike(pat),
+                    ExpressPost.author_name.ilike(pat),
+                    ExpressPost.original_text.ilike(pat),
+                    ExpressPost.translated_text.ilike(pat),
+                ),
+            )
+            .order_by(ExpressPost.importance_score.desc(), ExpressPost.published_at.desc())
+            .limit(6)
+        )
+        .all()
+    )
+
     ent_counts: Counter[str] = Counter()
     all_recent = db.scalars(select(Event).order_by(Event.last_activity_at.desc()).limit(150)).all()
     nl = needle.lower()
@@ -480,6 +499,16 @@ def command_palette_search(
                 "url": d.discussion_url or d.canonical_url,
             }
             for d in matched_discourse
+        ],
+        "express": [
+            {
+                "id": ep.id,
+                "author_name": ep.author_name,
+                "author_handle": ep.author_handle,
+                "text_zh": (ep.translated_text or ep.original_text or "")[:120],
+                "url": ep.canonical_url,
+            }
+            for ep in matched_express
         ],
         "entities": [{"name": k, "count": v} for k, v in ent_counts.most_common(6)],
     }

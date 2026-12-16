@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from urllib.parse import urlsplit
-from pydantic import HttpUrl, field_validator
+from pydantic import HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -52,6 +52,13 @@ class Settings(BaseSettings):
     # Optional free GitHub personal access token to increase Releases API quota (60 -> 5000/hr)
     github_token: str = ""
 
+    # Opt in to AA API metrics only with public display rights. Otherwise use the source links.
+    aa_api_key: SecretStr = SecretStr("")
+    aa_public_rankings: str = "off"
+
+    # Comma-separated public usernames only. Empty disables Telegram discovery.
+    muse_telegram_channels: str = ""
+
     # Read-only MCP: a token is mandatory in public and admin deployments.
     aihot_mcp_token: str = ""
 
@@ -68,6 +75,11 @@ class Settings(BaseSettings):
     # Optional private/self-hosted RSSHub & WeWe-RSS bridge base URLs (empty = disabled silently)
     rsshub_base_url: str = ""
     wewe_rss_base_url: str = ""
+
+    # Optional X (Twitter) direct/provider account monitoring connectors (empty = zero-cost adapters only)
+    x_bearer_token: SecretStr = SecretStr("")
+    x_provider_base_url: str = ""
+    x_provider_api_key: SecretStr = SecretStr("")
 
     # Networking & crawler defaults
     http_timeout_seconds: float = 20.0
@@ -97,7 +109,7 @@ class Settings(BaseSettings):
             raise ValueError("AIHOT_PUBLIC_ORIGIN must be a bare HTTPS origin or local HTTP origin")
         return str(url).rstrip("/")
 
-    @field_validator("rsshub_base_url", "wewe_rss_base_url")
+    @field_validator("rsshub_base_url", "wewe_rss_base_url", "x_provider_base_url")
     @classmethod
     def validate_bridge_base_url(cls, value: str) -> str:
         raw = (value or "").strip().rstrip("/")

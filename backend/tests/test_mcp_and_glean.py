@@ -40,7 +40,7 @@ def _assert_glean_safe_schema(node, depth=0):
 
 
 def test_mcp_tool_schemas_strictly_compatible_with_files_glean():
-    assert len(MCP_TOOLS) == 6
+    assert len(MCP_TOOLS) == 7
     for tool in MCP_TOOLS:
         assert tool["annotations"]["readOnlyHint"] is True
         assert tool["annotations"]["destructiveHint"] is False

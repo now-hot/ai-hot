@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import html
-import re
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -12,16 +10,10 @@ from sqlalchemy.orm import Session
 
 from app.database import ensure_utc
 from app.models import DailyEdition, Event, EventItem, RawItem
+from app.pipeline.digest import digest_inline, digest_source
 from app.pipeline.editorial import classify_progress, is_highlight_material, select_highlights
 
 LOCAL = timezone(timedelta(hours=8))
-
-
-def _inline(value: str) -> str:
-    value = " ".join(value.split())
-    if len(value) > 240:
-        value = value[:240] + "…"
-    return re.sub(r"([\\\[\]*_\x60|~])", r"\\\1", html.escape(value, quote=False))
 
 
 def ensure_daily_edition(db: Session, now: datetime) -> DailyEdition | None:
@@ -75,14 +67,14 @@ def ensure_daily_edition(db: Session, now: datetime) -> DailyEdition | None:
         # Use the actual report in the edition window, never a later event summary.
         item = max(reports, key=lambda r: (r.source.credibility_tier == "official", ensure_utc(r.published_at), r.id))
         selected.append(event.id)
-        title = _inline(item.title_zh or item.title)
+        title = digest_inline(item.title_zh or item.title)
         local_time = ensure_utc(item.published_at).astimezone(LOCAL)
         label = "新进展 · " if follow_up else ""
         lines.extend([
             f"## {len(selected)}. {label}[{title}](/events/{event.id})", "",
-            f"{_inline(item.source.name)} · {local_time:%m-%d %H:%M}", "",
+            f"{digest_source(item.source.name, item.canonical_url)} · {local_time:%m-%d %H:%M}", "",
         ])
-        excerpt = _inline(item.excerpt_zh or item.excerpt or "")
+        excerpt = digest_inline(item.excerpt_zh or item.excerpt or "")
         if excerpt and excerpt != title:
             lines.extend([f"> {excerpt}", ""])
         if len(selected) >= 12:

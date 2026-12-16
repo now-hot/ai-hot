@@ -7,10 +7,13 @@ import httpx
 import pytest
 
 from app.crawler import cn_community, media, reddit, security, social, x_rankings
-from app.crawler.manager import effective_poll_interval_minutes, fetch_single_source, select_due_sources
+from app.crawler.base import CrawledEntry, CrawlResult
+from app.crawler.manager import _ingest_crawl_result, effective_poll_interval_minutes, fetch_single_source, select_due_sources
 from app.database import utc_now
 from app.models import RawItem, Source
+from app.pipeline.classifier import classify_category, extract_entities
 from app.routers.stream import _sse, collect_updates
+from app.seed_sources import seed_initial_sources
 
 
 def _json_response(payload, status: int = 200) -> httpx.Response:
@@ -77,6 +80,118 @@ async def test_x_rankings_ingest_merge_and_refresh(db_session, client, monkeypat
     posts = client.get("/api/discourse?source_slug=xbangdan-posts").json()["posts"]
     assert len(posts) == 1 and posts[0]["points"] == 13000
     assert posts[0]["impressions"] == 536000 and posts[0]["impressions_per_hour"] == 40000
+    merged = client.get("/api/discourse?channel=x&source_slug=xpaiming-posts").json()
+    assert merged["total"] == merged["channel_counts"]["x"] == 1
+    assert {s["slug"]: s["total_items"] for s in merged["boards"]} == {
+        "xbangdan-posts": 1, "xbangdan-topics": 0, "xpaiming-posts": 1,
+    }
+    snapshots = {s["slug"]: s for s in merged["posts"][0]["board_snapshots"]}
+    assert snapshots["xbangdan-posts"]["impressions"] == 250000
+    assert snapshots["xpaiming-posts"]["impressions_delta"] == 0
+    routes[x_rankings.GLOBAL_POSTS] = httpx.Response(200, text=global_rows.replace("53.6万", "53.5万"))
+    await fetch_single_source(db_session, sources["xpaiming-posts"])
+    assert item.raw_metrics_json["boards"]["xpaiming-posts"]["impressions_delta"] == -1000
+    assert item.published_at == published
+
+
+@pytest.mark.asyncio
+async def test_x_restrictions_are_visible_without_exposing_errors(db_session, client, monkeypatch):
+    src = db_session.query(Source).filter_by(slug="xbangdan-posts").one()
+    routes = {src.url: httpx.Response(200, headers={"cf-mitigated": "challenge"}, text="<html>Gate</html>")}
+    monkeypatch.setattr(x_rankings, "safe_http_get", _router(routes))
+    for _ in range(3):
+        assert (await fetch_single_source(db_session, src))["status"] == "error"
+    assert effective_poll_interval_minutes(src) >= 1440
+    src.last_error += " operator-only"
+    db_session.commit()
+    result = client.get("/api/discourse?channel=x")
+    assert "operator-only" not in result.text
+    board = next(s for s in result.json()["boards"] if s["slug"] == src.slug)
+    assert board["status"] == "restricted" and board["last_success_at"] is None
+    assert client.get("/api/discourse?channel=forum").json()["boards"] == []
+
+
+@pytest.mark.asyncio
+async def test_x_ignore_mentions_and_domains_as_ai_evidence(monkeypatch):
+    now = utc_now()
+    n = (int(now.timestamp() * 1000) - 1288834974657) << 22
+    rows = "".join(
+        f'<a class="hot-row tweet-link" href="https://x.com/i/status/{n+i}"><div class="t">{text}</div></a>'
+        for i, text in enumerate(["今天下雨 https://example.ai/test", "@grok 下雨了吗", "@grok 请比较两种大模型的推理成本"])
+    )
+    src = _src(url=x_rankings.GLOBAL_POSTS)
+    src.etag = '"cache-key"'
+
+    async def respond(http, url, **kwargs):
+        assert http.headers["if-none-match"] == src.etag
+        assert kwargs["max_retries"] == 0
+        return httpx.Response(200, text=rows, headers={"etag": '"next"'})
+
+    monkeypatch.setattr(x_rankings, "safe_http_get", respond)
+    result = await x_rankings.fetch_x_rankings(src)
+    assert result.status == "ok" and result.etag == '"next"'
+    assert [e.external_id for e in result.entries] == [f"x:{n+2}"]
+
+
+def test_forum_metrics_and_discourse_windows(db_session, client):
+    source = db_session.query(Source).filter_by(slug="hf-forum").one()
+    now = utc_now()
+    for title, count in (("first", 4), ("changed", 9)):
+        entry = CrawledEntry(
+            url=f"https://discuss.huggingface.co/t/{title}/1", title="用DeepSeek做模型推理",
+            external_id="discuss.huggingface.co-topic-1", published_at=now - timedelta(hours=36),
+            raw_metrics={"platform": "Discourse", "post_count": count, "participants": 3},
+        )
+        outcome = _ingest_crawl_result(db_session, source, CrawlResult(status="ok", entries=[entry]), 1)
+        assert outcome["new_items"] == (1 if count == 4 else 0)
+    assert db_session.query(RawItem).count() == source.total_items == 1
+    assert client.get("/api/discourse?days=1").json()["posts"] == []
+    assert client.get("/api/discourse?channel=x").json()["posts"] == []
+    result = client.get("/api/discourse?channel=forum&days=3&category=opensource&q=DeepSeek").json()
+    assert result["total"] == result["channel_counts"]["forum"] == 1
+    assert result["posts"][0]["post_count"] == 9 and result["posts"][0]["num_comments"] is None
+    assert client.get("/api/discourse?channel=invalid").status_code == 422
+
+
+def test_discourse_fresh_sample_and_translations_survive_refresh(db_session, client):
+    source = db_session.query(Source).filter_by(slug="hackernews-ai").one()
+    now = utc_now()
+    comment = {"text": "Thread", "author": "visitor", "text_zh": "已有翻译"}
+    entry = CrawledEntry(
+        url="https://example.com/story", title="OpenAI AI news", external_id="hn:42",
+        published_at=now - timedelta(hours=5),
+        raw_metrics={"top_comments": [comment], "points": 8, "recent_comments_1h": 12,
+                     "recent_comments_15m": 3, "activity_sampled_at": now.isoformat()},
+    )
+    for metrics in (entry.raw_metrics, {"top_comments": [], "points": 25}):
+        entry.raw_metrics = metrics
+        _ingest_crawl_result(db_session, source, CrawlResult(status="ok", entries=[entry]), 1)
+    result = client.get("/api/discourse?channel=forum").json()["posts"][0]
+    assert result["points"] == 25 and result["recent_comments_1h"] == 12
+    assert result["top_comments"][0]["text_zh"] == "已有翻译"
+    entry.raw_metrics = {"activity_sampled_at": (now - timedelta(hours=1)).isoformat()}
+    _ingest_crawl_result(db_session, source, CrawlResult(status="ok", entries=[entry]), 1)
+    assert client.get("/api/discourse").json()["posts"][0]["recent_comments_1h"] is None
+
+
+def test_community_defaults_do_not_override_custom_schedule(db_session):
+    hn = db_session.query(Source).filter_by(slug="hackernews-ai").one()
+    hn.enabled = False
+    hn.poll_interval_minutes = 47
+    hn.config_json = {"recent_activity": False}
+    db_session.commit()
+    assert seed_initial_sources(db_session) == 0
+    assert hn.poll_interval_minutes == 47 and hn.enabled is False
+    assert hn.config_json == {"recent_activity": False}
+
+
+def test_chinese_product_boundaries_and_versioned_releases():
+    assert {"NVIDIA", "DeepSeek", "GPT"} <= set(extract_entities("英伟达用DeepSeek与GPT-6.3做对照", ""))
+    assert "DeepSeek" not in extract_entities("MyDeepSeekKit", "")
+    assert classify_category("正式发布 DeepSeek V4.1") == "model_release"
+    assert classify_category("DeepSeek V4.1 对比实测") != "model_release"
+    assert classify_category("processed 2 billion tokens") != "funding"
+    assert classify_category("company raised $2 billion in funding") == "funding"
 
 
 @pytest.mark.asyncio

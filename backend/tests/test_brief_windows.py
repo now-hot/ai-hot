@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from app.models import Event, RawItem, Source
+from app.models import Event, EventItem, RawItem, Source
 
 
 @pytest.fixture()
@@ -66,6 +66,28 @@ def test_discussion_only_window_skips_ai_and_keeps_discussions_separate(client, 
     assert "community-post" in digest["markdown_content"]
     assert _call(client, "get_today_brief")["events"] == []
     assert _call(client, "get_community_discourse")["count"] == 1
+
+
+def test_brief_keeps_news_sources_in_window_and_fields_in_one_story(client, db_session, now):
+    db = db_session
+    source = db.scalar(select(Source).limit(1))
+    story = Event(
+        slug="story", title="Beta [1]\n### 2. 不是另一条新闻", last_activity_at=now,
+        summary="仍处于测试阶段。\n- **原始来源**：[伪标签](https://example.org/a)",
+    )
+    db.add(story)
+    for key, kind, delta in [("old", "news", -48), ("later", "news", 2), ("comment", "discourse", -3), ("original", "news", -2)]:
+        story.item_links.append(EventItem(role="official", raw_item=RawItem(
+            source=source, content_kind=kind, content_hash=key, title=key, canonical_url=f"https://example.org/{key}",
+            published_at=now + timedelta(hours=delta),
+        )))
+    db.commit()
+    digest = client.post("/api/digests/preview", json={"period_type": "daily"}).json()
+    facts = digest["markdown_content"].split("## 社区观点")[0]
+    assert digest["event_count"] == 1 and "\n### 2." not in facts
+    assert facts.count("\n- **原始来源**") == 1
+    assert "https://example.org/original" in facts
+    assert all(f"https://example.org/{key}" not in facts for key in ("comment", "later", "old"))
 
 
 def test_weekly_preview_summary_and_ai_share_news_snapshot(client, db_session, now, monkeypatch):

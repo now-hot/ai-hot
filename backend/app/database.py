@@ -68,6 +68,7 @@ def _ensure_incremental_columns(target_engine) -> None:
         ("events", "bookmarked", "BOOLEAN NOT NULL DEFAULT 0" if target_engine.dialect.name == "sqlite" else "BOOLEAN NOT NULL DEFAULT FALSE"),
         ("events", "is_read", "BOOLEAN NOT NULL DEFAULT 0" if target_engine.dialect.name == "sqlite" else "BOOLEAN NOT NULL DEFAULT FALSE"),
         ("events", "deep_brief_json", "JSON"),
+        ("events", "deep_article_json", "JSON"),
         ("digests", "period_type", "VARCHAR(24) NOT NULL DEFAULT 'daily'"),
     ]
     with target_engine.begin() as conn:

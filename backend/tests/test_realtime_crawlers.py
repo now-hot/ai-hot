@@ -624,3 +624,104 @@ def test_seed_sources_integrity_and_new_packs():
         assert by_slug[slug]["source_type"] == "rsshub_bridge"
         assert by_slug[slug]["enabled"] is False
         assert by_slug[slug]["pack_slug"] == "optional-bridges"
+
+
+@pytest.mark.asyncio
+async def test_discourse_forum_counts_links_dates_and_filter_before_limit(monkeypatch):
+    from app.crawler import rss
+
+    base = "https://example.com/tidbcommunity/forum"
+    source = _src(
+        url=f"{base}/latest.rss",
+        config_json={"discourse_forum": True, "title_ai_filter_only": True, "max_items": 2},
+    )
+
+    def topic(
+        url, counts="9 posts - 6 participants", title="OpenAI API",
+        body="ChatGPT", date="Thu, 12 Dec 2024 18:30:00 +0800",
+    ):
+        read = "阅读完整话题" if "帖子" in counts else "Read full topic"
+        return f"""<item><title>{title}</title><link>{url}</link><pubDate>{date}</pubDate>
+            <description><![CDATA[<p>{body}</p><p><small>{counts}</small></p>
+            <p><a href="{url}">{read}</a></p>]]></description></item>"""
+
+    items = "".join([
+        topic(f"{base}/t/topic/1", "1 post - 3 participants"),
+        topic(f"{base}/t/topic/2", "4 posts - 1 participant"),
+        topic(f"{base}/t/topic/3", title="周末郊游"),
+        topic(f"{base}/t/topic/4", date=""),
+        topic(f"{base}/t/topic/5", date="Wed, 31 Feb 2021 10:00:00 +0000"),
+        topic(f"{base}/t/topic/6", date="Fri, 01 Jan 2100 00:00:00 +0000"),
+        topic("https://other.example.com/tidbcommunity/forum/t/topic/7"),
+        topic("http://example.com/tidbcommunity/forum/t/topic/8"),
+        topic("https://user@example.com/tidbcommunity/forum/t/topic/9"),
+        topic("https://example.com/t/topic/10"),
+        topic(f"{base}/u/member/11"),
+        topic(f"{base}/t/11/3"),
+        topic(f"{base}/t/../11"),
+        topic(f"{base}/t/topic/11", date="Thu, 12 Dec 2024 10:30:00"),
+        topic(f"{base}/t/topic/12?ref=news#last", "4 个帖子 - 3 位参与者", body="这是正文。"),
+        topic(f"{base}/t/renamed/12"),
+        topic(f"{base}/t/model/13", body="x" * 800),
+        topic(f"{base}/t/model/14"),
+    ])
+    xml = f'<rss version="2.0"><channel>{items}</channel></rss>'
+    monkeypatch.setattr(rss, "safe_http_get", _router({source.url: httpx.Response(200, content=xml.encode())}))
+
+    result = await rss.fetch_rss_source(source)
+    assert result.status == "ok"
+    first, second = result.entries
+    assert first.external_id == "example.com-topic-12"
+    assert first.url == first.discussion_url == f"{base}/t/topic/12"
+    assert first.excerpt == "这是正文。"
+    assert first.raw_metrics == {"platform": "Discourse", "post_count": 4, "participants": 3}
+    assert first.published_at.isoformat() == "2024-12-12T10:30:00+00:00"
+    assert second.external_id == "example.com-topic-13"
+    assert second.excerpt == "x" * 559 + "…"
+    assert second.raw_metrics == {"platform": "Discourse", "post_count": 9, "participants": 6}
+
+
+@pytest.mark.asyncio
+async def test_discourse_forum_distinguishes_quiet_feed_from_changed_footer(monkeypatch):
+    from app.crawler import rss
+
+    source = _src(config_json={"discourse_forum": True})
+    xml = """<rss version="2.0"><channel><item><title>OpenAI API</title>
+        <link>https://example.com/t/chat/42</link><pubDate>Thu, 12 Dec 2024 10:30:00 GMT</pubDate>
+        <description><![CDATA[<small>99 posts - 20 participants</small><p>Quoted in body</p>
+        <small>1 post - 1 participant</small>]]></description></item></channel></rss>"""
+    monkeypatch.setattr(rss, "safe_http_get", _router({source.url: httpx.Response(200, content=xml.encode())}))
+    quiet = await rss.fetch_rss_source(source)
+    assert quiet.status == "ok" and not quiet.entries
+
+    minimum = xml.replace("1 post - 1 participant", "2 posts - 2 participants")
+    monkeypatch.setattr(rss, "safe_http_get", _router({source.url: httpx.Response(200, content=minimum.encode())}))
+    active = await rss.fetch_rss_source(source)
+    assert active.entries[0].raw_metrics == {"platform": "Discourse", "post_count": 2, "participants": 2}
+
+    changed = xml.replace("1 post - 1 participant", "new format")
+    monkeypatch.setattr(rss, "safe_http_get", _router({source.url: httpx.Response(200, content=changed.encode())}))
+    broken = await rss.fetch_rss_source(source)
+    assert broken.status == "error" and "Discourse" in broken.error
+
+    source.config_json = {"discourse_forum": "false"}
+    ordinary = await rss.fetch_rss_source(source)
+    assert ordinary.status == "ok" and ordinary.entries[0].raw_metrics == {}
+    assert "new format" in ordinary.entries[0].excerpt
+
+
+@pytest.mark.asyncio
+async def test_discourse_forum_conditional_request(monkeypatch):
+    from app.crawler import rss
+
+    source = _src(config_json={"discourse_forum": True}, etag='"topic"', last_modified="Thu, 12 Dec 2024 10:30:00 GMT")
+
+    async def respond(client, url, **kwargs):
+        assert client.headers["If-None-Match"] == source.etag
+        assert client.headers["If-Modified-Since"] == source.last_modified
+        return httpx.Response(304)
+
+    monkeypatch.setattr(rss, "safe_http_get", respond)
+    result = await rss.fetch_rss_source(source)
+    assert result.status == "not_modified"
+    assert result.etag == source.etag and result.last_modified == source.last_modified

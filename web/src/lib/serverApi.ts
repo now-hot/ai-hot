@@ -19,8 +19,8 @@ export async function serverFetchJson<T>(path: string): Promise<T | null> {
   try {
     if (PUBLIC_SITE) {
       const url = new URL(path, serverBackendUrl());
-      const allowed = /^\/api\/(?:events(?:\/(?:overview|[0-9a-f-]{36}|entities\/[^/]+))?|editions|repos|discourse|graph|topics|search\/command|studio\/skills|stream\/status)$/;
-      if (!allowed.test(url.pathname)) return null;
+      const allowed = /^\/api\/(?:events(?:\/(?:overview|[0-9a-f-]{36}|entities\/[^/]+))?|express(?:\/accounts)?|editions(?:\/intraday)?|insights(?:\/[^/]+)?|repos|discourse|graph|topics|rankings(?:\/heat)?|search\/command|studio\/skills|stream\/status)$/;
+      if (url.pathname !== "/api/muse" && !allowed.test(url.pathname)) return null;
       url.searchParams.delete("unread_only");
       url.searchParams.delete("bookmarked_only");
       path = url.pathname + url.search;

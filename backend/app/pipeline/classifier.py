@@ -2,10 +2,19 @@ from __future__ import annotations
 
 import re
 
+MUSE_RE = re.compile(
+    r"(?<![a-z0-9])(?:muse\.ai|meta(?:['’]s|的)?[-\s]*muse|muse\s+(?:from|by)\s+meta|"
+    r"muse\s*(?:连接器|邀请码|个人智能体|个人助理|personal agent|telegram bridge))(?![a-z0-9])", re.I,
+)
+
+_CJK_LATIN_BOUNDARY = re.compile(
+    r"(?<=[\u3400-\u9fff])(?=[a-zA-Z0-9])|(?<=[a-zA-Z0-9])(?=[\u3400-\u9fff])"
+)
+
 # Canonical AI industry entities across global & China ecosystems
 ENTITY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("OpenAI", re.compile(r"\bopenai\b|chatgpt", re.I)),
-    ("GPT", re.compile(r"\bgpt[-\s]?(?:4|4o|4\.1|4\.5|5|o1|o3|o4)\b|\bo[134][-\s]?(?:mini|pro|preview)?\b", re.I)),
+    ("GPT", re.compile(r"\bgpt[-\s]?(?:[3-9](?:\.\d+)?o?|o[134])\b|\bo[134][-\s]?(?:mini|pro|preview)?\b", re.I)),
     ("Codex", re.compile(r"\bcodex\b", re.I)),
     ("Anthropic", re.compile(r"\banthropic\b", re.I)),
     ("Claude", re.compile(r"\bclaude\b", re.I)),
@@ -16,6 +25,7 @@ ENTITY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("xAI", re.compile(r"\bxai\b|\bx\.ai\b", re.I)),
     ("Grok", re.compile(r"\bgrok\b", re.I)),
     ("Meta", re.compile(r"\bmeta\s+ai\b|\bmeta\b.*\bllama\b|\bllama[-\s]?[234]\b", re.I)),
+    ("Meta Muse", MUSE_RE),
     ("DeepSeek", re.compile(r"\bdeepseek\b|深度求索", re.I)),
     ("Qwen", re.compile(r"\bqwen\b|通义千问", re.I)),
     ("Alibaba", re.compile(r"\balibaba\b|阿里云|通义", re.I)),
@@ -25,7 +35,7 @@ ENTITY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("MiniMax", re.compile(r"\bminimax\b", re.I)),
     ("Tencent", re.compile(r"\bhunyuan\b|腾讯混元", re.I)),
     ("Baidu", re.compile(r"\bernie\b|文心一言|百度", re.I)),
-    ("NVIDIA", re.compile(r"\bnvidia\b|\bcuda\b|\bblackwell\b|\brubin\b", re.I)),
+    ("NVIDIA", re.compile(r"\bnvidia\b|\bcuda\b|\bblackwell\b|\brubin\b|英伟达", re.I)),
     ("Mistral", re.compile(r"\bmistral\b|\bmixtral\b", re.I)),
     ("Hugging Face", re.compile(r"\bhugging\s?face\b|\bhf\s+hub\b", re.I)),
     ("Cursor", re.compile(r"\bcursor\b(?:\s+(?:ai|ide|editor|agent|composer|tab))?", re.I)),
@@ -133,7 +143,7 @@ CATEGORY_RULES: list[tuple[str, re.Pattern[str]]] = [
         "funding",
         re.compile(
             r"\b(raises?|raised|funding|valuation|series\s+[a-e]|acquir(?:es|ed|ing)|acquisition|"
-            r"billion|million|ipo|invest(?:s|ed|ment))\b|融资|估值|收购|投资",
+            r"ipo|invest(?:s|ed|ment))\b|融资|估值|收购|投资",
             re.I,
         ),
     ),
@@ -173,6 +183,8 @@ CATEGORY_RULES: list[tuple[str, re.Pattern[str]]] = [
 
 
 def is_ai_relevant(title: str, excerpt: str = "", *, title_only: bool = False) -> bool:
+    if MUSE_RE.search((title or "") if title_only else f"{title} {excerpt[:240]}"):
+        return True
     if title_only:
         return bool(TITLE_AI_RELEVANCE_RE.search(title or ""))
     combined = f"{title} {excerpt[:240]}"
@@ -180,7 +192,8 @@ def is_ai_relevant(title: str, excerpt: str = "", *, title_only: bool = False) -
 
 
 def extract_entities(title: str, excerpt: str = "", default_entities: list[str] | None = None) -> list[str]:
-    combined = f"{title}\n{excerpt[:400]}"
+    # Unicode word boundaries join Latin product names to adjacent Chinese characters.
+    combined = _CJK_LATIN_BOUNDARY.sub(" ", f"{title}\n{excerpt[:400]}")
     found: list[str] = []
     seen: set[str] = set()
 
@@ -204,6 +217,13 @@ def extract_entities(title: str, excerpt: str = "", default_entities: list[str] 
 
 
 def classify_category(title: str, excerpt: str = "", default_category: str = "industry") -> str:
+    if MUSE_RE.search(title or ""):
+        return "agent"
+    if (re.search(r"发布|上线|推出|开放权重|正式更新", title or "")
+            and re.search(r"(?<![a-z0-9])(?:deepseek|qwen|gpt|gemini|grok|glm|kimi|llama|claude)[ -]*[vkr]?\d", title or "", re.I)
+            and not re.search(r"传闻|据传|爆料|即将|预测|测评|实测|对比|[?？]", title or "")):
+        return "model_release"
+    title = _CJK_LATIN_BOUNDARY.sub(" ", title or "")
     # Title carries stronger signal than excerpt
     for category, pattern in CATEGORY_RULES:
         if pattern.search(title):

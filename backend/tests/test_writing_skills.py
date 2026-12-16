@@ -106,6 +106,237 @@ def test_studio_polish_uses_saved_revision_and_preserves_original(client, db_ses
     assert original.content_md == "已经保存的原稿" and original.status == "ready"
 
 
+def test_ai_only_action_never_persists_a_template_if_unavailable(client, db_session, monkeypatch):
+    seed_builtin_content_skills(db_session)
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: SimpleNamespace(is_ready=False))
+    data = {"skill_id": "wechat-deep-article", "custom_topic": "给设计师写一个选工具的指南", "require_ai": True}
+    response = client.post("/api/studio/generate", json=data)
+    assert response.status_code == 400 and "平台 AI" in response.json()["detail"]
+    assert client.post("/api/studio/generate", json={**data, "template_only": True}).status_code == 400
+    assert client.post("/api/studio/preview", json=data).status_code == 400
+    assert not db_session.scalars(select(GeneratedPost)).all()
+
+
+def test_ai_picks_one_eligible_story_and_retains_only_its_provenance(client, db_session, monkeypatch):
+    seed_builtin_content_skills(db_session)
+    news = [
+        Event(slug="only-title", title="只有标题"),
+        Event(slug="report-1", title="项目甲上线", summary="项目甲推出移动应用，目前仅开放给受邀用户。", primary_url="https://example.org/a"),
+        Event(slug="report-2", title="项目乙试用", summary="项目乙面向所有学校开放七天试用。", primary_url="https://example.org/b", credibility_status="unverified"),
+    ]
+    db_session.add_all(news)
+    db_session.commit()
+    config = SimpleNamespace(is_ready=True, provider_preset="test", model="mock", daily_request_limit=10)
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: config)
+    calls = []
+    result = {"source_index": 2, "title": "项目乙试用", "content_md": "据报道，项目乙向学校开放七天试用，尚待核实。"}
+
+    async def reply(_cfg, messages, **kwargs):
+        assert kwargs["json_mode"] is True
+        calls.append(messages)
+        return json.dumps(result)
+
+    monkeypatch.setattr(content_studio, "chat_completion", reply)
+    payload = {"event_ids": [e.id for e in news], "skill_id": "x-single-post", "auto_select": True, "require_ai": True}
+    for extra in ({"custom_topic": "指定材料"}, {"template_only": True}, {"my_reflection": "个人观点"}):
+        assert client.post("/api/studio/generate", json={**payload, **extra}).status_code == 400
+    assert not calls
+    response = client.post("/api/studio/generate", json=payload)
+    assert response.status_code == 200, response.text
+    draft = response.json()
+    assert len(calls) == 1
+    assert "source_index" in calls[0][0]["content"]
+    user_data = json.loads(calls[0][1]["content"])
+    assert [m["source_index"] for m in user_data["事件"]] == [1, 2]
+    assert user_data["来源"] == [] and "只有标题" not in calls[0][1]["content"]
+    assert draft["source_event_ids_json"] == [news[2].id]
+    assert draft["content_md"].endswith(news[2].primary_url)
+    meta = draft["metadata_json"]
+    assert meta["ai_enhanced"] and meta["auto_selected"]
+    assert meta["source_titles"] == [news[2].title] and meta["source_urls"] == [news[2].primary_url]
+    assert meta["unverified_event_ids"] == [news[2].id]
+    for invalid in (0, True, "1", None, 3):
+        result["source_index"] = invalid
+        assert client.post("/api/studio/generate", json=payload).status_code == 400
+    result.update(source_index=1, content_md="混入其他报道。https://example.org/b")
+    assert client.post("/api/studio/generate", json=payload).status_code == 400
+    assert len(db_session.scalars(select(GeneratedPost)).all()) == 1
+
+
+def test_revision_updates_publication_fields_without_overwriting_original(client, db_session, monkeypatch):
+    seed_builtin_content_skills(db_session)
+    skill = db_session.scalar(select(ContentSkill).where(ContentSkill.slug == "wechat-deep-article"))
+    original = GeneratedPost(skill_id=skill.id, platform=skill.platform, title="原题", content_md="手稿中包含七天试用的条件。",
+                             extra_instruction="其他选题的私密笔记", metadata_json={"source_urls": ["https://example.org/plan"]})
+    db_session.add(original)
+    db_session.commit()
+    config = SimpleNamespace(is_ready=True, provider_preset="test", model="mock", daily_request_limit=10)
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: config)
+
+    async def reply(_cfg, messages, **kwargs):
+        assert "其他选题" not in messages[1]["content"]
+        assert json.loads(messages[1]["content"])["写作要求"] == "标题直接说试用天数"
+        return json.dumps({"title": "试用期为七天", "content_md": "试用为期七天。", "summary": "可试用七天。", "hooks": ["试用能持续多久？"]})
+
+    monkeypatch.setattr(content_studio, "chat_completion", reply)
+    response = client.post(f"/api/studio/posts/{original.id}/polish", json={
+        "skill_id": skill.id, "updated_at": original.updated_at.isoformat(), "extra_instruction": "标题直接说试用天数",
+    })
+    assert response.status_code == 201
+    updated = response.json()
+    assert updated["title"] == "试用期为七天" and updated["id"] != original.id
+    assert updated["metadata_json"]["parent_post_id"] == original.id
+    assert updated["metadata_json"]["summary"] == "可试用七天。"
+    assert updated["metadata_json"]["hooks"] == ["试用能持续多久？"]
+    edited = client.patch("/api/studio/posts/" + updated["id"], json={"content_md": "试用已结束。"}).json()
+    assert not edited["metadata_json"].get("summary")
+    db_session.refresh(original)
+    assert original.title == "原题" and original.content_md == "手稿中包含七天试用的条件。"
+
+
+def test_voice_and_cross_platform_rewrite_use_only_the_selected_draft(client, db_session, monkeypatch):
+    seed_builtin_content_skills(db_session)
+    config = SimpleNamespace(is_ready=True, provider_preset="test", model="mock", daily_request_limit=10)
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: config)
+    calls = []
+
+    async def reply(_cfg, messages, **kwargs):
+        calls.append((messages[0]["content"], json.loads(messages[1]["content"])))
+        return json.dumps({"title": "一个新标题" if len(calls) > 1 else "原题",
+                           "content_md": "受邀教师可以申请。学生暂未开放。"})
+
+    monkeypatch.setattr(content_studio, "chat_completion", reply)
+    preference = "用短句，先讲条件。"
+    data = {"skill_id": "wechat-deep-article", "custom_topic": "受邀教师可以申请，学生暂未开放。",
+            "writing_style": preference, "require_ai": True, "material_urls": ["https://example.org/notice"]}
+    assert client.post("/api/studio/generate", json={**data, "writing_style": "长" * 601}).status_code == 422
+    first = client.post("/api/studio/generate", json=data)
+    assert first.status_code == 200
+    original = first.json()
+    assert calls[0][1]["写作偏好"] == preference and preference not in str(original)
+    path = "/api/studio/posts/" + original["id"] + "/polish"
+    params = {"skill_id": "x-single-post", "updated_at": original["updated_at"], "writing_style": preference}
+    assert client.post(path, json=params).status_code == 400
+    assert len(calls) == 1
+    changed = client.post(path, json={**params, "adapt_platform": True})
+    assert changed.status_code == 201
+    result = changed.json()
+    assert result["platform"] == "x_post" and result["title"] == "一个新标题"
+    assert result["content_md"].count("https://example.org/notice") == 1
+    assert result["metadata_json"]["parent_post_id"] == original["id"]
+    assert calls[-1][1]["写作偏好"] == preference and preference not in str(result)
+    assert "目标平台" in calls[-1][0] and calls[-1][1]["已保存的原稿"]["正文"] == original["content_md"]
+    branch = client.post(path, json={"skill_id": "short-video-script",
+                                     "updated_at": original["updated_at"], "adapt_platform": True})
+    assert branch.status_code == 201
+    assert "写作偏好" not in calls[-1][1]
+    assert branch.json()["metadata_json"]["parent_post_id"] == original["id"]
+    assert "https://" not in branch.json()["content_md"]
+    assert branch.json()["metadata_json"]["source_urls"] == data["material_urls"]
+    assert db_session.get(GeneratedPost, original["id"]).title == "原题"
+
+
+def test_default_editor_respects_custom_prompts_and_private_edits(client, db_session):
+    seed_builtin_content_skills(db_session)
+    item = db_session.scalar(select(ContentSkill).where(ContentSkill.slug == "wechat-deep-article"))
+    assert content_studio.default_editor(item)
+    item.system_prompt = "只供个人使用的自定义规则"
+    db_session.commit()
+    assert not content_studio.default_editor(item)
+    assert item.system_prompt in content_studio._model_instructions(item, False)
+    catalog = client.get("/api/studio/public-skills").json()
+    public = next(s for s in catalog if s["id"] == item.id)
+    assert item.system_prompt not in str(public)
+    assert "读者" in public["editorial_guide"]
+    assert "口播" in next(s for s in catalog if s["slug"] == "short-video-script")["editorial_guide"]
+
+
+def test_polish_selection_preserves_surrounding_text_and_limits_shared_context(client, db_session, monkeypatch):
+    seed_builtin_content_skills(db_session)
+    skill = db_session.scalar(select(ContentSkill).where(ContentSkill.slug == "x-hot-thread"))
+    selected = "重复出现的句子。"
+    before = "私密开头\n" + "甲" * 170 + "\r\n\r\n" + selected + "\n\n---\n\n  🎙️ "
+    after = "  \r\n\n---\n\n" + "乙" * 170 + "私密结尾"
+    original = GeneratedPost(
+        skill_id=skill.id, platform=skill.platform, title="测试标题", content_md=before + selected + after,
+        source_event_ids_json=["story"], status="published", extra_instruction="前次私人要求",
+        metadata_json={"summary": "临时摘要", "source_titles": ["来源标题"], "unverified_event_ids": ["story"],
+                       "source_urls": ["https://example.org/source"], "hashtags": ["#测试"]},
+    )
+    db_session.add(original)
+    db_session.commit()
+    calls = []
+    cfg = SimpleNamespace(is_ready=True, provider_preset="test", model="mock", daily_request_limit=1)
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: cfg)
+
+    async def reply(_cfg, messages, **kwargs):
+        assert kwargs["json_mode"] and "replacement" in messages[0]["content"]
+        calls.append(json.loads(messages[1]["content"]))
+        return '{"replacement":"只换第二处。"}'
+
+    monkeypatch.setattr(content_studio, "chat_completion", reply)
+    path = f"/api/studio/posts/{original.id}/polish"
+    data = {"skill_id": skill.id, "updated_at": original.updated_at.isoformat(),
+            "selection": {"start": len(before), "text": selected}, "extra_instruction": "缩短",
+            "writing_style": "用短句。"}
+    assert client.post(path, json={**data, "updated_at": "2024-01-01T00:00:00Z"}).status_code == 409
+    assert client.post(path, json={**data, "skill_id": "x-single-post", "adapt_platform": True}).status_code == 400
+    for wrong in ({"start": len(before) + 1, "text": selected}, {"start": len(before), "text": "已变更"}):
+        assert client.post(path, json={**data, "selection": wrong}).status_code == 409
+    for invalid in ({"start": -1, "text": selected}, {"start": True, "text": selected},
+                    {"start": 0, "text": ""}, {"start": 0, "text": "长" * 12001}):
+        assert client.post(path, json={**data, "selection": invalid}).status_code == 422
+    assert not calls
+    out = client.post(path, json=data)
+    assert out.status_code == 201
+    assert calls == [{"标题": original.title, "前文": before[-160:], "选中文字": selected,
+                      "后文": after[:160], "写作偏好": "用短句。", "写作要求": "缩短"}]
+    result = out.json()
+    assert result["id"] != original.id and result["status"] == "draft"
+    assert result["title"] == original.title and result["content_md"] == before + "只换第二处。" + after
+    assert result["source_event_ids_json"] == ["story"]
+    meta = result["metadata_json"]
+    assert meta["ai_enhanced"] and meta["selection_only"] and meta["parent_post_id"] == original.id
+    assert meta["word_count"] == len(result["content_md"]) and not meta.get("summary")
+    for field in ("source_urls", "source_titles", "unverified_event_ids", "hashtags"):
+        assert meta[field] == original.metadata_json[field]
+    assert client.post(path, json=data).status_code == 400
+    assert len(calls) == 1
+    db_session.refresh(original)
+    assert original.status == "published" and original.content_md == before + selected + after
+    assert original.metadata_json["summary"] == "临时摘要"
+
+
+def test_selection_rejects_unusable_replacements_without_saving(client, db_session, monkeypatch):
+    seed_builtin_content_skills(db_session)
+    skill = db_session.scalar(select(ContentSkill).where(ContentSkill.slug == "wechat-deep-article"))
+    original = GeneratedPost(skill_id=skill.id, platform=skill.platform, title="不改标题",
+                             content_md="保留第一段。\n\n需要修改。\n\n保留最后一段。")
+    db_session.add(original)
+    db_session.commit()
+    replies = ["{", '{"content_md":"整篇文章"}', '{"replacement":"  "}', '{"replacement":42}',
+               '{"replacement":"需要修改。"}', '{"replacement":"<think>模型思考</think>"}',
+               json.dumps({"replacement": original.content_md}),
+               '{"replacement":"我实测了一个月。"}', '{"replacement":"新段落","title":"越界"}',
+               json.dumps({"replacement": "保留第一段。\n\n新段落。\n\n保留最后一段。"})]
+    cfg = SimpleNamespace(is_ready=True, provider_preset="test", model="mock", daily_request_limit=len(replies))
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: cfg)
+
+    async def reply(_cfg, messages, **kwargs):
+        assert "写作偏好" not in json.loads(messages[1]["content"])
+        return replies.pop(0)
+
+    monkeypatch.setattr(content_studio, "chat_completion", reply)
+    path = f"/api/studio/posts/{original.id}/polish"
+    data = {"skill_id": skill.id, "updated_at": original.updated_at.isoformat(),
+            "selection": {"start": len("保留第一段。\n\n"), "text": "需要修改。"}}
+    for _ in range(len(replies)):
+        assert client.post(path, json=data).status_code == 400
+    assert not replies
+    assert "预算" in client.post(path, json=data).json()["detail"]
+    assert db_session.scalars(select(GeneratedPost)).all() == [original]
+
+
 def test_catalog_upgrade_and_public_projection(client, db_session, monkeypatch):
     # Existing edits survive a catalog upgrade. Only availability and IDs are shared.
     old = ContentSkill(slug="wechat-release", platform="wechat", name="个人版本",
@@ -202,7 +433,13 @@ def test_every_skill_has_a_grounded_public_draft(client, db_session, monkeypatch
     assert "未来报道" not in drafts["toutiao-timeline"]
     assert drafts["x-data"].startswith("文件上限 40MB")
     assert "demo/repo" in drafts["x-launch"] and "demo/repo" not in drafts["x-data"]
-    assert "社区 @Q" in drafts["x-thread-debate"] and "\n---\n" in drafts["x-thread-debate"]
+    assert all("@Q" not in draft and "我关心大文件" not in draft for draft in drafts.values())
+    assert "\n---\n" in drafts["x-thread-debate"]
+    quoted = client.post("/api/studio/preview", json={
+        "skill_id": "x-thread-debate", "event_ids": [event.id],
+        "selected_quotes": event.deep_brief_json["opinion_synthesis"],
+    }).json()["content_md"]
+    assert quoted.count("社区 @Q：「我关心大文件的处理。」") == 1
     assert "## " not in drafts["video-story"] and "• " in drafts["xhs-checklist"]
     assert not db_session.scalars(select(GeneratedPost)).all()
 
@@ -243,6 +480,7 @@ async def test_selected_instructions_reach_model(db_session, monkeypatch):
     monkeypatch.setattr(content_studio, "chat_completion", reply)
     result = await content_studio.generate_post_with_skill(
         db_session, skill=skill, event_ids=[], custom_topic="已核对的材料",
+        material_urls=["https://example.org/source"],
         selected_quotes=[{"author": "未选中的发言人", "quote_zh": "第三方评论"}],
     )
     assert result.content_md == "模拟正文。"
@@ -250,3 +488,69 @@ async def test_selected_instructions_reach_model(db_session, monkeypatch):
     for term in ("用提问开场", "测试读者", "问题、证据、结论", "这意味着什么？", "禁用样例", "#测试", "450", "不在正文添加链接"):
         assert term in system
     assert "已核对的材料" in captured[1]["content"] and "未选中的发言人" not in captured[1]["content"]
+    assert "https://example.org/source" not in captured[1]["content"]
+    assert result.metadata_json["source_urls"] == ["https://example.org/source"]
+
+
+@pytest.mark.parametrize("invalid", [
+    '{"title":"丢失的正文","content_md":"尾部被截断',
+    '{"title":"只有标题"}',
+    '{"content_md":{"正文":"错误类型"}}',
+    '模型服务暂不可用。',
+    '{"title":"生成结果","content_md":"我亲测这款应用连续使用三天不卡。"}',
+    '{"title":"生成结果","content_md":"## 配图方案\\n插入封面。"}',
+])
+def test_malformed_or_unsubstantiated_model_copy_is_not_saved(
+    client, db_session, monkeypatch, invalid
+):
+    seed_builtin_content_skills(db_session)
+    skill = db_session.scalar(select(ContentSkill).where(ContentSkill.slug == "wechat-deep-article"))
+    before = skill.usage_count
+    config = SimpleNamespace(is_ready=True, provider_preset="test", model="mock")
+    results = []
+
+    async def fake_call(*args, **kwargs):
+        return invalid
+
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: config)
+    monkeypatch.setattr(content_studio, "assert_ai_budget_available", lambda db, cfg: None)
+    monkeypatch.setattr(content_studio, "record_ai_usage", lambda db, succeeded: results.append(succeeded))
+    monkeypatch.setattr(content_studio, "chat_completion", fake_call)
+    response = client.post("/api/studio/generate", json={
+        "skill_id": skill.id, "custom_topic": "离线版\n客户端昨天新增了本地导入。",
+    })
+    assert response.status_code == 400 and response.json()["detail"]
+    assert results == [False] and skill.usage_count == before
+    assert not db_session.scalars(select(GeneratedPost)).all()
+
+
+def test_model_input_preserves_individual_event_scope_and_omits_unselected_comments(
+    client, db_session, monkeypatch
+):
+    seed_builtin_content_skills(db_session)
+    one = Event(slug="first-release", title="甲产品更新", summary="不应泄漏的背景",
+                deep_brief_json={"opinion_synthesis": [{"author": "A", "quote_zh": "不应泄漏的评论"}]})
+    two = Event(slug="second-release", title="乙产品更新", summary="第二项价格尚未公布。")
+    db_session.add_all([one, two])
+    db_session.commit()
+    config = SimpleNamespace(is_ready=True, provider_preset="test", model="mock")
+    calls = []
+
+    async def fake_call(_cfg, messages, **kwargs):
+        calls.append(messages)
+        return '```json\n{"title":"两项更新","content_md":"甲限桌面版。乙的价格尚未公布。"}\n```'
+
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: config)
+    monkeypatch.setattr(content_studio, "assert_ai_budget_available", lambda db, cfg: None)
+    monkeypatch.setattr(content_studio, "record_ai_usage", lambda db, succeeded: None)
+    monkeypatch.setattr(content_studio, "chat_completion", fake_call)
+    result = client.post("/api/studio/generate", json={
+        "skill_id": "video-news", "event_ids": [one.id, two.id],
+        "selected_facts": ["限桌面版。"], "selected_fact_event_ids": [one.id],
+    })
+    assert result.status_code == 200
+    assert result.json()["content_md"] == "甲限桌面版。乙的价格尚未公布。"
+    assert "口播" in calls[0][0]["content"]
+    user = calls[0][1]["content"]
+    assert "不应泄漏" not in user and "限桌面版。" in user and two.summary in user
+    assert [m["标题"] for m in json.loads(user)["事件"]] == [one.title, two.title]

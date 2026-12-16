@@ -8,7 +8,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const { path } = await params;
   const endpoint = path.map(encodeURIComponent).join("/");
   // The guest JSON projection cannot decode RSS or a skill archive.
-  if (/^v1\/agent(?:\/(?:latest|featured|hot|search|edition|daily|weekly|monthly|rss\.xml|skill\.zip|events\/[a-f0-9-]{36}))?$/.test(endpoint)) {
+  if (endpoint === "muse/rss.xml" || /^v1\/agent(?:\/(?:latest|featured|hot|search|edition|express|daily|weekly|monthly|rss\.xml|skill\.zip|events\/[a-f0-9-]{36}))?$/.test(endpoint)) {
     try {
       const response = await fetch(serverBackendUrl() + "/api/" + endpoint + request.nextUrl.search, {
         cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),
@@ -37,21 +37,37 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!PUBLIC_SITE) return new Response(null, { status: 404 });
   const { path } = await params;
   const [area, action] = path;
-  if (path.length !== 2 || (area !== "studio" && area !== "digests") || action !== "generate") {
+  const muse = area === "muse" && (action === "submissions" || action === "reports");
+  const expressPublic = area === "express" && (action === "ask" || action === "recommendations");
+  if (path.length !== 2 || (!muse && !expressPublic && ((area !== "studio" && area !== "digests") || action !== "generate"))) {
     return new Response(null, { status: 404 });
   }
   if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
     return Response.json({ detail: "需要 JSON 请求。" }, { status: 415 });
   }
   const body = await request.text();
-  if (body.length > 16384) return Response.json({ detail: "内容过长。" }, { status: 413 });
-  const target = `/api/${area}/preview`;
+  if (new TextEncoder().encode(body).length > 16384) return Response.json({ detail: "内容过长。" }, { status: 413 });
+  const target = muse ? `/api/muse/${action}` : expressPublic ? `/api/express/${action}` : `/api/${area}/preview`;
   try {
     const response = await fetch(serverBackendUrl() + target, {
       method: "POST", headers: { "Content-Type": "application/json" }, body,
       cache: "no-store", redirect: "error", signal: AbortSignal.timeout(65000),
     });
     if (!response.ok) {
+      if (muse || expressPublic) {
+        const details: Record<number, string> = {
+          404: "资源已失效。", 409: expressPublic ? "该账号已在监测名单或待审核队列中。" : "该链接已收录或已提交。",
+          422: expressPublic ? "请检查账号 Handle 与推荐信息格式。" : "请检查名称、简介和公开链接格式。",
+          429: "提交较多，请稍后再试。",
+        };
+        return Response.json({ detail: details[response.status] || "提交失败，请稍后重试。" }, { status: response.status });
+      }
+      if (area === "studio" && response.status === 400) {
+        const failure = await response.json().catch(() => null);
+        if (typeof failure?.detail === "string" && /^(这段内容加上来源超过 X 单帖|X 单帖|摘录和来源|所选摘录|请补充|所选事件|请先选择)/.test(failure.detail)) {
+          return Response.json({ detail: failure.detail.slice(0, 160) }, { status: 400 });
+        }
+      }
       const detail = response.status === 404 ? "所选内容已不可用。" :
         response.status < 500 ? "请检查选题和素材后重试。" : "处理失败，请稍后重试。";
       return Response.json({ detail }, { status: response.status });

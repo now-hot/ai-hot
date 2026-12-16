@@ -8,7 +8,7 @@ import { PUBLIC_SITE } from "@/lib/api";
 const titles: Record<string, string> = {
   "": "今日情报", repos: "开源热榜", discourse: "社区热议", graph: "主题与图谱",
   digest: "情报简报", studio: "发帖工坊", sources: "信源监控", items: "原始情报",
-  agent: "Agent 接入",
+  agent: "Agent 接入", rankings: "AI 排行榜", muse: "Muse 生态导航",
   settings: PUBLIC_SITE ? "个人 AI" : "平台设置", events: "事件详情", entities: "实体档案",
 };
 

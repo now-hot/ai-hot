@@ -51,6 +51,7 @@ npm run dev
 | 公开 GET 路径 | 内容 |
 |---|---|
 | `/api/v1/agent` | Markdown 查询说明和分类表 |
+| `/api/v1/agent/express` | AI 速递（监测的全球 AI 公司、创始人、研究员与开发者一手中文动态） |
 | `/api/v1/agent/featured` | 新闻精选，按重要度、来源和材料质量筛选并合并重复标题和内容 |
 | `/api/v1/agent/edition` | 最新一期公开日报。网页在 `/digest` 展示最近 30 期，与个人简报隔离 |
 | `/api/v1/agent/latest`、`/hot`、`/search` | 最新、热点、关键词查询，后两项同属 `/api/v1/agent` |
@@ -69,6 +70,8 @@ uv run pytest -v
 ```
 
 ## 文档
+
+- [Muse 生态导航](docs/MUSE.md) 汇总连接器、Telegram Bot、工具和公开邀请，支持投稿审核与分类订阅。启动后访问 [Muse 专区](http://127.0.0.1:3002/muse)。
 
 - [发帖工坊写作技能、个人导入与开源参考](docs/WRITING_SKILLS.md)
 

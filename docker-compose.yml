@@ -3,6 +3,7 @@ x-backend-env: &backend-env
   AIHOT_SECRET_KEY: ${AIHOT_SECRET_KEY:?Set AIHOT_SECRET_KEY in .env}
   ENABLE_EMBEDDED_SCHEDULER: "false"
   GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+  MUSE_TELEGRAM_CHANNELS: ${MUSE_TELEGRAM_CHANNELS:-}
   ALLOW_PRIVATE_SOURCE_URLS: ${ALLOW_PRIVATE_SOURCE_URLS:-false}
   MAX_FETCH_BYTES: ${MAX_FETCH_BYTES:-5242880}
   HTTP_TIMEOUT_SECONDS: ${HTTP_TIMEOUT_SECONDS:-20}
@@ -19,6 +20,11 @@ x-backend-env: &backend-env
   AI_MODEL: ${AI_MODEL:-deepseek-chat}
   GLEAN_BASE_URL: ${GLEAN_BASE_URL:-}
   GLEAN_MCP_WRITE_TOKEN: ${GLEAN_MCP_WRITE_TOKEN:-}
+  RSSHUB_BASE_URL: ${RSSHUB_BASE_URL:-}
+  WEWE_RSS_BASE_URL: ${WEWE_RSS_BASE_URL:-}
+  X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
+  X_PROVIDER_BASE_URL: ${X_PROVIDER_BASE_URL:-}
+  X_PROVIDER_API_KEY: ${X_PROVIDER_API_KEY:-}
 
 services:
   postgres:
@@ -46,6 +52,8 @@ services:
     environment:
       <<: *backend-env
       AIHOT_PUBLIC_MODE: "true"
+      AA_PUBLIC_RANKINGS: ${AA_PUBLIC_RANKINGS:-off}
+      AA_API_KEY: ${AA_API_KEY:-}
       AIHOT_PUBLIC_ORIGIN: ${AIHOT_PUBLIC_ORIGIN:-}
       AIHOT_ADMIN_ORIGIN: ${AIHOT_ADMIN_ORIGIN:-}
       AIHOT_ADMIN_ACTIVATION_SHA256: ${AIHOT_ADMIN_ACTIVATION_SHA256:-}
@@ -71,6 +79,19 @@ services:
       api:
         condition: service_healthy
     environment: *backend-env
+
+  muse-bot:
+    profiles: ["muse-bot"]
+    build:
+      context: ./backend
+    command: ["uv", "run", "--no-sync", "python", "-m", "app.muse_bot"]
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://aihot:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/aihot
+      AIHOT_PUBLIC_ORIGIN: ${AIHOT_PUBLIC_ORIGIN:-}
+      MUSE_BOT_TOKEN: ${MUSE_BOT_TOKEN:-}
 
   web:
     build:

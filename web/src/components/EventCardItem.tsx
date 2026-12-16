@@ -1,7 +1,7 @@
 "use client";
 
 import { PageLink as Link } from "@/components/PageNavigation";
-import { ArrowUpRight, Bookmark, Check, Flame, Layers, MessageSquareText, Sparkles } from "lucide-react";
+import { ArrowUpRight, Bookmark, BookOpen, Check, Flame, Layers, MessageSquareText, Sparkles } from "lucide-react";
 import { CATEGORY_LABELS, CREDIBILITY_META, PUBLIC_SITE, formatRelativeTime, importanceStars } from "@/lib/api";
 import { saveReadingState, useReadingState } from "@/lib/reading";
 import type { EventCard } from "@/lib/types";
@@ -165,6 +165,15 @@ export function EventCardItem({
             <Layers className="h-3 w-3" />
             {event.source_count} 源 · {event.item_count} 条
           </span>
+          {!isDiscourse && (
+            <Link
+              href={`/insights/${event.id}`}
+              className="inline-flex items-center gap-0.5 font-medium text-teal-700 hover:underline dark:text-teal-300"
+            >
+              <BookOpen className="h-3 w-3" />
+              深度解读
+            </Link>
+          )}
           {event.primary_url && (
             <a
               href={event.primary_url}

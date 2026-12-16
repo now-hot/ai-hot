@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
 from app.database import ensure_utc, utc_now
-from app.models import Event, EventItem, RawItem, Source
+from app.models import Event, EventItem, ExpressPost, RawItem, Source
 from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS, brief_events_query
+from app.pipeline.express_classifier import EXPRESS_CATEGORY_LABELS
 
 SUPPORTED_PROTOCOL_VERSIONS = {"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 MAX_TEXT_BUDGET = 15_000
@@ -247,6 +248,63 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "enabled_only": {
                     "type": "boolean",
                     "description": "是否仅返回已启用的信息源，默认 true。",
+                },
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "get_ai_express",
+        "title": "查询 AI 速递（监测账号一手动态）",
+        "description": (
+            "获取 AI HOT 持续监测的全球 AI 公司、创始人、研究员、开发者与核心博主的一手中文速递、转发传播热度及原始出处链接。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "可选关键词、账号名或实体过滤，如 Anthropic、OpenAI、karpathy、MCP。",
+                    "maxLength": 120,
+                },
+                "role": {
+                    "type": "string",
+                    "description": "可选账号身份过滤。",
+                    "enum": ["all", "company", "founder", "researcher", "developer", "blogger", "investor", "cn_creator"],
+                },
+                "category": {
+                    "type": "string",
+                    "description": "可选速递 10 大分类过滤。",
+                    "enum": [
+                        "opinion",
+                        "research_eval",
+                        "product_launch",
+                        "tutorial",
+                        "safety_policy",
+                        "new_model",
+                        "business",
+                        "enterprise",
+                        "funding",
+                        "compute_chip",
+                    ],
+                },
+                "hours": {
+                    "type": "integer",
+                    "description": "回溯时间窗口（小时），默认 48，范围 1 到 336。",
+                    "minimum": 1,
+                    "maximum": 336,
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "返回条数上限，默认 10，最多 20。",
+                    "minimum": 1,
+                    "maximum": 20,
                 },
             },
         },
@@ -639,6 +697,78 @@ def _tool_list_sources_health(db: Session, args: dict[str, Any]) -> dict[str, An
     )
 
 
+def _tool_get_ai_express(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    query = str(args.get("query") or "").strip().lower()
+    role = str(args.get("role") or "all").strip()
+    category = str(args.get("category") or "").strip()
+    hours = max(1, min(336, int(args.get("hours", 48))))
+    limit = max(1, min(20, int(args.get("limit", 10))))
+
+    now = utc_now()
+    stmt = (
+        select(ExpressPost)
+        .where(
+            ExpressPost.is_ai_relevant.is_(True),
+            ExpressPost.published_at.between(now - timedelta(hours=hours), now),
+        )
+        .order_by(ExpressPost.importance_score.desc(), ExpressPost.published_at.desc())
+    )
+    if role and role != "all":
+        stmt = stmt.where(ExpressPost.author_role == role)
+    if category and category in EXPRESS_CATEGORY_LABELS:
+        stmt = stmt.where(ExpressPost.express_category == category)
+
+    candidates = db.scalars(stmt.limit(120)).all()
+    if query:
+        candidates = [
+            p
+            for p in candidates
+            if query in p.author_handle.lower()
+            or query in p.author_name.lower()
+            or query in (p.original_text or "").lower()
+            or query in (p.translated_text or "").lower()
+            or any(query in str(e).lower() for e in (p.entities_json or []))
+        ]
+    selected = candidates[:limit]
+
+    lines = [f"# AI 速递一手监测动态（最近 {hours} 小时，共 {len(selected)} 条）", ""]
+    links: list[tuple[str, str]] = []
+    structured_posts = []
+    for idx, p in enumerate(selected, start=1):
+        cat_label = EXPRESS_CATEGORY_LABELS.get(p.express_category, "观点访谈")
+        pub_iso = (ensure_utc(p.published_at) or now).isoformat()
+        text_zh = (p.translated_text or p.original_text or "")[:320]
+        structured_posts.append({
+            "id": p.id,
+            "platform": p.platform,
+            "author_handle": p.author_handle,
+            "author_name": p.author_name,
+            "author_role": p.author_role,
+            "is_official": p.is_official,
+            "category": p.express_category,
+            "category_label": cat_label,
+            "text_zh": text_zh,
+            "repost_accounts_count": p.repost_accounts_count,
+            "event_id": p.event_id,
+            "url": p.canonical_url,
+            "published_at": pub_iso,
+        })
+        repost_tag = f" · {p.repost_accounts_count} 位监测账号共转" if p.repost_accounts_count else ""
+        lines.append(f"{idx}. **{p.author_name} (@{p.author_handle})** [`{cat_label}`{repost_tag}]")
+        lines.append(f"   - 速递内容：{text_zh}")
+        lines.append(f"   - 原帖出处：{p.canonical_url}" + (f" ｜ 关联事件 ID: `{p.event_id}`" if p.event_id else ""))
+        links.append((f"{p.author_name}: {text_zh[:60]}", p.canonical_url))
+
+    if not selected:
+        lines.append("当前时间与筛选条件下暂无匹配的 AI 速递。")
+
+    return _pack_tool_response(
+        "\n".join(lines),
+        {"hours": hours, "count": len(structured_posts), "posts": structured_posts},
+        links,
+    )
+
+
 def verify_mcp_bearer(authorization: str | None) -> bool:
     expected = settings.aihot_mcp_token.strip()
     if not expected:
@@ -710,6 +840,7 @@ def handle_mcp_jsonrpc(db: Session, payload: Any) -> tuple[int, dict[str, Any] |
             "get_entity_timeline": _tool_get_entity_timeline,
             "get_community_discourse": _tool_get_community_discourse,
             "list_sources_health": _tool_list_sources_health,
+            "get_ai_express": _tool_get_ai_express,
         }
         fn = handlers.get(str(name))
         if fn is None:

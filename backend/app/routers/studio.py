@@ -16,7 +16,7 @@ from app.pipeline.content_skills import (
     parse_skill_markdown,
     seed_builtin_content_skills,
 )
-from app.pipeline.content_studio import generate_post_with_skill
+from app.pipeline.content_studio import default_editor, generate_post_with_skill
 from app.schemas import (
     ContentSkillCreate,
     ContentSkillOut,
@@ -51,15 +51,20 @@ def list_public_skills(db: Session = Depends(get_db)):
         .where(ContentSkill.is_builtin.is_(True), ContentSkill.enabled.is_(True))
     )
     enabled = {row.slug: row for row in rows}
-    return [
+    public = [
         ContentSkill(id=row.id, created_at=row.created_at, updated_at=row.created_at, usage_count=0, **spec)
         for spec in BUILTIN_CONTENT_SKILLS
         if (row := enabled.get(spec["slug"])) is not None
     ]
+    for skill in public:
+        skill.editorial_guide = default_editor(skill)
+    return public
 
 
 @router.post("/preview", response_model=GeneratedPostOut)
 async def preview_studio_post(payload: GeneratePostRequest, db: Session = Depends(get_db)):
+    if payload.require_ai or payload.auto_select:
+        raise HTTPException(status_code=400, detail="公开预览只整理原文，请在工坊配置个人 AI 后写稿。")
     skill = next((s for s in list_public_skills(db) if payload.skill_id in (s.id, s.slug)), None)
     if skill is None:
         raise HTTPException(status_code=404, detail="所选公开模板不存在")
@@ -73,6 +78,8 @@ async def preview_studio_post(payload: GeneratePostRequest, db: Session = Depend
             custom_topic=payload.custom_topic,
             extra_instruction=payload.extra_instruction,
             selected_facts=payload.selected_facts,
+            selected_fact_event_ids=payload.selected_fact_event_ids,
+            material_urls=payload.material_urls,
             selected_quotes=payload.selected_quotes,
             my_reflection=payload.my_reflection,
             preview=True,
@@ -233,9 +240,14 @@ async def generate_studio_post(payload: GeneratePostRequest, db: Session = Depen
             custom_topic=payload.custom_topic,
             extra_instruction=payload.extra_instruction,
             selected_facts=payload.selected_facts,
+            selected_fact_event_ids=payload.selected_fact_event_ids,
+            material_urls=payload.material_urls,
             selected_quotes=payload.selected_quotes,
             my_reflection=payload.my_reflection,
             template_only=payload.template_only,
+            require_ai=payload.require_ai,
+            auto_select=payload.auto_select,
+            writing_style=payload.writing_style,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -252,11 +264,20 @@ async def polish_studio_post(post_id: str, payload: PolishPostRequest, db: Sessi
     if ensure_utc(original.updated_at) != ensure_utc(payload.updated_at):
         raise HTTPException(status_code=409, detail="原稿已在其他页面更新，请刷新后再润色。")
     skill = _enabled_skill(db, payload.skill_id)
-    if skill.platform != original.platform or not original.content_md.strip():
+    selection = payload.selection
+    if selection is not None:
+        if skill.platform != original.platform:
+            raise HTTPException(status_code=400, detail="局部改写时请使用原平台。")
+        if not original.content_md.startswith(selection.text, selection.start):
+            raise HTTPException(status_code=409, detail="选中文字与已保存的原稿不一致，请重新选择。")
+    if (skill.platform != original.platform and not payload.adapt_platform) or not original.content_md.strip():
         raise HTTPException(status_code=400, detail="请填写正文，选择与原稿平台相同的技能。")
     try:
         post = await generate_post_with_skill(
             db, skill=skill, event_ids=[], polish_source=original,
+            extra_instruction=payload.extra_instruction,
+            writing_style=payload.writing_style,
+            selection=(selection.start, selection.text) if selection is not None else None,
             selected_facts=payload.selected_facts, selected_quotes=payload.selected_quotes,
             my_reflection=payload.my_reflection,
         )
@@ -289,8 +310,10 @@ def update_generated_post(post_id: str, payload: GeneratedPostUpdate, db: Sessio
     if payload.title is not None:
         post.title = payload.title.strip()
     if payload.content_md is not None:
-        post.content_md = payload.content_md
         meta = dict(post.metadata_json or {})
+        if payload.content_md != post.content_md and meta.get("ai_enhanced"):
+            meta.pop("summary", None)
+        post.content_md = payload.content_md
         meta["word_count"] = len(payload.content_md)
         post.metadata_json = meta
     if payload.status is not None:
