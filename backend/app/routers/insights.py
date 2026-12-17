@@ -19,6 +19,7 @@ from app.pipeline.intraday_brief import (
     ensure_intraday_snapshots,
     get_brief_selected_event_ids,
 )
+from app.pipeline.weekly_brief import ensure_weekly_snapshot, list_available_weeks
 from app.routers.admin_auth import guest_access
 
 router = APIRouter(prefix="/api", tags=["insights-and-brief"])
@@ -95,6 +96,23 @@ def get_intraday_brief(
         "active_slot": "live",
         "rounds": rounds_meta,
         "brief": live_payload,
+    }
+
+
+@router.get("/editions/weekly")
+def get_weekly_brief(
+    week: str = Query(default="current", max_length=16),
+    db: Session = Depends(get_db),
+    guest: bool = Depends(guest_access),
+):
+    """Return thematic AI Weekly Brief reorganized by industry tracks, with historical week switching."""
+    now = utc_now()
+    weekly_payload = ensure_weekly_snapshot(db, week_key=week, now=now)
+    available_weeks = list_available_weeks(db, limit=6, now=now)
+    return {
+        "active_week": weekly_payload["week_key"],
+        "available_weeks": available_weeks,
+        "weekly": weekly_payload,
     }
 
 

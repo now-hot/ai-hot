@@ -901,3 +901,198 @@ export interface DeepInsightDetailResponse {
     last_activity_at: string;
   }[];
 }
+
+export interface TopicSparklinePoint {
+  date: string;
+  label: string;
+  events: number;
+  express: number;
+}
+
+export interface CuratedTrackSummary {
+  slug: string;
+  title: string;
+  subtitle: string;
+  accent: string;
+  event_count: number;
+  news_count: number;
+  verified_count: number;
+  express_count: number;
+  insight_count: number;
+  repo_count: number;
+  last_7d_events: number;
+  prev_7d_events: number;
+  momentum_pct: number;
+  sparkline: TopicSparklinePoint[];
+  key_entities: string[];
+  latest_title: string;
+  latest_event_id: string;
+  latest_at: string | null;
+  sample_headlines: {
+    event_id: string;
+    title: string;
+    credibility_status: string;
+    last_activity_at: string;
+  }[];
+}
+
+export interface TopicDirectoryItem {
+  name: string;
+  group: string;
+  event_count: number;
+  news_count: number;
+  discourse_count: number;
+  repo_count: number;
+  express_count?: number;
+  insight_count?: number;
+  max_heat: number;
+  latest_title: string;
+  latest_event_id: string;
+  latest_at: string;
+}
+
+export interface TopicsDirectoryResponse {
+  window_days: number;
+  total_topics: number;
+  tracks: CuratedTrackSummary[];
+  groups: {
+    key: string;
+    label: string;
+    count: number;
+    items: TopicDirectoryItem[];
+  }[];
+}
+
+export interface TopicExpressSnippet {
+  id: string;
+  platform: string;
+  canonical_url: string;
+  author_handle: string;
+  author_name: string;
+  author_role: string;
+  author_role_label: string;
+  author_org?: string;
+  is_official: boolean;
+  original_text?: string;
+  translated_text: string;
+  express_category?: string;
+  express_category_label: string;
+  repost_accounts_count: number;
+  importance_score: number;
+  event_id: string | null;
+  published_at: string;
+}
+
+export interface TopicInsightSnippet {
+  event_id: string;
+  title: string;
+  subtitle: string;
+  category_label: string;
+  credibility_status: string;
+  credibility_label: string;
+  reading_minutes: number;
+  key_numbers: string[];
+  last_activity_at: string;
+}
+
+export interface TopicRepoSnippet {
+  repo: string;
+  url: string;
+  title: string;
+  stars: number;
+  summary: string;
+  event_id: string;
+  published_at: string;
+}
+
+export interface TopicDossierResponse {
+  kind: "track" | "entity";
+  slug: string;
+  title: string;
+  subtitle: string;
+  accent: string;
+  days: number;
+  as_of: string;
+  key_entities: string[];
+  stats: {
+    total_events: number;
+    news_events: number;
+    discourse_events: number;
+    verified_events: number;
+    express_count: number;
+    insight_count: number;
+    repo_count: number;
+    distinct_sources: number;
+    last_7d_events: number;
+    prev_7d_events: number;
+    momentum_pct: number;
+  };
+  timeline_buckets: TopicSparklinePoint[];
+  milestones: IntradayBriefItem[];
+  studio_brief_items: IntradayBriefItem[];
+  events: EventCard[];
+  insights: TopicInsightSnippet[];
+  express_posts: TopicExpressSnippet[];
+  repos: TopicRepoSnippet[];
+  top_sources: { name: string; count: number }[];
+  related_entities: { name: string; count: number }[];
+  related_tracks: { slug: string; title: string; accent: string }[];
+}
+
+export interface WeeklyThemeSection {
+  slug: string;
+  title: string;
+  subtitle: string;
+  accent: string;
+  lead_summary: string;
+  event_count: number;
+  verified_count: number;
+  express_count: number;
+  key_entities: string[];
+  items: IntradayBriefItem[];
+}
+
+export interface WeeklyWeekOption {
+  week_key: string;
+  label: string;
+  date_range_label: string;
+  is_current: boolean;
+  event_count: number;
+}
+
+export interface WeeklyBriefPayload {
+  week_key: string;
+  date_range_label: string;
+  is_in_progress: boolean;
+  window_note: string;
+  generated_at: string;
+  stats: {
+    week_key: string;
+    date_range_label: string;
+    is_in_progress: boolean;
+    scanned_events: number;
+    retained_events: number;
+    verified_count: number;
+    express_scanned: number;
+    insights_count: number;
+    theme_count: number;
+  };
+  headlines: IntradayBriefItem[];
+  themes: WeeklyThemeSection[];
+  top_express: TopicExpressSnippet[];
+  deep_insights: TopicInsightSnippet[];
+  quick_scan: {
+    group_key: string;
+    group_label: string;
+    count: number;
+    items: IntradayBriefItem[];
+  }[];
+  event_ids: string[];
+  markdown: string;
+}
+
+export interface WeeklyBriefResponse {
+  active_week: string;
+  available_weeks: WeeklyWeekOption[];
+  weekly: WeeklyBriefPayload;
+}

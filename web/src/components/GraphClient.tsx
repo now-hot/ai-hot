@@ -373,6 +373,13 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
                 : "近 30 天 AI 行业主题与实体聚合"
               : `${data.nodes.length} 个实体 · ${data.summary.total_edges} 条关联 · ${data.summary.events_scanned} 起事件`}
           </span>
+          <Link
+            href="/topics"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-accent/30 bg-accent-soft px-2.5 text-xs font-semibold text-accent-fg hover:brightness-95"
+          >
+            六大行业赛道专题追踪
+            <ArrowUpRight size={13} />
+          </Link>
         </div>
 
         {mode === "topics" ? (

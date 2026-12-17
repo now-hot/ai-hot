@@ -2,14 +2,15 @@
 
 import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookMarked, Check, Copy, Download, FileText, ArrowUpRight, ChevronLeft, ChevronRight, Ellipsis, Layers, Link2, Newspaper, PenLine, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
+import { BookMarked, CalendarRange, Check, Copy, Download, FileText, ArrowUpRight, ChevronLeft, ChevronRight, Ellipsis, Layers, Link2, Newspaper, PenLine, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { IntradayBriefPanel } from "@/components/IntradayBriefPanel";
+import { WeeklyBriefPanel } from "@/components/WeeklyBriefPanel";
 import { usePersonalAI } from "@/components/PersonalAI";
 import { WritingPreview } from "@/components/WritingPreview";
 import { briefMaterial, personalIssue, readIssue, sources, storyText, storyTitle, type Story } from "@/app/digest/issue";
 import s from "@/app/digest/digest.module.css";
 import { ADMIN_BASE, apiFetch, PUBLIC_SITE } from "@/lib/api";
-import type { DailyEdition, DigestRecord, EventCard, IntradayBriefResponse } from "@/lib/types";
+import type { DailyEdition, DigestRecord, EventCard, IntradayBriefResponse, WeeklyBriefResponse } from "@/lib/types";
 
 const LOCAL_DIGESTS = "aihot.digests.v1";
 
@@ -29,21 +30,26 @@ export function DigestClient({
   initialDigests,
   initialEditions,
   initialIntraday = null,
+  initialWeekly = null,
   date,
+  week = "",
   initialView = "intraday",
 }: {
   initialDigests: DigestRecord[];
   initialEditions: DailyEdition[] | null;
   initialIntraday?: IntradayBriefResponse | null;
+  initialWeekly?: WeeklyBriefResponse | null;
   date: string;
-  initialView?: "intraday" | "edition" | "personal";
+  week?: string;
+  initialView?: "intraday" | "weekly" | "edition" | "personal";
 }) {
   const { push } = usePageNavigation();
   const personalAI = usePersonalAI();
   const [focus, setFocus] = useState("");
   const pending = useRef<AbortController | null>(null);
-  const [viewMode, setViewMode] = useState<"intraday" | "edition" | "personal">(initialView);
+  const [viewMode, setViewMode] = useState<"intraday" | "weekly" | "edition" | "personal">(initialView);
   const showIntraday = viewMode === "intraday";
+  const showWeekly = viewMode === "weekly";
   const showEditions = viewMode === "edition";
   const [editions, setEditions] = useState<DailyEdition[] | null>(initialEditions);
   const [editionFailed, setEditionFailed] = useState(false);
@@ -357,6 +363,7 @@ export function DigestClient({
           <div role="group" aria-label="简报类型" className="section-tabs max-sm:[&>button]:px-2 max-sm:[&_svg]:hidden">
             {([
               ["intraday", "多轮日报", Layers],
+              ["weekly", "AI 周报", CalendarRange],
               ["edition", "08:00 定版", Newspaper],
               ["personal", "我的简报", FileText],
             ] as const).map(([key, label, Icon]) => (
@@ -377,7 +384,7 @@ export function DigestClient({
           </div>
           {viewMode === "personal" && PUBLIC_SITE && <span className="text-xs text-ink-3">仅保存在此浏览器</span>}
         </div>
-        {!showIntraday && activeDigest && (
+        {!showIntraday && !showWeekly && activeDigest && (
           <div className={s.history}>
             <span className="mr-2 text-xs text-ink-3">{showEditions ? "北京 08:00 出刊" : "简报历史"}</span>
             <button type="button" className="tool-button" aria-label="上一期"
@@ -446,6 +453,8 @@ export function DigestClient({
       )}
       {showIntraday ? (
         <IntradayBriefPanel initialIntraday={initialIntraday} initialDate={date} />
+      ) : showWeekly ? (
+        <WeeklyBriefPanel initialWeekly={initialWeekly} initialWeek={week} />
       ) : showEditions && editionFailed ? (
         <div role="alert" className="flex items-center justify-center gap-3 py-12 text-sm text-ink-2">
           日报加载失败

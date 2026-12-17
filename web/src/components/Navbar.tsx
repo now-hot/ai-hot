@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
 import { usePathname } from "next/navigation";
 import {
-  Activity, ChartNoAxesColumn, ChevronDown, GitBranch, LogOut, MessageSquareText,
+  Activity, ChartNoAxesColumn, ChevronDown, Compass, GitBranch, LogOut, MessageSquareText,
   Network, Orbit, Plug, Radio, Search, Settings2, Sparkles,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -22,6 +22,7 @@ const PRIMARY_NAV: NavItem[] = [
     id: "intelligence", label: "情报",
     links: [
       { href: "/", label: "今日情报", icon: Radio },
+      { href: "/topics", label: "专题追踪", icon: Compass },
       { href: "/discourse", label: "社区热议", icon: MessageSquareText },
       { href: "/graph", label: "主题与图谱", icon: Network },
     ],
@@ -53,7 +54,8 @@ export function Navbar() {
   const loginPage = adminMode && pathname === "/login";
   const activeHref = destination.startsWith("/events/") ? "/"
     : destination.startsWith("/insights/") ? "/insights"
-    : destination.startsWith("/entities/") ? "/graph" : "/" + destination.split("/")[1];
+    : destination.startsWith("/topics/") || destination.startsWith("/entities/") ? "/topics"
+    : "/" + destination.split("/")[1];
   const openMobileGroup = PRIMARY_NAV.find(
     (entry): entry is Extract<NavItem, { id: string }> => Boolean(entry.links && entry.id === openGroup),
   );

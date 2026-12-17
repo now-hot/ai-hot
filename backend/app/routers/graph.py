@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session, selectinload
 from app.database import ensure_utc, get_db, utc_now
 from app.models import Event, EventItem, ExpressPost, RawItem
 from app.pipeline.classifier import VENDOR_ENTITIES
+from app.pipeline.topic_tracker import build_topic_dossier, list_curated_tracks_summary
+from app.routers.admin_auth import guest_access
 
 router = APIRouter(prefix="/api", tags=["graph-repos-search"])
 
@@ -205,6 +207,12 @@ def get_topics_directory(
             if has_repo:
                 entity_repos[ent] += 1
 
+    tracks, entity_express_counts, entity_insight_counts = list_curated_tracks_summary(
+        db,
+        days=days,
+        now=now,
+    )
+
     grouped_items: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for ent, evs in entity_events.items():
         grp = _entity_group(ent)
@@ -222,6 +230,8 @@ def get_topics_directory(
                 "news_count": entity_news.get(ent, 0),
                 "discourse_count": entity_discourse.get(ent, 0),
                 "repo_count": entity_repos.get(ent, 0),
+                "express_count": entity_express_counts.get(ent, 0),
+                "insight_count": entity_insight_counts.get(ent, 0),
                 "max_heat": max_heat,
                 "latest_title": latest_ev.title_zh or latest_ev.title,
                 "latest_event_id": latest_ev.id,
@@ -248,8 +258,27 @@ def get_topics_directory(
     return {
         "window_days": days,
         "total_topics": sum(len(g["items"]) for g in groups),
+        "tracks": tracks,
         "groups": groups,
     }
+
+
+@router.get("/topics/{topic_key}")
+def get_topic_dossier(
+    topic_key: str,
+    days: int = Query(default=60, ge=7, le=365),
+    limit: int = Query(default=60, ge=1, le=120),
+    db: Session = Depends(get_db),
+    guest: bool = Depends(guest_access),
+):
+    """Longitudinal tracking dossier for a curated industry track slug or any AI entity name."""
+    return build_topic_dossier(
+        db,
+        topic_key,
+        days=days,
+        limit=limit,
+        guest=guest,
+    )
 
 
 @router.get("/repos")

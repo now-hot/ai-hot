@@ -76,11 +76,17 @@ def _next_round_label(now_cst: datetime, target_day: date) -> str:
 def get_brief_selected_event_ids(db: Session, target_day: date | None = None) -> set[str]:
     """Include today's live selections in badges. Explicit dates only read frozen editions."""
     stmt_ed = select(DailyEdition.event_ids).order_by(DailyEdition.edition_date.desc()).limit(14)
-    stmt_sn = select(DailyBriefSnapshot.event_ids_json).order_by(DailyBriefSnapshot.created_at.desc()).limit(21)
+    stmt_sn = (
+        select(DailyBriefSnapshot.event_ids_json)
+        .where(DailyBriefSnapshot.round_slot != "weekly")
+        .order_by(DailyBriefSnapshot.created_at.desc())
+        .limit(21)
+    )
     if target_day is not None:
         stmt_ed = select(DailyEdition.event_ids).where(DailyEdition.edition_date == target_day)
         stmt_sn = select(DailyBriefSnapshot.event_ids_json).where(
-            DailyBriefSnapshot.brief_date == target_day.isoformat()
+            DailyBriefSnapshot.brief_date == target_day.isoformat(),
+            DailyBriefSnapshot.round_slot != "weekly",
         )
     ids: set[str] = set()
     for arr in db.scalars(stmt_ed):

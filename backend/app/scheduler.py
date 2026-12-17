@@ -13,6 +13,7 @@ from app.crawler.muse import run_muse
 from app.database import SessionLocal, utc_now
 from app.pipeline.editions import ensure_daily_edition
 from app.pipeline.intraday_brief import ensure_intraday_snapshots
+from app.pipeline.weekly_brief import ensure_weekly_snapshot
 
 logger = logging.getLogger("aihot.scheduler")
 scheduler = AsyncIOScheduler(timezone="UTC")
@@ -79,6 +80,7 @@ def publish_daily_edition() -> None:
         now = utc_now()
         ensure_daily_edition(db, now)
         ensure_intraday_snapshots(db, now=now)
+        ensure_weekly_snapshot(db, now=now)
 
 
 async def _scheduled_express_job() -> None:
