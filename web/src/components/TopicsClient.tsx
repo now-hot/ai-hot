@@ -166,7 +166,7 @@ export function TopicsClient({ initialData }: { initialData: TopicsDirectoryResp
               <Compass size={20} className="text-accent-fg" />
               <h1 className="section-title">AI 专题追踪</h1>
               <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs font-semibold text-accent-fg">
-                {data?.tracks.length || 6} 大赛道 · {data?.total_topics || 0} 个实体专题
+                {data?.tracks?.length || 6} 大赛道 · {data?.total_topics || 0} 个实体专题
               </span>
             </div>
             <p className="text-sm text-ink-2">
@@ -324,7 +324,7 @@ export function TopicsClient({ initialData }: { initialData: TopicsDirectoryResp
                           : ""}
                       </span>
                     </div>
-                    <MiniSparkline points={track.sparkline} accent={track.accent} />
+                    <MiniSparkline points={track.sparkline || []} accent={track.accent} />
                   </div>
 
                   {/* Multi-dimensional KPIs */}
@@ -352,9 +352,9 @@ export function TopicsClient({ initialData }: { initialData: TopicsDirectoryResp
                   </div>
 
                   {/* Top headlines preview */}
-                  {track.sample_headlines.length > 0 && (
+                  {(track.sample_headlines || []).length > 0 && (
                     <ul className="mt-3 space-y-1.5 border-t border-line pt-2.5 text-xs">
-                      {track.sample_headlines.slice(0, 2).map((hl) => {
+                      {(track.sample_headlines || []).slice(0, 2).map((hl) => {
                         const cred =
                           CREDIBILITY_META[hl.credibility_status] ?? CREDIBILITY_META.unverified;
                         return (
@@ -377,7 +377,7 @@ export function TopicsClient({ initialData }: { initialData: TopicsDirectoryResp
 
                 <div className="mt-3.5 flex items-center justify-between border-t border-line pt-2.5 text-xs">
                   <div className="flex min-w-0 flex-wrap gap-1">
-                    {track.key_entities.slice(0, 3).map((ent) => (
+                    {(track.key_entities || []).slice(0, 3).map((ent) => (
                       <Link
                         key={ent}
                         href={`/entities/${encodeURIComponent(ent)}`}
