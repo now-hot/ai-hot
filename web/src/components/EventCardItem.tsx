@@ -1,7 +1,7 @@
 "use client";
 
 import { PageLink as Link } from "@/components/PageNavigation";
-import { ArrowUpRight, Bookmark, BookOpen, Check, Flame, Layers, MessageSquareText, Sparkles } from "lucide-react";
+import { ArrowUpRight, Bookmark, Check, Flame, Layers, MessageSquareText, Sparkles } from "lucide-react";
 import { CATEGORY_LABELS, CREDIBILITY_META, PUBLIC_SITE, formatRelativeTime, importanceStars } from "@/lib/api";
 import { saveReadingState, useReadingState } from "@/lib/reading";
 import type { EventCard } from "@/lib/types";
@@ -20,7 +20,11 @@ export function EventCardItem({
   const cred = CREDIBILITY_META[event.credibility_status] || CREDIBILITY_META.unverified;
   const catLabel = CATEGORY_LABELS[event.category] || event.category;
   const displayTitle = event.title_zh || event.title;
-  const displaySummary = event.summary_zh || event.summary;
+  const rawSummary = (event.summary_zh || event.summary || "").trim();
+  const displaySummary =
+    rawSummary && rawSummary.toLowerCase() !== displayTitle.trim().toLowerCase() && rawSummary.toLowerCase() !== event.title.trim().toLowerCase()
+      ? rawSummary
+      : "";
   const isDiscourse = event.content_kind === "discourse";
   const flags = useReadingState().get(event.id);
   const bookmarked = PUBLIC_SITE ? !!flags?.bookmarked : event.bookmarked;
@@ -165,15 +169,6 @@ export function EventCardItem({
             <Layers className="h-3 w-3" />
             {event.source_count} 源 · {event.item_count} 条
           </span>
-          {!isDiscourse && (
-            <Link
-              href={`/insights/${event.id}`}
-              className="inline-flex items-center gap-0.5 font-medium text-teal-700 hover:underline dark:text-teal-300"
-            >
-              <BookOpen className="h-3 w-3" />
-              深度解读
-            </Link>
-          )}
           {event.primary_url && (
             <a
               href={event.primary_url}

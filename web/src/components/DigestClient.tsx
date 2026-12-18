@@ -359,11 +359,11 @@ export function DigestClient({
     <div className={"page-panel mobile-sheet " + s.paper}>
       <header className={s.header}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:w-full max-sm:justify-between max-[360px]:gap-x-1">
-          <h1 className="section-title">AI 日报</h1>
+          <h1 className="section-title">日报周报</h1>
           <div role="group" aria-label="简报类型" className="section-tabs max-sm:[&>button]:px-2 max-sm:[&_svg]:hidden">
             {([
-              ["intraday", "多轮日报", Layers],
-              ["weekly", "AI 周报", CalendarRange],
+              ["intraday", "今日日报", Layers],
+              ["weekly", "本周周报", CalendarRange],
               ["edition", "08:00 定版", Newspaper],
               ["personal", "我的简报", FileText],
             ] as const).map(([key, label, Icon]) => (

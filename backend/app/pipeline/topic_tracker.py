@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.database import ensure_utc, utc_now
 from app.models import Event, EventItem, ExpressPost, RawItem
 from app.pipeline.deep_article import build_zero_key_deep_article
+from app.pipeline.deep_reader import clean_summary_text
 from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS
 from app.pipeline.express_classifier import EXPRESS_CATEGORY_LABELS
 from app.pipeline.intraday_brief import (
@@ -19,6 +20,8 @@ from app.pipeline.intraday_brief import (
     _LOW_SIGNAL_NOISE_RE,
     _VERIFIED_CREDIBILITY,
     _serialize_brief_event,
+    collapse_same_repo_releases,
+    event_has_substantive_summary,
 )
 from app.seed_express_accounts import ACCOUNT_ROLE_LABELS
 
@@ -350,9 +353,9 @@ def list_curated_tracks_summary(
         .order_by(Event.last_activity_at.desc())
         .limit(900)
     ).all()
-    clean_events = [
-        ev for ev in events if not _LOW_SIGNAL_NOISE_RE.search(f"{ev.title} {ev.title_zh or ''}")
-    ]
+    clean_events = collapse_same_repo_releases(
+        [ev for ev in events if not _LOW_SIGNAL_NOISE_RE.search(f"{ev.title} {ev.title_zh or ''}")]
+    )
 
     express_posts = db.scalars(
         select(ExpressPost)
@@ -372,7 +375,7 @@ def list_curated_tracks_summary(
 
     entity_insight_counts: Counter[str] = Counter()
     for ev in clean_events:
-        if ev.content_kind == "news" and (ev.deep_article_json or ev.deep_brief_json or ev.importance_score >= 55):
+        if ev.content_kind == "news" and (ev.deep_article_json or event_has_substantive_summary(ev)):
             for ent in set(str(e).strip() for e in (ev.entities_json or []) if e):
                 entity_insight_counts[ent] += 1
 
@@ -384,7 +387,7 @@ def list_curated_tracks_summary(
 
         verified_count = sum(1 for ev in t_news if ev.credibility_status in _VERIFIED_CREDIBILITY)
         insight_count = sum(
-            1 for ev in t_news if (ev.deep_article_json or ev.deep_brief_json or ev.importance_score >= 55)
+            1 for ev in t_news if (ev.deep_article_json or event_has_substantive_summary(ev))
         )
         repos = {r for ev in t_events if (r := _has_repo(ev))}
 
@@ -471,9 +474,9 @@ def build_topic_dossier(
         .order_by(Event.last_activity_at.desc())
         .limit(900)
     ).all()
-    clean_events = [
-        ev for ev in events if not _LOW_SIGNAL_NOISE_RE.search(f"{ev.title} {ev.title_zh or ''}")
-    ]
+    clean_events = collapse_same_repo_releases(
+        [ev for ev in events if not _LOW_SIGNAL_NOISE_RE.search(f"{ev.title} {ev.title_zh or ''}")]
+    )
 
     express_pool = db.scalars(
         select(ExpressPost)
@@ -531,7 +534,7 @@ def build_topic_dossier(
                         "url": f"https://github.com/{repo_name}",
                         "title": (ev.title_zh or ev.title).strip(),
                         "stars": int(ri.raw_metrics_json.get("stars") or deep_ri.get("stars") or 0),
-                        "summary": (ev.summary_zh or ev.summary or "")[:180],
+                        "summary": clean_summary_text(ev.title_zh or ev.title, ev.summary_zh or ev.summary or "")[:180],
                         "event_id": ev.id,
                         "published_at": (ensure_utc(ev.last_activity_at) or ref_now).isoformat(),
                     }
@@ -542,10 +545,11 @@ def build_topic_dossier(
         if ep.event_id and ep.event_id not in express_by_event:
             express_by_event[ep.event_id] = ep
 
-    # Ranked milestones & studio brief items
+    # Ranked milestones & studio brief items (prefer substantive events)
     ranked_news = sorted(
         news_events,
         key=lambda e: (
+            event_has_substantive_summary(e),
             e.credibility_status in _VERIFIED_CREDIBILITY,
             float(e.importance_score or 0.0),
             float(e.heat_score or 0.0),
@@ -558,9 +562,10 @@ def build_topic_dossier(
     ]
     milestones = studio_brief_items[:6]
 
-    # Deep insights for this topic
+    # Deep insights for this topic (only genuine substantive summaries or persisted articles)
+    substantive_news = [e for e in news_events if e.deep_article_json is not None or event_has_substantive_summary(e)]
     insight_candidates = sorted(
-        news_events,
+        substantive_news or news_events[:3],
         key=lambda e: (
             e.deep_article_json is not None,
             e.credibility_status in _VERIFIED_CREDIBILITY,
@@ -575,7 +580,7 @@ def build_topic_dossier(
             {
                 "event_id": ev.id,
                 "title": art.get("title") or ev.title_zh or ev.title,
-                "subtitle": art.get("subtitle") or ev.summary_zh or ev.summary,
+                "subtitle": clean_summary_text(ev.title_zh or ev.title, art.get("subtitle") or ev.summary_zh or ev.summary),
                 "category_label": CATEGORY_LABELS.get(ev.category, "行业观察"),
                 "credibility_status": ev.credibility_status,
                 "credibility_label": CREDIBILITY_LABELS.get(ev.credibility_status, "待核实"),

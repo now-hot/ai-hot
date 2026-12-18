@@ -18,6 +18,7 @@ from app.crawler.security import safe_http_get
 from app.crawler.social import BSKY_PUBLIC_HOST
 from app.database import ensure_utc, utc_now
 from app.models import Event, EventItem, ExpressPost, MonitoredAccount, RawItem
+from app.pipeline.deep_reader import clean_summary_text, is_foreign_non_zh_en
 from app.pipeline.express_classifier import (
     translate_pending_express_posts,
     upsert_express_post_and_propagation,
@@ -674,6 +675,7 @@ def sync_raw_items_into_express(db: Session, *, lookback_days: int = 14, limit: 
         .order_by(Event.importance_score.desc(), Event.last_activity_at.desc())
         .limit(180)
     ).all()
+    events_by_id = {ev.id: ev for ev in recent_events}
 
     already_linked_raw_ids = set(
         db.scalars(select(ExpressPost.raw_item_id).where(ExpressPost.raw_item_id.is_not(None))).all()
@@ -689,6 +691,7 @@ def sync_raw_items_into_express(db: Session, *, lookback_days: int = 14, limit: 
 
     new_posts = 0
     scanned = 0
+    seen_github_repo_days: set[tuple[str, str]] = set()
 
     for ri in raw_items:
         if ri.id in already_linked_raw_ids:
@@ -750,7 +753,13 @@ def sync_raw_items_into_express(db: Session, *, lookback_days: int = 14, limit: 
                 new_posts += 1
             continue
 
-        # Case 2: Match first-hand Official, GitHub Release, Bluesky, or Watched Blogger/Researcher RSS
+        # Case 2: Match first-hand Official, GitHub Release, Bluesky, or Watched Researcher/Developer RSS
+        # Never project secondary tech media RSS (e.g. The Decoder / TechCrunch) into AI Express social feed.
+        if src.group_name == "media" or src.credibility_tier == "media":
+            continue
+        if is_foreign_non_zh_en(ri.title):
+            continue
+
         matched_acct: MonitoredAccount | None = None
         src_url_clean = (src.url or "").rstrip("/").lower()
         repo_slug = str(metrics.get("repo") or "").strip().lower()
@@ -781,17 +790,45 @@ def sync_raw_items_into_express(db: Session, *, lookback_days: int = 14, limit: 
             if src.group_name == "official"
             else "blog"
         )
+
+        # Collapse multiple daily GitHub releases from the same repo (e.g. llama.cpp b13413/14/15/17) to 1 latest build per day
+        if platform == "github" and repo_slug:
+            day_key = (ensure_utc(ri.published_at) or now).date().isoformat()
+            if (repo_slug, day_key) in seen_github_repo_days:
+                continue
+            seen_github_repo_days.add((repo_slug, day_key))
+
         ext_id = (ri.external_id or ri.canonical_url)[:250]
+        clean_excerpt = clean_summary_text(ri.title, ri.excerpt)
+        clean_excerpt_zh = clean_summary_text(ri.title_zh or ri.title, ri.excerpt_zh)
+
+        # If official/blog RawItem is metadata_only (empty excerpt), try borrowing clean summary from linked Event
+        linked_ev = events_by_id.get(linked_event_id) if linked_event_id else None
+        if not clean_excerpt and linked_ev is not None:
+            clean_excerpt = clean_summary_text(ri.title, linked_ev.summary)
+        if not clean_excerpt_zh and linked_ev is not None:
+            clean_excerpt_zh = clean_summary_text(ri.title_zh or ri.title, linked_ev.summary_zh)
+            if not clean_excerpt_zh and isinstance(linked_ev.deep_brief_json, dict):
+                for para in linked_ev.deep_brief_json.get("detailed_paragraphs_zh") or []:
+                    cand = clean_summary_text(ri.title_zh or ri.title, str(para or ""))
+                    if cand:
+                        clean_excerpt_zh = cand[:320]
+                        break
+
+        # Never project bare title-only official/blog stubs into AI Express (leaves feed clean and substantive)
+        if platform in ("official", "blog") and not clean_excerpt and not clean_excerpt_zh:
+            continue
+
         orig_parts = [ri.title.strip()]
-        if ri.excerpt and ri.excerpt.strip() and ri.excerpt.strip() != ri.title.strip():
-            orig_parts.append(ri.excerpt.strip())
+        if clean_excerpt:
+            orig_parts.append(clean_excerpt)
         orig_text = "\n\n".join(orig_parts)
 
         zh_parts: list[str] = []
         if ri.title_zh:
             zh_parts.append(ri.title_zh.strip())
-        if ri.excerpt_zh and ri.excerpt_zh.strip() and ri.excerpt_zh.strip() != (ri.title_zh or "").strip():
-            zh_parts.append(ri.excerpt_zh.strip())
+        if clean_excerpt_zh:
+            zh_parts.append(clean_excerpt_zh)
         zh_text = "\n\n".join(zh_parts) if zh_parts else None
 
         item_metrics = {

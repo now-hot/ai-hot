@@ -400,21 +400,11 @@ function ExpressCard({
           </Link>
         )}
 
-        {post.event_id && post.has_deep_article && (
-          <Link
-            href={`/insights/${post.event_id}`}
-            className="inline-flex items-center gap-1 rounded-md border border-teal-600/30 bg-teal-500/10 px-2 py-0.5 font-semibold text-teal-800 hover:brightness-95 dark:text-teal-300"
-          >
-            <BookOpen size={12} />
-            深度解读
-          </Link>
-        )}
-
         {post.event_id && (
           <Link
             href={`/events/${post.event_id}`}
-            className="inline-flex items-center gap-1 rounded-md border border-accent/25 bg-accent-soft/60 px-2 py-0.5 font-medium text-accent-fg hover:underline"
-            title={post.event_title || "查看关联聚合事件"}
+            className="inline-flex items-center gap-1 rounded-md border border-line bg-subtle px-2 py-0.5 font-medium text-ink-2 hover:border-accent hover:text-accent-fg"
+            title={post.event_title || "查看关联事件"}
           >
             关联事件
           </Link>
@@ -1734,31 +1724,6 @@ export function ExpressClient({
                 })}
               </div>
             )}
-          </div>
-
-          {/* Three-Module Cross-Link Guide Card */}
-          <div className="page-panel space-y-2.5 p-4 text-xs">
-            <div className="font-bold text-ink">情报联动闭环</div>
-            <Link
-              href="/digest"
-              className="flex items-center justify-between rounded-lg border border-line bg-subtle/60 px-3 py-2 text-ink-2 transition hover:border-accent hover:text-accent-fg"
-            >
-              <span className="inline-flex items-center gap-2 font-medium">
-                <Newspaper size={14} className="text-amber-600" />
-                AI 日报（头条 · 主线 · 多轮对比）
-              </span>
-              <ExternalLink size={13} />
-            </Link>
-            <Link
-              href="/insights"
-              className="flex items-center justify-between rounded-lg border border-line bg-subtle/60 px-3 py-2 text-ink-2 transition hover:border-accent hover:text-accent-fg"
-            >
-              <span className="inline-flex items-center gap-2 font-medium">
-                <BookOpen size={14} className="text-teal-600" />
-                深度解读（五段式完整长文）
-              </span>
-              <ExternalLink size={13} />
-            </Link>
           </div>
         </aside>
       </div>

@@ -10,9 +10,14 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.crawler.github_deep import fetch_repo_deep_intel
 from app.database import utc_now
-from app.models import Event, EventItem, RawItem
+from app.models import Event, EventItem, ExpressPost, RawItem
 from app.pipeline.clustering import find_related_discussions
-from app.pipeline.deep_reader import extract_hard_signals, fetch_full_article_paragraphs
+from app.pipeline.deep_reader import (
+    extract_hard_signals,
+    fetch_full_article_paragraphs,
+    is_foreign_non_zh_en,
+    is_low_quality_summary,
+)
 from app.pipeline.extractor import detect_language
 from app.pipeline.translator import translate_texts_en_to_zh
 
@@ -107,7 +112,7 @@ def _collect_opinion_quotes(event: Event, related_discussions: list[RawItem]) ->
             text_zh = str(c.get("text_zh") or "").strip()
             text_en = str(c.get("text") or "").strip()
             body = text_zh or text_en
-            if not author or len(body) < 18:
+            if not author or len(body) < 18 or is_foreign_non_zh_en(body):
                 continue
             dedupe_key = f"{author.lower()}:{body[:40]}"
             if dedupe_key in seen_keys:
@@ -133,7 +138,7 @@ def _collect_opinion_quotes(event: Event, related_discussions: list[RawItem]) ->
         # Also include high-substance Chinese/English independent essay/V2EX/Lobsters/Dev.to discourse posts
         if not tcs and (ri.content_kind == "discourse") and (ri.excerpt_zh or ri.excerpt):
             body = (ri.excerpt_zh or ri.excerpt or "").strip()
-            if len(body) >= 35:
+            if len(body) >= 35 and not is_foreign_non_zh_en(body) and not is_low_quality_summary(ri.title_zh or ri.title, body):
                 author = (ri.author or src_name).strip()
                 dedupe_key = f"{src_name.lower()}:{ri.id}"
                 if dedupe_key not in seen_keys:
@@ -307,10 +312,10 @@ async def _build_brief_from_snapshot(
     for entry in snapshot["raw_excerpt_entries"]:
         ex_zh = entry["excerpt_zh"]
         ex = entry["excerpt"]
-        if ex_zh and len(ex_zh) >= 30 and detect_language(ex_zh) == "zh":
-            orig = ex if (ex and len(ex) >= 20) else ex_zh
+        if ex_zh and len(ex_zh) >= 30 and not is_low_quality_summary(snapshot["title_zh"] or snapshot["title"], ex_zh) and detect_language(ex_zh) == "zh":
+            orig = ex if (ex and len(ex) >= 20 and not is_low_quality_summary(snapshot["title"], ex)) else ex_zh
             pre_paired_zh.append((ex_zh, orig))
-        elif ex and len(ex) >= 30:
+        elif ex and len(ex) >= 30 and not is_low_quality_summary(snapshot["title"], ex):
             if detect_language(ex) == "zh":
                 pre_paired_zh.append((ex, ex))
             else:
@@ -318,15 +323,25 @@ async def _build_brief_from_snapshot(
 
     existing_text_len = sum(len(zh) for zh, _ in pre_paired_zh) + sum(len(p) for p in raw_paras_en)
     looks_truncated = any(p.endswith(("...", "…")) for p in [zh for zh, _ in pre_paired_zh] + raw_paras_en)
-    metadata_only = any(
+
+    # Respect metadata_only per source URL, while allowing full-text extraction from non-metadata_only sibling coverage
+    fetch_url = ""
+    primary_is_meta = any(
         entry["canonical_url"] == snapshot["primary_url"] and entry["metadata_only"]
         for entry in snapshot["raw_excerpt_entries"]
     )
+    if snapshot["primary_url"] and not primary_is_meta:
+        fetch_url = snapshot["primary_url"]
+    else:
+        for entry in snapshot["raw_excerpt_entries"]:
+            if entry["canonical_url"] and not entry["metadata_only"]:
+                fetch_url = entry["canonical_url"]
+                break
 
     article_paras_en: list[str] = []
     article_paras_zh: list[tuple[str, str]] = []
-    if fetch_remote and not metadata_only and not repo_slug and (existing_text_len < 420 or looks_truncated):
-        article = await fetch_full_article_paragraphs(snapshot["primary_url"], max_paragraphs=5)
+    if fetch_remote and fetch_url and not repo_slug and (existing_text_len < 420 or looks_truncated):
+        article = await fetch_full_article_paragraphs(fetch_url, max_paragraphs=5)
         if article.get("ok") and article.get("paragraphs"):
             full_text_fetched = True
             for p in article["paragraphs"]:
@@ -404,7 +419,11 @@ async def _build_brief_from_snapshot(
 
     def _add_para(zh_p: str, orig_p: str | None = None):
         c_zh = re.sub(r"\s+", " ", (zh_p or "").strip())
-        if len(c_zh) < 20:
+        if len(c_zh) < 28:
+            return
+        if is_low_quality_summary(snapshot["title_zh"] or snapshot["title"], c_zh):
+            return
+        if is_foreign_non_zh_en(c_zh):
             return
         if "完整变更日志" in c_zh and len(c_zh) < 120:
             return
@@ -597,19 +616,38 @@ async def _build_brief_from_snapshot(
         "recommended_post_angles": recommended_post_angles,
         "repo_intel": repo_intel,
         "full_text_fetched": full_text_fetched,
+        "v3_clean": True,
         "enriched_at": utc_now().isoformat(),
     }
 
 
-def _apply_brief_to_event(event: Event, brief: dict[str, Any]) -> None:
-    """Persist computed deep_brief_json onto an attached Event ORM instance."""
+def _apply_brief_to_event(event: Event, brief: dict[str, Any], db: Session | None = None) -> None:
+    """Persist computed deep_brief_json onto an attached Event ORM instance and backfill clean summaries."""
     event.deep_brief_json = brief
     detailed_paragraphs_zh = brief.get("detailed_paragraphs_zh") or []
-    # Upgrade event.summary_zh if we extracted richer multi-sentence detail than a thin teaser
+    ev_title = event.title_zh or event.title
     if detailed_paragraphs_zh:
         rich_summary = " ".join(detailed_paragraphs_zh[:2])[:680]
-        if not event.summary_zh or len(rich_summary) > len(event.summary_zh) + 25 or "完整变更日志" in (event.summary_zh or ""):
+        cur_low = is_low_quality_summary(ev_title, event.summary_zh or "")
+        if cur_low or len(rich_summary) > len(event.summary_zh or "") + 25:
             event.summary_zh = rich_summary
+            if is_low_quality_summary(event.title, event.summary or ""):
+                orig_paras = brief.get("detailed_paragraphs_original") or []
+                if orig_paras:
+                    event.summary = " ".join(orig_paras[:2])[:680]
+        # Backfill linked ExpressPost if its body was thin/title-only or junk
+        if db is not None:
+            linked_posts = db.scalars(select(ExpressPost).where(ExpressPost.event_id == event.id)).all()
+            for ep in linked_posts:
+                ep_text = (ep.translated_text or ep.original_text or "").strip()
+                if is_low_quality_summary(ev_title, ep_text) or len(ep_text) < len(ev_title) + 18:
+                    ep.translated_text = f"{ev_title}\n\n{rich_summary}"[:900]
+                    ep.translation_status = "free_translated"
+    else:
+        if is_low_quality_summary(ev_title, event.summary_zh or ""):
+            event.summary_zh = None
+        if is_low_quality_summary(event.title, event.summary or ""):
+            event.summary = ""
 
 
 async def enrich_event_deep_brief(
@@ -630,7 +668,7 @@ async def enrich_event_deep_brief(
 
     snapshot = _prepare_event_snapshot(db, event)
     brief = await _build_brief_from_snapshot(snapshot, fetch_remote=fetch_remote)
-    _apply_brief_to_event(event, brief)
+    _apply_brief_to_event(event, brief, db=db)
     db.commit()
     return brief
 
@@ -643,16 +681,40 @@ async def enrich_top_recent_events(
     max_concurrency: int = 4,
 ) -> dict[str, int]:
     """Batch-enrich top recent events concurrently for remote HTTP I/O, then persist sequentially on DB."""
-    events = (
+    events = list(
         db.scalars(
             select(Event)
             .where(Event.deep_brief_json.is_(None))
             .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
             .order_by(Event.heat_score.desc(), Event.last_activity_at.desc())
             .limit(limit)
-        )
-        .all()
+        ).all()
     )
+    # Also heal recent events whose older deep_brief_json left a title-only or junk summary
+    if len(events) < limit:
+        from datetime import timedelta
+
+        recent_cutoff = utc_now() - timedelta(days=7)
+        already = {e.id for e in events}
+        heal_pool = db.scalars(
+            select(Event)
+            .where(Event.deep_brief_json.is_not(None), Event.last_activity_at >= recent_cutoff)
+            .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
+            .order_by(Event.importance_score.desc(), Event.last_activity_at.desc())
+            .limit(60)
+        ).all()
+        for ev in heal_pool:
+            if ev.id in already:
+                continue
+            brief = ev.deep_brief_json if isinstance(ev.deep_brief_json, dict) else {}
+            if brief.get("v3_clean"):
+                continue
+            if is_low_quality_summary(ev.title_zh or ev.title, ev.summary_zh or ev.summary or ""):
+                events.append(ev)
+                already.add(ev.id)
+                if len(events) >= limit:
+                    break
+
     if not events:
         return {"enriched": 0, "full_text_hits": 0, "repo_hits": 0}
 
@@ -673,7 +735,7 @@ async def enrich_top_recent_events(
     full_hits = 0
     repo_hits = 0
     for ev, brief in zip(events, briefs):
-        _apply_brief_to_event(ev, brief)
+        _apply_brief_to_event(ev, brief, db=db)
         enriched += 1
         if brief.get("full_text_fetched"):
             full_hits += 1

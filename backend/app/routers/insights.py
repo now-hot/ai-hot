@@ -15,8 +15,11 @@ from app.pipeline.intraday_brief import (
     CST,
     _LOW_SIGNAL_NOISE_RE,
     _VERIFIED_CREDIBILITY,
+    _event_repo_key,
     build_round_brief_payload,
+    collapse_same_repo_releases,
     ensure_intraday_snapshots,
+    event_has_substantive_summary,
     get_brief_selected_event_ids,
 )
 from app.pipeline.weekly_brief import ensure_weekly_snapshot, list_available_weeks
@@ -188,22 +191,26 @@ def list_deep_insights(
             )
         )
 
-    raw_events = db.scalars(stmt.limit(limit * 3)).all()
+    raw_events = db.scalars(stmt.limit(limit * 4)).all()
+    # Strict quality gate: only events with real substantive body content (or AI-authored deep article) qualify
     filtered_events = [
         e
         for e in raw_events
         if not _LOW_SIGNAL_NOISE_RE.search(f"{e.title} {e.title_zh or ''}")
+        and (e.deep_article_json is not None or event_has_substantive_summary(e))
     ]
     filtered_events.sort(
         key=lambda e: (
             e.deep_article_json is not None,
+            bool((e.deep_brief_json or {}).get("full_text_fetched")),
             e.credibility_status in _VERIFIED_CREDIBILITY,
+            not bool(_event_repo_key(e)),
             float(e.importance_score or 0.0),
             float(e.heat_score or 0.0),
         ),
         reverse=True,
     )
-    events = filtered_events[:limit]
+    events = collapse_same_repo_releases(filtered_events)[:limit]
     eids = [e.id for e in events]
     express_counts: dict[str, int] = {}
     if eids:

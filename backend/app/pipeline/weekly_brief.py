@@ -18,7 +18,10 @@ from app.pipeline.intraday_brief import (
     QUICK_SCAN_GROUPS,
     _LOW_SIGNAL_NOISE_RE,
     _VERIFIED_CREDIBILITY,
+    _event_repo_key,
     _serialize_brief_event,
+    collapse_same_repo_releases,
+    event_has_substantive_summary,
 )
 from app.pipeline.topic_tracker import (
     CURATED_TOPIC_TRACKS,
@@ -163,13 +166,15 @@ def build_weekly_brief_payload(
     ]
     events.sort(
         key=lambda e: (
+            event_has_substantive_summary(e),
             e.credibility_status in _VERIFIED_CREDIBILITY,
+            not bool(_event_repo_key(e)),
             float(e.importance_score or 0.0),
             float(e.heat_score or 0.0),
         ),
         reverse=True,
     )
-    retained_events = events[:100]
+    retained_events = collapse_same_repo_releases(events)[:100]
 
     # Fetch Express posts for this window
     express_posts = db.scalars(

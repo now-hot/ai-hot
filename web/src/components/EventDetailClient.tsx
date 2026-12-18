@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, BookOpen } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import type { EventDetail } from "@/lib/types";
 import { EventReaderPane } from "@/components/EventReaderPane";
 import { PageLink as Link } from "@/components/PageNavigation";
@@ -24,15 +24,6 @@ export function EventDetailClient({ initialEvent }: { initialEvent: EventDetail 
         ) : (
           <Link href="/" className="inline-flex items-center gap-2 hover:text-accent-fg">
             <ArrowLeft size={15} />今日情报
-          </Link>
-        )}
-        {event.content_kind !== "discourse" && (
-          <Link
-            href={`/insights/${event.id}`}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-teal-600/30 bg-teal-500/10 px-3 py-1.5 text-xs font-semibold text-teal-800 transition hover:brightness-95 dark:text-teal-300"
-          >
-            <BookOpen size={14} />
-            五段式深度解读长文
           </Link>
         )}
       </div>

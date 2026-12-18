@@ -758,8 +758,8 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
                   </h2>
                   {!compact && viewTab === "featured" && ev.selection_reason ? (
                     <p className="mt-1 line-clamp-2 text-[13px] leading-5 text-accent-fg">{ev.selection_reason}</p>
-                  ) : !compact && lead && !lead.startsWith(title) && !title.includes(lead) && (
-                    <p className="mt-1 line-clamp-1 text-[13px] leading-5 text-ink-2">{lead}</p>
+                  ) : !compact && lead && !lead.startsWith(title) && !lead.startsWith(ev.title) && !title.includes(lead) && (
+                    <p className="mt-1 line-clamp-2 text-[13px] leading-5 text-ink-2">{lead}</p>
                   )}
                   <div className={compact ? "absolute right-2 top-1 sm:right-3" : "mt-1 flex items-center justify-between gap-1"}>
                     {!compact && (
@@ -832,7 +832,9 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
             <div className="pt-2">
               <div className="text-sm text-ink-3">{preview?.source_names?.[0]}</div>
               <h2 className="mt-5 text-2xl font-bold leading-snug text-ink">{preview?.title_zh || preview?.title}</h2>
-              <p className="mt-4 break-words text-[15px] leading-7 text-ink-2">{preview?.summary_zh || preview?.summary}</p>
+              {(preview?.summary_zh || preview?.summary) && (
+                <p className="mt-4 break-words text-[15px] leading-7 text-ink-2">{preview?.summary_zh || preview?.summary}</p>
+              )}
               {detailError && selectedId ? (
                 <div role="alert" className="mt-6 flex items-center gap-3 border-t border-line pt-5 text-sm text-ink-2">
                   完整内容暂时无法加载

@@ -13,9 +13,11 @@ from app.database import ensure_utc, get_db, utc_now
 from app.integrations.glean_archiver import archive_markdown_to_glean
 from app.models import Event, EventItem, EventNote, GeneratedPost, GleanArchive, RawItem, Source
 from app.pipeline.clustering import compute_event_similarity, find_related_discussions, merge_events, split_item_from_event
+from app.pipeline.deep_reader import clean_summary_text
 from app.pipeline.digest import build_event_markdown
 from app.pipeline.editorial import classify_progress, select_highlights, selection_reason
 from app.pipeline.insight_engine import enrich_event_deep_brief
+from app.pipeline.intraday_brief import collapse_same_repo_releases, event_has_substantive_summary
 from app.routers.admin_auth import guest_access
 from app.schemas import (
     EventCardOut,
@@ -33,6 +35,35 @@ from app.schemas import (
 router = APIRouter(prefix="/api/events", tags=["events"])
 
 
+def _best_clean_event_summaries(ev: Event) -> tuple[str, str | None]:
+    """Return sanitized (summary, summary_zh) free of title duplication, GitHub badges, and HN boilerplate."""
+    brief = ev.deep_brief_json if isinstance(ev.deep_brief_json, dict) else {}
+    ai = ev.ai_analysis_json if isinstance(ev.ai_analysis_json, dict) else {}
+
+    title_ref_zh = ev.title_zh or ev.title
+    summary_zh = clean_summary_text(title_ref_zh, ev.summary_zh)
+    if not summary_zh:
+        one_liner = clean_summary_text(title_ref_zh, str(ai.get("one_liner_zh") or ""))
+        if one_liner:
+            summary_zh = one_liner
+    if not summary_zh:
+        for para in brief.get("detailed_paragraphs_zh") or []:
+            cand = clean_summary_text(title_ref_zh, str(para or ""))
+            if cand:
+                summary_zh = cand[:320]
+                break
+
+    summary_en = clean_summary_text(ev.title, ev.summary)
+    if not summary_en:
+        for para in brief.get("detailed_paragraphs") or []:
+            cand = clean_summary_text(ev.title, str(para or ""))
+            if cand:
+                summary_en = cand[:320]
+                break
+
+    return summary_en, (summary_zh or None)
+
+
 def _serialize_event_card(ev: Event, *, guest: bool = False) -> EventCardOut:
     source_names: list[str] = []
     seen: set[str] = set()
@@ -48,13 +79,14 @@ def _serialize_event_card(ev: Event, *, guest: bool = False) -> EventCardOut:
                 has_repo = True
             if comment_count == 0 and isinstance(ri.raw_metrics_json.get("top_comments"), list):
                 comment_count = len(ri.raw_metrics_json["top_comments"])
+    clean_en, clean_zh = _best_clean_event_summaries(ev)
     return EventCardOut(
         id=ev.id,
         slug=ev.slug,
         title=ev.title,
         title_zh=ev.title_zh,
-        summary=ev.summary,
-        summary_zh=ev.summary_zh,
+        summary=clean_en,
+        summary_zh=clean_zh,
         category=ev.category,
         content_kind=ev.content_kind or "news",
         credibility_status=ev.credibility_status,
@@ -76,12 +108,14 @@ def _serialize_event_card(ev: Event, *, guest: bool = False) -> EventCardOut:
         source_names=source_names,
         discussion_count=comment_count,
         has_repo_intel=has_repo,
-        has_deep_article=bool(ev.deep_article_json or ev.deep_brief_json or ev.importance_score >= 55),
+        has_deep_article=bool(ev.deep_article_json or event_has_substantive_summary(ev)),
     )
 
 
 def _serialize_raw_item(ri: RawItem) -> RawItemOut:
     src = ri.source
+    clean_excerpt = clean_summary_text(ri.title, ri.excerpt)
+    clean_excerpt_zh = clean_summary_text(ri.title_zh or ri.title, ri.excerpt_zh) or None
     return RawItemOut(
         id=ri.id,
         source_id=ri.source_id,
@@ -91,8 +125,8 @@ def _serialize_raw_item(ri: RawItem) -> RawItemOut:
         canonical_url=ri.canonical_url,
         title=ri.title,
         title_zh=ri.title_zh,
-        excerpt=ri.excerpt,
-        excerpt_zh=ri.excerpt_zh,
+        excerpt=clean_excerpt,
+        excerpt_zh=clean_excerpt_zh,
         author=ri.author,
         language=ri.language,
         content_kind=ri.content_kind or "news",
@@ -184,11 +218,30 @@ def get_radar_overview(
         .all()
     )
 
-    diverse_top = _apply_source_diversity(list(window_events), max_per_source=2, head_window=5)
+    deduped_window = collapse_same_repo_releases(list(window_events))
+    ranked_window = sorted(
+        deduped_window,
+        key=lambda e: (
+            event_has_substantive_summary(e),
+            float(e.importance_score or 0.0),
+            ensure_utc(e.last_activity_at) or cutoff_window,
+        ),
+        reverse=True,
+    )
+    diverse_top = _apply_source_diversity(ranked_window, max_per_source=2, head_window=5)
     top_events = [_serialize_event_card(ev, guest=guest) for ev in diverse_top[:5]]
     top_ids = {ev.id for ev in top_events}
 
-    rising_sorted = sorted(window_events, key=lambda e: (e.heat_score, e.source_count, e.last_activity_at), reverse=True)
+    rising_sorted = sorted(
+        deduped_window,
+        key=lambda e: (
+            event_has_substantive_summary(e),
+            float(e.heat_score or 0.0),
+            e.source_count,
+            ensure_utc(e.last_activity_at) or cutoff_window,
+        ),
+        reverse=True,
+    )
     rising_diverse = _apply_source_diversity(rising_sorted, max_per_source=1, head_window=8)
     rising_candidates = [ev for ev in rising_diverse if ev.id not in top_ids][:3]
     if len(rising_candidates) < 3:
@@ -335,8 +388,8 @@ def list_events(
         and not bookmarked_only
     )
     if use_diversity:
-        pool = db.scalars(stmt.limit(max(limit * 3, 60))).all()
-        rows = _apply_source_diversity(list(pool), max_per_source=2, head_window=min(12, limit))[:limit]
+        pool = collapse_same_repo_releases(list(db.scalars(stmt.limit(max(limit * 3, 60))).all()))
+        rows = _apply_source_diversity(pool, max_per_source=2, head_window=min(12, limit))[:limit]
     else:
         rows = db.scalars(stmt.offset(offset).limit(limit)).all()
     return [_serialize_event_card(ev, guest=guest) for ev in rows]

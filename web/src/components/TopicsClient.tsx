@@ -4,8 +4,6 @@ import { useEffect, useMemo, useState } from "react";
 import { PageLink as Link } from "@/components/PageNavigation";
 import {
   ArrowRight,
-  BookOpen,
-  CalendarRange,
   Check,
   Compass,
   Flame,
@@ -16,7 +14,6 @@ import {
   Search,
   Sparkles,
   TrendingUp,
-  Zap,
 } from "lucide-react";
 import { apiFetch, CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
 import type { CuratedTrackSummary, TopicSparklinePoint, TopicsDirectoryResponse } from "@/lib/types";
@@ -162,32 +159,25 @@ export function TopicsClient({ initialData }: { initialData: TopicsDirectoryResp
       <section className="page-panel mobile-sheet p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <Compass size={20} className="text-accent-fg" />
-              <h1 className="section-title">AI 专题追踪</h1>
-              <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs font-semibold text-accent-fg">
-                {data?.tracks?.length || 6} 大赛道 · {data?.total_topics || 0} 个实体专题
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="section-title">专题</h1>
+              <div role="tablist" aria-label="专题视图" className="section-tabs bg-surface/70">
+                <span role="tab" aria-selected="true" className="inline-flex items-center gap-1.5 rounded-md bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent-fg">
+                  <Compass size={13} />
+                  专题追踪
+                </span>
+                <Link href="/graph" role="tab" aria-selected="false" className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-ink-2 hover:text-accent-fg">
+                  <Network size={13} />
+                  关系图谱
+                </Link>
+              </div>
+              <span className="text-xs tabular-nums text-ink-3">
+                {data?.tracks?.length || 6} 大赛道 · {data?.total_topics || 0} 个实体
               </span>
             </div>
             <p className="text-sm text-ink-2">
-              围绕核心 AI 赛道与重点实体持续沉淀时间线，自动串联官方事件、一手速递、五段式深度解读与开源项目。
+              按行业赛道与核心实体聚合长期时间线，方便连续追踪模型发布、工程进展与开源生态演进。
             </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
-            <Link
-              href="/digest?view=weekly"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-ink-2 hover:border-accent hover:text-accent-fg"
-            >
-              <CalendarRange size={14} />
-              主题 AI 周报
-            </Link>
-            <Link
-              href="/graph"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-ink-2 hover:border-accent hover:text-accent-fg"
-            >
-              <Network size={14} />
-              实体知识图谱
-            </Link>
           </div>
         </div>
 
@@ -259,7 +249,7 @@ export function TopicsClient({ initialData }: { initialData: TopicsDirectoryResp
       <section aria-label="核心行业赛道专题" className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-bold text-ink">六大核心行业赛道</h2>
-          <span className="text-xs text-ink-3">按近 7 天活跃度排序 · 自动关联速递、解读与开源</span>
+          <span className="text-xs text-ink-3">按近 7 天活跃度排序</span>
         </div>
 
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -327,21 +317,13 @@ export function TopicsClient({ initialData }: { initialData: TopicsDirectoryResp
                     <MiniSparkline points={track.sparkline || []} accent={track.accent} />
                   </div>
 
-                  {/* Multi-dimensional KPIs */}
+                  {/* Clean KPIs */}
                   <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] text-ink-2">
                     <span className="rounded bg-subtle px-2 py-0.5 tabular-nums">
                       事件 {track.event_count}
                     </span>
                     <span className="rounded bg-emerald-500/10 px-2 py-0.5 tabular-nums text-emerald-700 dark:text-emerald-300">
                       核实 {track.verified_count}
-                    </span>
-                    <span className="inline-flex items-center gap-0.5 rounded bg-subtle px-2 py-0.5 tabular-nums">
-                      <Zap size={10} className="text-accent-fg" />
-                      速递 {track.express_count}
-                    </span>
-                    <span className="inline-flex items-center gap-0.5 rounded bg-subtle px-2 py-0.5 tabular-nums">
-                      <BookOpen size={10} className="text-teal-600 dark:text-teal-400" />
-                      解读 {track.insight_count}
                     </span>
                     {track.repo_count > 0 && (
                       <span className="inline-flex items-center gap-0.5 rounded bg-subtle px-2 py-0.5 tabular-nums">
@@ -495,16 +477,6 @@ export function TopicsClient({ initialData }: { initialData: TopicsDirectoryResp
                             {Math.round(item.max_heat)}
                           </span>
                           <span className="tabular-nums">{item.event_count} 事件</span>
-                          {!!item.express_count && (
-                            <span className="tabular-nums text-accent-fg">
-                              {item.express_count} 速递
-                            </span>
-                          )}
-                          {!!item.insight_count && (
-                            <span className="tabular-nums text-teal-700 dark:text-teal-300">
-                              {item.insight_count} 解读
-                            </span>
-                          )}
                           <span className="ml-auto">{formatRelativeTime(item.latest_at)}</span>
                         </div>
                       </div>

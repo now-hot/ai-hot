@@ -17,6 +17,33 @@ logger = logging.getLogger("aihot.translator")
 _TRANSLATE_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
 _SEPARATOR = "\n<<<AIHOT_SEP>>>\n"
 _SEP_SPLIT_RE = re.compile(r"\s*<<<\s*AIHOT_SEP\s*>>>\s*", re.I)
+# Protect GitHub owner/repo identifiers and key AI brand/product terms from garbled machine translation
+_PROTECTED_TOKEN_RE = re.compile(
+    r"\b(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|Claude\s+Code|Claude\s+Desktop|Anthropic|OpenAI|DeepMind|"
+    r"DeepSeek|Qwen|llama\.cpp|vLLM|SGLang|Ollama|Unsloth|LangGraph|LangChain|Cursor|Codex|Cline|OpenHands|MCP)\b"
+)
+
+
+def _protect_terms(text: str) -> tuple[str, list[tuple[str, str]]]:
+    mapping: list[tuple[str, str]] = []
+
+    def _sub(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        # Skip numeric fractions like 12/17 or 24/7
+        if re.fullmatch(r"\d+/\d+", tok):
+            return tok
+        placeholder = f"ZXTERM{len(mapping)}XZ"
+        mapping.append((placeholder, tok))
+        return placeholder
+
+    return _PROTECTED_TOKEN_RE.sub(_sub, text), mapping
+
+
+def _restore_terms(text: str, mapping: list[tuple[str, str]]) -> str:
+    out = text
+    for placeholder, original in mapping:
+        out = re.sub(re.escape(placeholder), lambda _m, v=original: v, out, flags=re.I)
+    return out
 
 
 async def translate_texts_en_to_zh(
@@ -73,13 +100,14 @@ async def translate_texts_en_to_zh(
 
     async def _run_batch(client: httpx.AsyncClient, idxs: list[int]) -> None:
         async with sem:
-            joined = _SEPARATOR.join(texts[i].strip()[:720] for i in idxs)
+            protected_items = [_protect_terms(texts[i].strip()[:720]) for i in idxs]
+            joined = _SEPARATOR.join(p_txt for p_txt, _ in protected_items)
             try:
                 translated_joined = await _translate_one_str(client, joined)
                 parts = _SEP_SPLIT_RE.split(translated_joined)
                 if len(parts) == len(idxs):
-                    for idx, part in zip(idxs, parts):
-                        clean = part.strip()
+                    for idx, part, (_, mapping) in zip(idxs, parts, protected_items):
+                        clean = _restore_terms(part.strip(), mapping)
                         if clean:
                             results[idx] = clean
                     return
@@ -87,9 +115,10 @@ async def translate_texts_en_to_zh(
                 logger.debug("Batch translation fallback triggered: %s", exc)
 
             # Fallback per-item if separator was altered by translator
-            for idx in idxs:
+            for idx, (p_txt, mapping) in zip(idxs, protected_items):
                 try:
-                    results[idx] = await _translate_one_str(client, texts[idx].strip()[:720])
+                    raw_out = await _translate_one_str(client, p_txt)
+                    results[idx] = _restore_terms(raw_out, mapping)
                 except Exception:
                     pass
 

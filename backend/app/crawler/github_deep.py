@@ -9,7 +9,13 @@ from app.crawler.base import build_http_client
 from app.crawler.security import safe_http_get
 
 _BADGE_LINE_RE = re.compile(
-    r"^\s*(?:!\[[^\]]*\]\([^)]*\)|\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)|<img\b|<a\b[^>]*>\s*<img\b|<p\s+align=|<div\s+align=|</?(?:p|div|center|picture|source|br|hr)\b).*$",
+    r"^\s*(?:!\[[^\]]*\]\([^)]*\)|\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)|"
+    r"\[[^\]]+\]:\s*https?://|"
+    r"<img\b|<a\b[^>]*>\s*<img\b|<p\s+align=|<div\s+align=|</?(?:p|div|center|picture|source|br|hr)\b).*$",
+    re.I,
+)
+_JUNK_OVERVIEW_RE = re.compile(
+    r"(img\.shields\.io|PRs%20sort%3A|\[[^\]]+\]:\s*https?://|^v\d+\.\d+(?:\.\d+)?\s*/\s*\w+\s*/)",
     re.I,
 )
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
@@ -71,7 +77,12 @@ def parse_readme_markdown(md_text: str) -> dict[str, Any]:
             return
         cleaned = _strip_markdown(" ".join(para_buf))
         para_buf.clear()
-        if len(cleaned) >= 45 and not cleaned.lower().startswith(("license", "copyright", "table of contents", "english |")):
+        if (
+            len(cleaned) >= 45
+            and not _JUNK_OVERVIEW_RE.search(cleaned)
+            and cleaned.count(" / ") < 4
+            and not cleaned.lower().startswith(("license", "copyright", "table of contents", "english |"))
+        ):
             overview_paras.append(cleaned)
 
     for raw_line in lines[:240]:

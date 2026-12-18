@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
 import { usePathname } from "next/navigation";
 import {
-  Activity, ChartNoAxesColumn, ChevronDown, Compass, GitBranch, LogOut, MessageSquareText,
-  Network, Orbit, Plug, Radio, Search, Settings2, Sparkles,
+  Activity, ChartNoAxesColumn, ChevronDown, GitBranch, LogOut, MessageSquareText,
+  Orbit, Plug, Search, Settings2, Sparkles,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -14,32 +14,22 @@ import { PUBLIC_SITE } from "@/lib/api";
 const adminMode = process.env.NEXT_PUBLIC_ADMIN_MODE === "true";
 
 type NavItem =
-  | { id: string; label: string; links: { href: string; label: string; icon: typeof Radio }[]; href?: undefined; badge?: undefined }
+  | { id: string; label: string; links: { href: string; label: string; icon: typeof Orbit }[]; href?: undefined; badge?: undefined }
   | { href: string; label: string; badge?: string; id?: undefined; links?: undefined };
 
 const PRIMARY_NAV: NavItem[] = [
-  {
-    id: "intelligence", label: "情报",
-    links: [
-      { href: "/", label: "今日情报", icon: Radio },
-      { href: "/topics", label: "专题追踪", icon: Compass },
-      { href: "/discourse", label: "社区热议", icon: MessageSquareText },
-      { href: "/graph", label: "主题与图谱", icon: Network },
-    ],
-  },
+  { href: "/", label: "今日情报" },
   { href: "/express", label: "AI 速递", badge: "NEW" },
-  { href: "/digest", label: "AI 日报" },
-  { href: "/insights", label: "深度解读" },
+  { href: "/digest", label: "日报周报" },
+  { href: "/topics", label: "专题" },
   {
-    id: "rankings", label: "榜单",
+    id: "discover", label: "更多",
     links: [
+      { href: "/discourse", label: "社区热议", icon: MessageSquareText },
       { href: "/rankings", label: "AI 排行榜", icon: ChartNoAxesColumn },
       { href: "/repos", label: "开源热榜", icon: GitBranch },
+      { href: "/muse", label: "Muse 生态", icon: Orbit },
     ],
-  },
-  {
-    id: "ecosystem", label: "产品生态",
-    links: [{ href: "/muse", label: "Muse", icon: Orbit }],
   },
   { href: "/studio", label: "发帖工坊" },
 ];
@@ -52,9 +42,8 @@ export function Navbar() {
   const nav = useRef<HTMLDivElement>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const loginPage = adminMode && pathname === "/login";
-  const activeHref = destination.startsWith("/events/") ? "/"
-    : destination.startsWith("/insights/") ? "/insights"
-    : destination.startsWith("/topics/") || destination.startsWith("/entities/") ? "/topics"
+  const activeHref = destination.startsWith("/events/") || destination.startsWith("/insights") ? "/"
+    : destination.startsWith("/topics") || destination.startsWith("/entities/") || destination.startsWith("/graph") ? "/topics"
     : "/" + destination.split("/")[1];
   const openMobileGroup = PRIMARY_NAV.find(
     (entry): entry is Extract<NavItem, { id: string }> => Boolean(entry.links && entry.id === openGroup),

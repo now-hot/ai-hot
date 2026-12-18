@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.database import ensure_utc, utc_now
 from app.models import Event, EventItem, RawItem, Source
 from app.pipeline.classifier import MAJOR_ENTITIES, VENDOR_ENTITIES
+from app.pipeline.deep_reader import is_low_quality_summary
 
 STOPWORDS = {
     "the", "a", "an", "and", "or", "for", "of", "to", "in", "on", "with", "at", "by", "from",
@@ -278,8 +279,12 @@ def cluster_item_into_event(
             slug=make_event_slug(item.title),
             title=item.title,
             title_zh=item.title if item.language == "zh" else None,
-            summary=item.excerpt or item.title,
-            summary_zh=(item.excerpt or item.title) if item.language == "zh" else None,
+            summary="" if is_low_quality_summary(item.title, item.excerpt or "") else (item.excerpt or ""),
+            summary_zh=(
+                ("" if is_low_quality_summary(item.title, item.excerpt or "") else (item.excerpt or ""))
+                if item.language == "zh"
+                else None
+            ),
             category=item.category,
             content_kind=item.content_kind or source.content_kind or "news",
             credibility_status=resolve_credibility({source.credibility_tier or "media"}, 1),
@@ -362,11 +367,39 @@ def recompute_event_aggregates(db: Session, event: Event) -> Event:
         anchor = best_anchor[2]
         event.title = anchor.title
         event.primary_url = anchor.canonical_url
-        if anchor.excerpt and (not event.summary or len(anchor.excerpt) > len(event.summary)):
-            event.summary = anchor.excerpt
         if anchor.language == "zh" and not event.title_zh:
             event.title_zh = anchor.title
-            event.summary_zh = anchor.excerpt or anchor.title
+
+    # Choose the richest non-junk summary across ALL linked sources (so metadata_only official
+    # items automatically inherit substantive summaries from sibling DeepMind/media coverage)
+    best_summary_item: RawItem | None = None
+    best_summary_score = -1
+    for link in links:
+        ri = link.raw_item
+        if not ri:
+            continue
+        ex = (ri.excerpt or "").strip()
+        if is_low_quality_summary(event.title, ex):
+            continue
+        is_meta = bool((ri.raw_metrics_json or {}).get("metadata_only"))
+        sc = len(ex) + (0 if is_meta else 200) + (80 if (ri.content_kind or "news") == "news" else 0)
+        if sc > best_summary_score:
+            best_summary_score = sc
+            best_summary_item = ri
+
+    if best_summary_item is not None:
+        if is_low_quality_summary(event.title, event.summary or "") or len(best_summary_item.excerpt or "") > len(event.summary or "") + 20:
+            event.summary = best_summary_item.excerpt
+            if best_summary_item.excerpt_zh and not is_low_quality_summary(event.title_zh or event.title, best_summary_item.excerpt_zh):
+                event.summary_zh = best_summary_item.excerpt_zh
+            elif best_summary_item.language == "zh":
+                event.summary_zh = best_summary_item.excerpt
+            elif is_low_quality_summary(event.title_zh or event.title, event.summary_zh or ""):
+                event.summary_zh = None
+    elif is_low_quality_summary(event.title, event.summary or ""):
+        event.summary = ""
+        if is_low_quality_summary(event.title_zh or event.title, event.summary_zh or ""):
+            event.summary_zh = None
 
     distinct_sources = len(source_ids)
     event.source_count = distinct_sources

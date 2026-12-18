@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
 import {
   ArrowUpRight,
-  BookOpen,
   CheckCheck,
   Clock,
   Flame,
@@ -14,7 +13,6 @@ import {
   RefreshCw,
   Sparkles,
   Users,
-  Zap,
 } from "lucide-react";
 import { ADMIN_BASE, CREDIBILITY_META, apiFetch, formatRelativeTime } from "@/lib/api";
 import type { IntradayBriefItem, IntradayBriefResponse } from "@/lib/types";
@@ -254,9 +252,6 @@ export function IntradayBriefPanel({
             <span>
               分类速查 <strong className="text-ink">{brief.stats.quick_scan_count}</strong> 条
             </span>
-            <Link href="/insights" className="font-medium text-teal-700 hover:underline dark:text-teal-300">
-              深度解读 {brief.stats.deep_reads_count} 篇 ↗
-            </Link>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -327,10 +322,8 @@ export function IntradayBriefPanel({
                       </Link>
                     </h3>
 
-                    {item.summary ? (
+                    {item.summary && (
                       <p className="mt-2 text-sm leading-7 text-ink-2">{item.summary}</p>
-                    ) : (
-                      <p className="mt-2 text-xs leading-5 text-ink-3">本轮仅有标题，写稿前请补充原文。</p>
                     )}
 
                     {item.hard_signals.length > 0 && (
@@ -361,36 +354,16 @@ export function IntradayBriefPanel({
                     </dl>
                   </div>
 
-                  {/* Bidirectional Links: Express <-> Brief <-> Deep Read <-> Studio */}
+                  {/* Clean Source + Studio Footer */}
                   <footer className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <a
-                        href={item.primary_url || item.eventPath}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 font-medium text-ink-2 hover:text-accent-fg"
-                      >
-                        {item.source_name} 原文 <ArrowUpRight size={13} />
-                      </a>
-                      {item.express_post_id && (
-                        <Link
-                          href={`/express?post=${encodeURIComponent(item.express_post_id)}`}
-                          className="inline-flex items-center gap-1 font-medium text-accent-fg hover:underline"
-                        >
-                          <Zap size={12} />
-                          回看一手速递
-                        </Link>
-                      )}
-                      {item.has_deep_article && (
-                        <Link
-                          href={`/insights/${item.event_id}`}
-                          className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline dark:text-teal-300"
-                        >
-                          <BookOpen size={12} />
-                          深度解读长文
-                        </Link>
-                      )}
-                    </div>
+                    <a
+                      href={item.primary_url || item.eventPath}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 font-medium text-ink-2 hover:text-accent-fg"
+                    >
+                      {item.source_name} 原文 <ArrowUpRight size={13} />
+                    </a>
 
                     <button
                       type="button"
@@ -466,31 +439,19 @@ export function IntradayBriefPanel({
                               {it.title}
                             </Link>
                           </div>
-                          <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-ink-2">{it.summary || "本轮仅有标题"}</p>
+                          {it.summary && (
+                            <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-ink-2">{it.summary}</p>
+                          )}
                         </div>
 
                         <div className="flex shrink-0 items-center gap-2.5 text-xs">
-                          {it.express_post_id && (
-                            <Link
-                              href={`/express?post=${encodeURIComponent(it.express_post_id)}`}
-                              className="text-accent-fg hover:underline"
-                            >
-                              速递
-                            </Link>
-                          )}
-                          <Link
-                            href={`/insights/${it.event_id}`}
-                            className="text-teal-700 hover:underline dark:text-teal-300"
-                          >
-                            解读
-                          </Link>
                           <a
                             href={it.primary_url || it.eventPath}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-0.5 text-ink-3 hover:text-ink"
                           >
-                            出处 <ArrowUpRight size={12} />
+                            原文 <ArrowUpRight size={12} />
                           </a>
                         </div>
                       </div>
@@ -580,23 +541,11 @@ export function IntradayBriefPanel({
                               {it.title}
                             </Link>
                           </div>
-                          <p className="mt-1 line-clamp-2 text-xs leading-5 text-ink-2">{it.summary || "本轮仅有标题"}</p>
+                          {it.summary && (
+                            <p className="mt-1 line-clamp-2 text-xs leading-5 text-ink-2">{it.summary}</p>
+                          )}
                         </div>
                         <div className="flex shrink-0 items-center gap-2.5 text-xs">
-                          {it.express_post_id && (
-                            <Link
-                              href={`/express?post=${encodeURIComponent(it.express_post_id)}`}
-                              className="text-accent-fg hover:underline"
-                            >
-                              速递
-                            </Link>
-                          )}
-                          <Link
-                            href={`/insights/${it.event_id}`}
-                            className="text-teal-700 hover:underline dark:text-teal-300"
-                          >
-                            解读
-                          </Link>
                           <button
                             type="button"
                             disabled={loading}

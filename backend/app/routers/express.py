@@ -23,11 +23,12 @@ from app.crawler.security import UnsafeUrlError, validate_public_http_url
 from app.database import ensure_utc, get_db, utc_now
 from app.models import Event, ExpressPost, ExpressPropagation, MonitoredAccount
 from app.pipeline.classifier import extract_entities
+from app.pipeline.deep_reader import clean_summary_text, is_foreign_non_zh_en
 from app.pipeline.express_classifier import (
     EXPRESS_CATEGORY_LABELS,
     upsert_express_post_and_propagation,
 )
-from app.pipeline.intraday_brief import get_brief_selected_event_ids
+from app.pipeline.intraday_brief import event_has_substantive_summary, get_brief_selected_event_ids
 from app.routers.admin_auth import guest_access
 from app.schemas import (
     AccountRecommendationCreate,
@@ -112,6 +113,56 @@ def _matches_query(post: ExpressPost, needle: str) -> bool:
     return False
 
 
+_MEDIA_BLOG_NOISE_HANDLES = frozenset({"thedecoder_ai", "techcrunch", "theverge", "venturebeat"})
+_GH_REPO_URL_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", re.I)
+
+
+def _post_github_repo_key(post: ExpressPost) -> str:
+    if post.platform != "github":
+        return ""
+    m = _GH_REPO_URL_RE.search(post.canonical_url or "")
+    if m:
+        return m.group(1).lower()
+    return f"gh:{post.author_handle.lower()}"
+
+
+def _filter_and_dedupe_express_window(
+    posts: list[ExpressPost],
+    events_by_id: dict[str, Event],
+    *,
+    allow_raw: bool = False,
+) -> list[ExpressPost]:
+    """Strip media-blog spam, foreign noise, bare title-only official stubs, and repeated daily GitHub builds."""
+    if allow_raw:
+        return posts
+    cleaned: list[ExpressPost] = []
+    seen_gh_day: set[tuple[str, str]] = set()
+    for p in posts:
+        if p.platform == "blog" and p.author_handle.lower() in _MEDIA_BLOG_NOISE_HANDLES:
+            continue
+        if is_foreign_non_zh_en(p.original_text) and (p.language or "").lower() not in ("zh", "en"):
+            continue
+        # Hide bare single-line title-only official/blog stubs unless linked Event has substantive summary
+        if p.platform in ("official", "blog") and p.raw_item_id:
+            orig_lines = [ln.strip() for ln in (p.original_text or "").splitlines() if ln.strip()]
+            zh_lines = [ln.strip() for ln in (p.translated_text or "").splitlines() if ln.strip()]
+            has_body = len(orig_lines) >= 2 or len(zh_lines) >= 2 or len((p.original_text or "").strip()) >= 110
+            if not has_body:
+                ev = events_by_id.get(p.event_id) if p.event_id else None
+                if not (ev and event_has_substantive_summary(ev)):
+                    continue
+        # Collapse duplicate daily GitHub builds from the same repo (keep newest first since posts are DESC)
+        gh_key = _post_github_repo_key(p)
+        if gh_key:
+            ts = ensure_utc(p.published_at)
+            day_str = ts.astimezone(CST).date().isoformat() if ts else "na"
+            if (gh_key, day_str) in seen_gh_day:
+                continue
+            seen_gh_day.add((gh_key, day_str))
+        cleaned.append(p)
+    return cleaned
+
+
 def _serialize_express_post(
     post: ExpressPost,
     *,
@@ -121,7 +172,24 @@ def _serialize_express_post(
 ) -> dict[str, Any]:
     ev = events_by_id.get(post.event_id) if post.event_id else None
     in_brief = bool(post.event_id and post.event_id in brief_event_ids)
-    has_deep = bool(ev and (ev.deep_article_json or ev.deep_brief_json or ev.importance_score >= 55))
+    has_deep = bool(ev and (ev.deep_article_json or event_has_substantive_summary(ev)))
+
+    # If an official/github post has a single-line title only, dynamically attach linked Event's clean summary
+    orig_text = post.original_text or ""
+    trans_text = post.translated_text or orig_text
+    if ev and post.platform in ("official", "blog", "github") and "\n" not in trans_text.strip():
+        ev_sum_zh = clean_summary_text(trans_text, ev.summary_zh)
+        if not ev_sum_zh and isinstance(ev.deep_brief_json, dict):
+            for para in ev.deep_brief_json.get("detailed_paragraphs_zh") or []:
+                cand = clean_summary_text(trans_text, str(para or ""))
+                if cand:
+                    ev_sum_zh = cand[:320]
+                    break
+        if ev_sum_zh:
+            trans_text = f"{trans_text.strip()}\n\n{ev_sum_zh}"
+        ev_sum_en = clean_summary_text(orig_text, ev.summary)
+        if ev_sum_en and "\n" not in orig_text.strip():
+            orig_text = f"{orig_text.strip()}\n\n{ev_sum_en}"
 
     propagations_out: list[dict[str, Any]] = []
     seen_handles: set[str] = set()
@@ -164,12 +232,12 @@ def _serialize_express_post(
         "author_org": post.author_org,
         "author_avatar": post.author_avatar,
         "is_official": post.is_official,
-        "original_text": post.original_text,
-        "translated_text": post.translated_text or post.original_text,
+        "original_text": orig_text,
+        "translated_text": trans_text,
         "has_distinct_original": bool(
-            post.translated_text
-            and post.original_text
-            and post.translated_text.strip() != post.original_text.strip()
+            trans_text
+            and orig_text
+            and trans_text.strip() != orig_text.strip()
         ),
         "language": post.language,
         "translation_status": post.translation_status,
@@ -295,6 +363,12 @@ def list_express_posts(
     if linked_eids:
         for ev in db.scalars(select(Event).where(Event.id.in_(linked_eids))).all():
             events_by_id[ev.id] = ev
+
+    window_posts = _filter_and_dedupe_express_window(
+        list(window_posts),
+        events_by_id,
+        allow_raw=bool(post_id.strip()),
+    )
 
     ai_count = sum(1 for p in window_posts if p.is_ai_relevant)
     non_ai_count = len(window_posts) - ai_count

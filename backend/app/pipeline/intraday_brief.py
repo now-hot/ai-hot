@@ -10,9 +10,53 @@ from sqlalchemy.orm import Session, load_only, selectinload
 
 from app.database import ensure_utc, utc_now
 from app.models import DailyBriefSnapshot, DailyEdition, Event, EventItem, ExpressPost, RawItem
-from app.pipeline.deep_reader import extract_hard_signals
+from app.pipeline.deep_reader import clean_summary_text, extract_hard_signals, is_low_quality_summary
 from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS
 from app.pipeline.editorial import selection_reason
+
+_REPO_TITLE_PREFIX_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s+")
+
+
+def _event_repo_key(ev: Event) -> str:
+    """Return canonical lowercase repo slug when an Event is a GitHub release/build update."""
+    brief = ev.deep_brief_json if isinstance(ev.deep_brief_json, dict) else {}
+    repo_intel = brief.get("repo_intel") if isinstance(brief.get("repo_intel"), dict) else {}
+    if repo_intel.get("repo"):
+        return str(repo_intel["repo"]).strip().lower()
+    if ev.primary_url and "github.com/" in ev.primary_url.lower() and "/releases/" in ev.primary_url.lower():
+        parts = ev.primary_url.split("github.com/", 1)[1].split("/")
+        if len(parts) >= 2:
+            return f"{parts[0]}/{parts[1]}".lower()
+    m = _REPO_TITLE_PREFIX_RE.match(ev.title or "")
+    if m:
+        return m.group(1).lower()
+    return ""
+
+
+def collapse_same_repo_releases(events: list[Event]) -> list[Event]:
+    """Keep at most 1 highest-ranked/latest release per GitHub repository so build spam never floods briefs."""
+    seen_repos: set[str] = set()
+    out: list[Event] = []
+    for ev in events:
+        rk = _event_repo_key(ev)
+        if rk:
+            if rk in seen_repos:
+                continue
+            seen_repos.add(rk)
+        out.append(ev)
+    return out
+
+
+def event_has_substantive_summary(ev: Event) -> bool:
+    title = ev.title_zh or ev.title or ""
+    brief = ev.deep_brief_json if isinstance(ev.deep_brief_json, dict) else {}
+    paras = [p for p in (brief.get("detailed_paragraphs_zh") or []) if isinstance(p, str) and not is_low_quality_summary(title, p)]
+    if paras:
+        return True
+    ai = ev.ai_analysis_json if isinstance(ev.ai_analysis_json, dict) else {}
+    if not is_low_quality_summary(title, str(ai.get("one_liner_zh") or "")):
+        return True
+    return not is_low_quality_summary(title, ev.summary_zh or ev.summary or "")
 
 CST = timezone(timedelta(hours=8))
 _LOW_SIGNAL_NOISE_RE = re.compile(
@@ -123,16 +167,24 @@ def _serialize_brief_event(
                 break
 
     exp = express_by_event.get(ev.id)
-    summary_zh = (
-        ai.get("one_liner_zh")
-        or (ev.summary_zh or "").strip()
-        or (brief.get("one_liner_zh") or "").strip()
-        or (ev.summary or "").strip()
-    )[:280]
+    ev_title = (ev.title_zh or ev.title).strip()
+    paras_zh = [p.strip() for p in (brief.get("detailed_paragraphs_zh") or []) if isinstance(p, str) and p.strip()]
+    summary_candidates = [
+        str(ai.get("one_liner_zh") or ""),
+        paras_zh[0] if paras_zh else "",
+        str(ev.summary_zh or ""),
+        str(ev.summary or ""),
+    ]
+    summary_zh = ""
+    for cand in summary_candidates:
+        cleaned = clean_summary_text(ev_title, cand)
+        if cleaned:
+            summary_zh = cleaned[:280]
+            break
 
     return {
         "event_id": ev.id,
-        "title": (ev.title_zh or ev.title).strip(),
+        "title": ev_title,
         "original_title": ev.title,
         "summary": summary_zh,
         "category": ev.category,
@@ -173,9 +225,14 @@ def _round_selection(
                 Event.id,
                 Event.title,
                 Event.title_zh,
+                Event.summary,
+                Event.summary_zh,
+                Event.primary_url,
                 Event.category,
                 Event.credibility_status,
                 Event.entities_json,
+                Event.deep_brief_json,
+                Event.ai_analysis_json,
                 Event.importance_score,
                 Event.heat_score,
             )
@@ -183,22 +240,24 @@ def _round_selection(
         )
         .order_by(Event.importance_score.desc(), Event.heat_score.desc(), Event.last_activity_at.desc(), Event.id)
     )
-    events = db.scalars(query.where(Event.last_activity_at >= start).limit(100)).all()
+    events = db.scalars(query.where(Event.last_activity_at >= start).limit(120)).all()
     if not events and live:
-        events = db.scalars(query.where(Event.last_activity_at >= end - timedelta(hours=48)).limit(80)).all()
+        events = db.scalars(query.where(Event.last_activity_at >= end - timedelta(hours=48)).limit(100)).all()
 
     events = [
         e for e in events if not _LOW_SIGNAL_NOISE_RE.search(f"{e.title} {e.title_zh or ''}")
     ]
     events.sort(
         key=lambda e: (
+            event_has_substantive_summary(e),
             e.credibility_status in _VERIFIED_CREDIBILITY,
+            not bool(_event_repo_key(e)),
             float(e.importance_score or 0.0),
             float(e.heat_score or 0.0),
         ),
         reverse=True,
     )
-    events = events[:80]
+    events = collapse_same_repo_releases(events)[:80]
 
     headlines = list(events[:3])
     remaining = events[3:]

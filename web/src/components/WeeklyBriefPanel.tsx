@@ -5,7 +5,6 @@ import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation
 import {
   ArrowRight,
   ArrowUpRight,
-  BookOpen,
   CalendarRange,
   Check,
   ChevronLeft,
@@ -341,22 +340,6 @@ export function WeeklyBriefPanel({
                   </div>
 
                   <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-line pt-2.5 text-xs">
-                    <Link
-                      href={`/insights/${item.event_id}`}
-                      className="inline-flex items-center gap-1 font-medium text-teal-700 hover:underline dark:text-teal-300"
-                    >
-                      <BookOpen size={12} />
-                      深度解读
-                    </Link>
-                    {item.express_post_id && (
-                      <Link
-                        href={`/express?post=${encodeURIComponent(item.express_post_id)}`}
-                        className="inline-flex items-center gap-1 text-accent-fg hover:underline"
-                      >
-                        <Zap size={12} />
-                        对应速递
-                      </Link>
-                    )}
                     <button
                       type="button"
                       onClick={() => sendToStudio([item], item.title)}
@@ -461,12 +444,6 @@ export function WeeklyBriefPanel({
                           {item.source_name} · {formatRelativeTime(item.published_at)}
                         </span>
                         <div className="ml-auto flex shrink-0 items-center gap-2.5 text-xs">
-                          <Link
-                            href={`/insights/${item.event_id}`}
-                            className="text-teal-700 hover:underline dark:text-teal-300"
-                          >
-                            解读
-                          </Link>
                           {item.primary_url && (
                             <a
                               href={item.primary_url}
@@ -491,89 +468,43 @@ export function WeeklyBriefPanel({
         </section>
       )}
 
-      {/* Layer 3: Top Express + Deep Insights */}
-      {(weekly.top_express.length > 0 || weekly.deep_insights.length > 0) && (
-        <section className="grid gap-5 lg:grid-cols-2">
-          {/* Top Express */}
-          <div className="rounded-xl border border-line bg-surface p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
-                <Zap size={15} className="text-accent-fg" />
-                三、本周热传一手速递
-              </h2>
-              <Link href="/express" className="text-xs font-medium text-accent-fg hover:underline">
-                全部速递 →
-              </Link>
-            </div>
-            <div className="divide-y divide-line">
-              {weekly.top_express.length === 0 ? (
-                <p className="py-8 text-center text-xs text-ink-3">本周暂无速递记录</p>
-              ) : (
-                weekly.top_express.slice(0, 6).map((ep) => (
-                  <article key={ep.id} className="py-2.5 [overflow-wrap:anywhere]">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
-                      <span className="font-semibold text-ink">{ep.author_name}</span>
-                      <span>@{ep.author_handle}</span>
-                      <span className="rounded bg-subtle px-1.5 py-0.5 text-ink-2">{ep.express_category_label}</span>
-                      {ep.repost_accounts_count > 0 && (
-                        <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-300">
-                          <Repeat2 size={11} />
-                          {ep.repost_accounts_count} 转发
-                        </span>
-                      )}
-                      <span className="ml-auto">{formatRelativeTime(ep.published_at)}</span>
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-xs leading-5 text-ink-2">
-                      {ep.translated_text}
-                    </p>
-                    <div className="mt-1.5 flex items-center gap-3 text-[11px]">
-                      <Link href={`/express?post=${encodeURIComponent(ep.id)}`} className="text-accent-fg hover:underline">
-                        定位速递
-                      </Link>
-                      <a href={ep.canonical_url} target="_blank" rel="noreferrer" className="ml-auto inline-flex items-center gap-0.5 text-ink-3 hover:text-accent-fg">
-                        原帖<ArrowUpRight size={11} />
-                      </a>
-                    </div>
-                  </article>
-                ))
-              )}
-            </div>
+      {/* Layer 3: Top Express (single clean full-width grid, no duplicate insights column) */}
+      {weekly.top_express.length > 0 && (
+        <section aria-label="本周热传一手速递" className="rounded-xl border border-line bg-surface p-4 sm:p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+              <Zap size={15} className="text-accent-fg" />
+              三、本周热传一手速递
+            </h2>
+            <Link href="/express" className="text-xs font-medium text-accent-fg hover:underline">
+              全部速递 →
+            </Link>
           </div>
-
-          {/* Deep Insights */}
-          <div className="rounded-xl border border-line bg-surface p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
-                <BookOpen size={15} className="text-teal-600 dark:text-teal-400" />
-                四、本周精选深度解读
-              </h2>
-              <Link href="/insights" className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-300">
-                全部解读 →
-              </Link>
-            </div>
-            <div className="divide-y divide-line">
-              {weekly.deep_insights.length === 0 ? (
-                <p className="py-8 text-center text-xs text-ink-3">本周暂无深度解读</p>
-              ) : (
-                weekly.deep_insights.map((ins) => (
-                  <article key={ins.event_id} className="py-2.5">
-                    <div className="flex items-center gap-2 text-[11px] text-ink-3">
-                      <span>{ins.credibility_label}</span>
-                      <span>·</span>
-                      <span>{ins.category_label}</span>
-                      <span className="ml-auto">约 {ins.reading_minutes} 分钟</span>
-                    </div>
-                    <Link
-                      href={`/insights/${ins.event_id}`}
-                      className="mt-1 block text-sm font-semibold leading-5 text-ink hover:text-accent-fg"
-                    >
-                      {ins.title}
-                    </Link>
-                    <p className="mt-1 line-clamp-2 text-xs leading-5 text-ink-2">{ins.subtitle}</p>
-                  </article>
-                ))
-              )}
-            </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {weekly.top_express.slice(0, 6).map((ep) => (
+              <article key={ep.id} className="rounded-lg border border-line bg-subtle/40 p-3 [overflow-wrap:anywhere]">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
+                  <span className="font-semibold text-ink">{ep.author_name}</span>
+                  <span>@{ep.author_handle}</span>
+                  <span className="rounded bg-surface px-1.5 py-0.5 text-ink-2">{ep.express_category_label}</span>
+                  {ep.repost_accounts_count > 0 && (
+                    <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-300">
+                      <Repeat2 size={11} />
+                      {ep.repost_accounts_count} 转发
+                    </span>
+                  )}
+                  <span className="ml-auto">{formatRelativeTime(ep.published_at)}</span>
+                </div>
+                <p className="mt-1.5 line-clamp-3 text-xs leading-5 text-ink-2">
+                  {ep.translated_text}
+                </p>
+                <div className="mt-2 flex items-center justify-end gap-3 text-[11px]">
+                  <a href={ep.canonical_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-ink-3 hover:text-accent-fg">
+                    看原帖<ArrowUpRight size={11} />
+                  </a>
+                </div>
+              </article>
+            ))}
           </div>
         </section>
       )}
@@ -582,7 +513,7 @@ export function WeeklyBriefPanel({
       {weekly.quick_scan.length > 0 && (
         <section aria-label="本周其余要闻速查" className="rounded-xl border border-line bg-surface p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
-            <h2 className="text-sm font-bold text-ink">五、本周分类速查</h2>
+            <h2 className="text-sm font-bold text-ink">四、本周分类速查</h2>
             <div className="flex flex-wrap gap-1.5 text-xs">
               <button
                 type="button"

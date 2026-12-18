@@ -231,8 +231,8 @@ def test_express_brief_insights_three_stage_linkage_and_qa(client, db_session):
     detail = r_ins.json()
     assert detail["in_daily_brief"] is True
     article = detail["article"]
-    assert len(article["sections"]) == 5
-    assert len(article["toc"]) == 5
+    assert len(article["sections"]) >= 2
+    assert len(article["toc"]) == len(article["sections"])
     assert len(article["express_refs"]) >= 1
     assert "42%" in article["markdown"]
 

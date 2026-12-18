@@ -16,7 +16,12 @@ from app.ai.provider import (
 from app.database import ensure_utc, utc_now
 from app.models import Event, EventItem, ExpressPost, RawItem
 from app.pipeline.clustering import find_related_discussions
-from app.pipeline.deep_reader import extract_hard_signals
+from app.pipeline.deep_reader import (
+    clean_summary_text,
+    extract_hard_signals,
+    is_foreign_non_zh_en,
+    is_low_quality_summary,
+)
 from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS
 
 DEEP_ARTICLE_SYSTEM_PROMPT = """你是一位兼具工程深度与商业视野的头部科技长文主笔（对标严肃深度科技专栏）。
@@ -111,10 +116,20 @@ def build_zero_key_deep_article(
     if not key_numbers:
         key_numbers = extract_hard_signals(f"{event.title} {event.summary}", limit=6)
 
+    clean_sum_zh = clean_summary_text(title, event.summary_zh or "")
+    clean_sum_en = clean_summary_text(event.title, event.summary or "")
+    paras_zh = [
+        p.strip()
+        for p in (brief.get("detailed_paragraphs_zh") or [])
+        if isinstance(p, str) and p.strip() and not is_low_quality_summary(title, p) and not is_foreign_non_zh_en(p)
+    ]
+
     subtitle = (
-        ai.get("one_liner_zh")
-        or brief.get("core_value_zh")
-        or f"围绕 {ent_str} 的 {cat_label} 进展（当前核验级别：{cred_label}，共追踪 {event.source_count} 个独立信源）。"
+        clean_summary_text(title, str(ai.get("one_liner_zh") or ""))
+        or (paras_zh[0][:140] if paras_zh else "")
+        or clean_sum_zh[:140]
+        or clean_sum_en[:140]
+        or f"{ent_str} · {cat_label}（{cred_label}，{event.source_count} 个来源）"
     ).strip()
 
     # Collect verified sources
@@ -156,68 +171,78 @@ def build_zero_key_deep_article(
         for ep in linked_express
     ]
 
-    # Section 1: Core Facts & Key Changes
-    paras_zh = [p.strip() for p in (brief.get("detailed_paragraphs_zh") or []) if isinstance(p, str) and p.strip()]
-    takeaways = [t.strip() for t in (ai.get("verified_facts") or brief.get("key_takeaways_zh") or []) if isinstance(t, str) and t.strip()]
+    # Section 1: Core Facts & Key Changes (strictly grounded prose — zero filler)
+    takeaways = [
+        t.strip()
+        for t in (ai.get("verified_facts") or brief.get("key_takeaways_zh") or [])
+        if isinstance(t, str) and t.strip() and not is_low_quality_summary(title, t)
+    ]
     sec1_blocks: list[str] = []
     if paras_zh:
-        sec1_blocks.extend(paras_zh[:3])
-    elif event.summary_zh or event.summary:
-        sec1_blocks.append((event.summary_zh or event.summary).strip())
+        sec1_blocks.extend(paras_zh[:4])
+    elif clean_sum_zh or clean_sum_en:
+        sec1_blocks.append(clean_sum_zh or clean_sum_en)
     if takeaways:
         sec1_blocks.append("\n".join(f"- {t}" for t in takeaways[:5]))
     if ai.get("core_change") and ai["core_change"] not in " ".join(sec1_blocks):
-        sec1_blocks.append(f"**实质变化提炼**：{ai['core_change']}")
-    sec1_body = "\n\n".join(sec1_blocks) or (event.summary_zh or event.summary or title)
+        sec1_blocks.append(f"**实质变化**：{ai['core_change']}")
+    sec1_body = "\n\n".join(sec1_blocks)
 
     # Section 2: First-Hand Dispatches & Source Timeline
     sec2_lines: list[str] = []
-    if express_refs:
-        sec2_lines.append("在监测账号一手速递流中，该事件的关键原始动态如下：")
-        for ep in express_refs[:4]:
+    substantive_express = [
+        ep for ep in express_refs[:4] if not is_low_quality_summary(title, ep["text_zh"])
+    ]
+    if substantive_express:
+        sec2_lines.append("关联一手速递动态：")
+        for ep in substantive_express:
             badge = "官方账号" if ep["is_official"] else ep["author_role"]
             prop_note = f"（另有 {ep['repost_accounts_count']} 位监测账号转发）" if ep["repost_accounts_count"] > 0 else ""
             sec2_lines.append(
                 f"- **{ep['author_name']} (@{ep['author_handle']} · {badge})**{prop_note}：{ep['text_zh'][:280]}"
             )
     if sources:
-        sec2_lines.append("按原始发布时间排列的多源报道脉络：")
+        sec2_lines.append("原始报道与出处时间线：")
         for s in sources[:6]:
             ts = s["published_at"][:16].replace("T", " ")
             sec2_lines.append(f"- `{ts} UTC` · **{s['source_name']}**（{s['role']}）：[{s['label']}]({s['url']})")
-    if len(paras_zh) > 3:
-        sec2_lines.extend(paras_zh[3:5])
-    sec2_body = "\n\n".join(sec2_lines) or f"当前收录自核心出处：{event.primary_url}"
+    if len(paras_zh) > 4:
+        sec2_lines.extend(paras_zh[4:6])
+    sec2_body = "\n\n".join(sec2_lines)
 
-    # Section 3: Technical Architecture & Industry Context
+    # Section 3: Open-Source Repo Intel or AI Impact Analysis (ONLY when real data exists; NO canned filler!)
     sec3_blocks: list[str] = []
     if repo and repo.get("repo"):
         stars_str = f"（GitHub 累计 `{int(repo['stars']):,}` Stars）" if repo.get("stars") else ""
         sec3_blocks.append(
             f"关联开源仓库 `{repo['repo']}`{stars_str}：{repo.get('about_zh') or repo.get('about') or ''}"
         )
-        if repo.get("readme_overview_zh") or repo.get("readme_overview"):
-            sec3_blocks.append(str(repo.get("readme_overview_zh") or repo.get("readme_overview")))
-        feats = repo.get("feature_highlights_zh") or repo.get("feature_highlights") or []
+        overview_txt = str(repo.get("readme_overview_zh") or repo.get("readme_overview") or "").strip()
+        if overview_txt and not is_low_quality_summary(title, overview_txt):
+            sec3_blocks.append(overview_txt)
+        feats = [f for f in (repo.get("feature_highlights_zh") or repo.get("feature_highlights") or []) if not is_low_quality_summary(title, str(f))]
         if feats:
             sec3_blocks.append("仓库核心工程特性：\n" + "\n".join(f"- {f}" for f in feats[:5]))
     if ai.get("industry_impact"):
         sec3_blocks.append(f"**行业格局影响**：{ai['industry_impact']}")
     if ai.get("developer_impact"):
         sec3_blocks.append(f"**开发者落地影响**：{ai['developer_impact']}")
-    if brief.get("tech_implication_zh") and not ai.get("developer_impact"):
-        sec3_blocks.append(str(brief["tech_implication_zh"]))
-    if brief.get("industry_reflection_zh") and not ai.get("industry_impact"):
-        sec3_blocks.append(str(brief["industry_reflection_zh"]))
-    sec3_body = "\n\n".join(b for b in sec3_blocks if b.strip()) or f"该进展涉及 {ent_str} 在 {cat_label} 方向的技术与产品布局，建议结合官方文档核对具体接口与适用条件。"
+    sec3_body = "\n\n".join(b for b in sec3_blocks if b.strip())
 
-    # Section 4: Community Reactions & Multi-Stance Debate
-    opinions = list(brief.get("opinion_synthesis") or [])
+    # Section 4: Community Reactions & Multi-Stance Debate (ZH/EN substantive comments only)
+    opinions = [
+        op
+        for op in (brief.get("opinion_synthesis") or [])
+        if isinstance(op, dict)
+        and str(op.get("quote_zh") or "").strip()
+        and not is_foreign_non_zh_en(str(op.get("quote_zh") or ""))
+        and not is_low_quality_summary(title, str(op.get("quote_zh") or ""))
+    ]
     if not opinions:
         related_disc = find_related_discussions(db, event, limit=4)
         for d in related_disc:
-            txt = (d.excerpt_zh or d.excerpt or d.title_zh or d.title).strip()
-            if txt:
+            txt = (d.excerpt_zh or d.excerpt or "").strip()
+            if txt and not is_foreign_non_zh_en(txt) and not is_low_quality_summary(d.title_zh or d.title, txt):
                 opinions.append(
                     {
                         "author": d.author or (d.source.name if d.source else "社区作者"),
@@ -228,36 +253,35 @@ def build_zero_key_deep_article(
                     }
                 )
     sec4_blocks: list[str] = []
-    if opinions:
-        for op in opinions[:6]:
-            author = str(op.get("author") or "开发者").lstrip("@")
-            plat = str(op.get("platform") or op.get("source") or "社区")
-            stance = str(op.get("stance") or "社区观点")
-            q_zh = str(op.get("quote_zh") or "").strip()
-            if q_zh:
-                sec4_blocks.append(f"> **[{stance}] {plat} @{author}**：「{q_zh}」")
+    for op in opinions[:6]:
+        author = str(op.get("author") or "开发者").lstrip("@")
+        plat = str(op.get("platform") or op.get("source") or "社区")
+        stance = str(op.get("stance") or "社区观点")
+        q_zh = str(op.get("quote_zh") or "").strip()
+        if q_zh:
+            sec4_blocks.append(f"> **[{stance}] {plat} @{author}**：「{q_zh}」")
     if ai.get("alternative_perspectives"):
         sec4_blocks.append("补充反方与审慎视角：\n" + "\n".join(f"- {p}" for p in ai["alternative_perspectives"]))
-    sec4_body = "\n\n".join(sec4_blocks) or "当前该事件以一手发布与报道为主，社区长线实测反馈仍在持续汇集中。"
+    sec4_body = "\n\n".join(sec4_blocks)
 
-    # Section 5: Caveats, Boundaries & Next Signals to Watch
+    # Section 5: Caveats & Watch Next (ONLY when AI-authored omissions/watch_next exist — zero canned boilerplate)
     sec5_blocks: list[str] = []
     if ai.get("omissions"):
         sec5_blocks.append("当前材料中需要注意的前提与限制：\n" + "\n".join(f"- {o}" for o in ai["omissions"]))
-    elif brief.get("risks_and_limits_zh"):
-        sec5_blocks.append(str(brief["risks_and_limits_zh"]))
-    watch_txt = ai.get("watch_next") or brief.get("watch_next_zh")
-    if watch_txt:
-        sec5_blocks.append(f"**后续跟踪重点**：{watch_txt}")
-    sec5_body = "\n\n".join(sec5_blocks) or "建议在引入生产环境前核验官方文档、配额计费细则与真实任务评测表现。"
+    if ai.get("watch_next"):
+        sec5_blocks.append(f"**后续跟踪重点**：{ai['watch_next']}")
+    sec5_body = "\n\n".join(sec5_blocks)
 
-    sections = [
-        {"id": "sec-1", "heading": "核心变化与关键事实", "body_md": sec1_body},
-        {"id": "sec-2", "heading": "一手速递与原始脉络", "body_md": sec2_body},
-        {"id": "sec-3", "heading": "技术路径与行业深层逻辑", "body_md": sec3_body},
-        {"id": "sec-4", "heading": "一线开发者与社区交锋", "body_md": sec4_body},
-        {"id": "sec-5", "heading": "落地边界与后续观察指标", "body_md": sec5_body},
+    raw_sections = [
+        {"id": "sec-1", "heading": "核心事实与原文要点", "body_md": sec1_body},
+        {"id": "sec-2", "heading": "多源报道与出处脉络", "body_md": sec2_body},
+        {"id": "sec-3", "heading": "技术与项目拆解", "body_md": sec3_body},
+        {"id": "sec-4", "heading": "社区实测与讨论", "body_md": sec4_body},
+        {"id": "sec-5", "heading": "限制条件与后续观察", "body_md": sec5_body},
     ]
+    sections = [s for s in raw_sections if s["body_md"].strip()]
+    if not sections:
+        sections = [{"id": "sec-1", "heading": "原始出处摘要", "body_md": f"当前事件仅收录原始出处链接：{event.primary_url}"}]
 
     full_md = _assemble_article_markdown(title, subtitle, sections, key_numbers, sources, express_refs)
     char_count = len(full_md)

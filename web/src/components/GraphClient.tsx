@@ -8,9 +8,9 @@ import {
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
+  Compass,
   Flame,
   Focus,
-  LayoutGrid,
   Maximize2,
   Minimize2,
   Minus,
@@ -129,7 +129,7 @@ function layout(nodes: Entity[], edges: KnowledgeGraphResponse["edges"], width: 
 const windows = [[48, "48 小时"], [168, "7 天"], [720, "30 天"]] as const;
 
 export function GraphClient({ initialData }: { initialData: KnowledgeGraphResponse }) {
-  const [mode, setMode] = useState<ViewMode>("topics");
+  const [mode, setMode] = useState<ViewMode>("graph");
   const [topicsData, setTopicsData] = useState<TopicsResponse | null>(null);
   const [topicsLoading, setTopicsLoading] = useState(true);
   const [topicsError, setTopicsError] = useState(false);
@@ -181,6 +181,7 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
   }
 
   useEffect(() => {
+    if (mode !== "topics") return;
     const controller = new AbortController();
     setTopicsLoading(true);
     setTopicsError(false);
@@ -198,7 +199,7 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
     }
     void loadTopics();
     return () => controller.abort();
-  }, [topicsRetry]);
+  }, [mode, topicsRetry]);
 
   useEffect(() => () => { request.current?.abort(); }, []);
 
@@ -343,22 +344,21 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
     >
       <div className="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <h1 className="section-title">主题与图谱</h1>
-          <div role="tablist" aria-label="视图模式" className="section-tabs shrink-0 bg-surface/70">
-            <button
-              type="button"
+          <h1 className="section-title">专题</h1>
+          <div role="tablist" aria-label="专题视图" className="section-tabs shrink-0 bg-surface/70">
+            <Link
+              href="/topics"
               role="tab"
-              aria-selected={mode === "topics"}
-              onClick={() => { setExpanded(false); setMode("topics"); }}
-              className="aria-selected:bg-accent-soft aria-selected:font-semibold aria-selected:text-accent-fg"
+              aria-selected={false}
+              className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-ink-2 hover:text-accent-fg"
             >
-              <LayoutGrid size={13} />
-              主题广场
-            </button>
+              <Compass size={13} />
+              专题追踪
+            </Link>
             <button
               type="button"
               role="tab"
-              aria-selected={mode === "graph"}
+              aria-selected={true}
               onClick={() => setMode("graph")}
               className="aria-selected:bg-accent-soft aria-selected:font-semibold aria-selected:text-accent-fg"
             >
@@ -367,19 +367,8 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
             </button>
           </div>
           <span className="text-xs tabular-nums text-ink-3">
-            {mode === "topics"
-              ? topicsData
-                ? `近 ${topicsData.window_days} 天 · ${topicsData.total_topics} 个活跃主题 · ${topicsData.groups.length} 大分类`
-                : "近 30 天 AI 行业主题与实体聚合"
-              : `${data.nodes.length} 个实体 · ${data.summary.total_edges} 条关联 · ${data.summary.events_scanned} 起事件`}
+            {`${data.nodes.length} 个实体 · ${data.summary.total_edges} 条关联 · ${data.summary.events_scanned} 起事件`}
           </span>
-          <Link
-            href="/topics"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-accent/30 bg-accent-soft px-2.5 text-xs font-semibold text-accent-fg hover:brightness-95"
-          >
-            六大行业赛道专题追踪
-            <ArrowUpRight size={13} />
-          </Link>
         </div>
 
         {mode === "topics" ? (
