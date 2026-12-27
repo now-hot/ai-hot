@@ -27,6 +27,7 @@ from app.pipeline.deep_reader import clean_summary_text, is_foreign_non_zh_en
 from app.pipeline.express_classifier import (
     EXPRESS_CATEGORY_LABELS,
     upsert_express_post_and_propagation,
+    viral_verdict,
 )
 from app.pipeline.intraday_brief import event_has_substantive_summary, get_brief_selected_event_ids
 from app.routers.admin_auth import guest_access
@@ -223,6 +224,15 @@ def _serialize_express_post(
         and p["account_handle"].lower() != (post.author_handle or "").lower()
     ]
     card_id = f"{post.id}:{forced_actor.id}" if forced_actor else post.id
+    viral, viral_reason = viral_verdict(
+        platform=post.platform,
+        author_role=post.author_role,
+        is_official=bool(post.is_official),
+        express_category=post.express_category,
+        metrics=dict(post.metrics_json or {}),
+        repost_accounts_count=len(reposters),
+        published_at=post.published_at,
+    )
 
     return {
         "id": card_id,
@@ -273,6 +283,8 @@ def _serialize_express_post(
         "event_title": (ev.title_zh or ev.title) if ev else None,
         "event_credibility": ev.credibility_status if ev else None,
         "in_daily_brief": in_brief,
+        "is_viral": viral,
+        "viral_reason": viral_reason,
         "has_deep_article": has_deep,
         "published_at": ensure_utc(post.published_at),
         "first_seen_at": ensure_utc(post.first_seen_at),

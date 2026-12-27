@@ -210,6 +210,64 @@ def compute_express_scores(
     return importance, velocity
 
 
+def viral_verdict(
+    *,
+    platform: str,
+    author_role: str,
+    is_official: bool,
+    express_category: str,
+    metrics: dict[str, Any],
+    repost_accounts_count: int,
+    published_at: datetime,
+    now: datetime | None = None,
+) -> tuple[bool, str]:
+    """Display-time check for a high-engagement post. Never used to drop data at ingest.
+
+    Base bar by role: English accounts 500 likes or 50k views, Chinese creators 100 likes,
+    official launch/model posts 200 likes. Fresh posts get a lower bar so a post can show up
+    while it is still climbing; the bar returns to full after 24 hours.
+    """
+    if platform not in ("x", "bluesky"):
+        # Releases and blog posts from official sources carry no like counts.
+        return (bool(is_official), "官方发布" if is_official else "")
+    ref_now = ensure_utc(now) or utc_now()
+    pub = ensure_utc(published_at) or ref_now
+    age_h = max(0.0, (ref_now - pub).total_seconds() / 3600.0)
+
+    likes = int(metrics.get("likes") or 0)
+    views = int(metrics.get("views") or 0)
+
+    if author_role == "cn_creator":
+        base_likes, base_views = 100, 20000
+    elif is_official and express_category in ("product_launch", "new_model"):
+        base_likes, base_views = 200, 50000
+    else:
+        base_likes, base_views = 500, 50000
+    if platform == "bluesky":
+        base_likes, base_views = max(20, base_likes // 5), 10**12
+
+    if age_h < 1:
+        scale = 0.2
+    elif age_h < 3:
+        scale = 0.4
+    elif age_h < 6:
+        scale = 0.6
+    elif age_h < 24:
+        scale = 0.8
+    else:
+        scale = 1.0
+    need_likes = max(1, int(base_likes * scale))
+    need_views = int(base_views * scale)
+
+    if likes >= need_likes:
+        return True, f"{likes} 赞"
+    if views >= need_views:
+        return True, f"{views} 浏览"
+    if repost_accounts_count >= 2:
+        return True, f"{repost_accounts_count} 个监测账号转发"
+    return False, ""
+
+
 def match_express_to_event(
     db: Session,
     *,

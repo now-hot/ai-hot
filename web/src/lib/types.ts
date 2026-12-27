@@ -737,6 +737,8 @@ export interface ExpressPostItem {
   event_title: string | null;
   event_credibility: string | null;
   in_daily_brief: boolean;
+  is_viral?: boolean;
+  viral_reason?: string;
   has_deep_article: boolean;
   published_at: string;
   first_seen_at: string;

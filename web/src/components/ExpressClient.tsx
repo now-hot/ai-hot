@@ -556,6 +556,7 @@ export function ExpressClient({
   const [mergeReposts, setMergeReposts] = useState(true);
   const [briefOnly, setBriefOnly] = useState(false);
   const [officialOnly, setOfficialOnly] = useState(false);
+  const [viralOnly, setViralOnly] = useState(true);
   const [watching, setWatching] = useState(true);
   const [groupMode, setGroupMode] = useState<"time" | "category" | "none">("time");
 
@@ -689,7 +690,7 @@ export function ExpressClient({
   // Reset visible batch size when filters change
   useEffect(() => {
     setVisibleCount(PAGE_BATCH);
-  }, [role, onlyFollowed, category, authorFilter, inputValue, aiOnly, briefOnly, officialOnly, sort]);
+  }, [role, onlyFollowed, category, authorFilter, inputValue, aiOnly, briefOnly, officialOnly, viralOnly, sort]);
 
   // In-browser instant filtering & dynamic facet counts (mirrors xiaohu.ai client-side day filtering!)
   const followSet = useMemo(() => new Set(follows.map((f) => f.toLowerCase())), [follows]);
@@ -702,6 +703,7 @@ export function ExpressClient({
       if (aiOnly && !p.is_ai_relevant) return false;
       if (officialOnly && !p.is_official) return false;
       if (briefOnly && !p.in_daily_brief) return false;
+      if (viralOnly && !p.is_viral) return false;
       if (onlyFollowed) {
         const hitAuthor = followSet.has(p.author_handle.toLowerCase());
         const hitProp = p.propagations.some((pr) => followSet.has(pr.account_handle.toLowerCase()));
@@ -715,7 +717,7 @@ export function ExpressClient({
       if (q && !matchesPostQuery(p, q)) return false;
       return true;
     });
-  }, [allLoadedPosts, aiOnly, officialOnly, briefOnly, onlyFollowed, followSet, authorFilter, inputValue]);
+  }, [allLoadedPosts, aiOnly, officialOnly, briefOnly, viralOnly, onlyFollowed, followSet, authorFilter, inputValue]);
 
   const liveRoleCounts = useMemo(() => {
     const counts: Record<string, number> = { all: baseFiltered.length };
@@ -1446,6 +1448,15 @@ export function ExpressClient({
                 className="accent-accent"
               />
               只看官方账号
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5" title="高互动帖子：英文账号约 500 赞或 5 万浏览，中文创作者约 100 赞；新帖门槛更低">
+              <input
+                type="checkbox"
+                checked={viralOnly}
+                onChange={(e) => setViralOnly(e.target.checked)}
+                className="accent-accent"
+              />
+              只看爆款 ({allLoadedPosts.filter((p) => p.is_viral).length} / {allLoadedPosts.length})
             </label>
 
             {authorFilter && (
