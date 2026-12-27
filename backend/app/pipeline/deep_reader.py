@@ -192,6 +192,25 @@ async def fetch_full_article_paragraphs(url: str, *, max_paragraphs: int = 5) ->
     if not url:
         return {"ok": False, "paragraphs": [], "hard_signals": []}
     host = urlsplit(url).netloc.lower()
+    if host in {"x.com", "www.x.com", "twitter.com", "www.twitter.com", "fxtwitter.com", "vxtwitter.com"}:
+        from app.config import settings
+        from app.crawler.express_collector import extract_x_status_id, fetch_x_fxtwitter_thread
+
+        if settings.x_fxtwitter_enabled and extract_x_status_id(url):
+            try:
+                thread = await fetch_x_fxtwitter_thread(url, max_segments=max(1, max_paragraphs))
+                if thread and thread.get("paragraphs"):
+                    paras = [
+                        re.sub(r"\s+", " ", p).strip()[:680]
+                        for p in thread["paragraphs"]
+                        if (p or "").strip()
+                    ][:max_paragraphs]
+                    signals = extract_hard_signals(" ".join(paras))
+                    return {"ok": bool(paras), "paragraphs": paras, "hard_signals": signals}
+            except Exception:
+                return {"ok": False, "paragraphs": [], "hard_signals": []}
+        return {"ok": False, "paragraphs": [], "hard_signals": []}
+
     if host in _SKIP_ARTICLE_HOSTS or url.lower().endswith(".pdf"):
         return {"ok": False, "paragraphs": [], "hard_signals": []}
 

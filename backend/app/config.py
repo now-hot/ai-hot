@@ -85,9 +85,15 @@ class Settings(BaseSettings):
     # connector above is configured, unless X_FXTWITTER_FORCE=true.
     x_fxtwitter_enabled: bool = True
     x_fxtwitter_force: bool = False
-    x_fxtwitter_max_accounts_per_cycle: int = 60
+    x_fxtwitter_max_accounts_per_cycle: int = 25
     x_fxtwitter_base_url: str = "https://api.fxtwitter.com"
     x_fxtwitter_fallback_base_url: str = ""
+    # Polite pacing between FxTwitter requests to avoid burst throttling / IP bans
+    x_fxtwitter_request_interval_seconds: float = 0.6
+    # Fallback to /2/profile/{handle}/statuses?with_replies=1 on timeout or HTTP 500
+    x_fxtwitter_with_replies_fallback: bool = True
+    # Max X posts per express cycle enriched with full thread/media via /2/thread/{id}
+    x_fxtwitter_thread_enrich_limit: int = 5
 
     # Editorial & digest quota balancing defaults (configurable per deployment)
     quota_max_per_source: int = 3

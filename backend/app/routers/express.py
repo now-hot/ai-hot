@@ -18,7 +18,13 @@ from app.ai.provider import (
     load_ai_config,
     record_ai_usage,
 )
-from app.crawler.express_collector import run_express_collection_cycle, sync_raw_items_into_express
+from app.config import settings
+from app.crawler.express_collector import (
+    extract_x_status_id,
+    fetch_x_fxtwitter_thread,
+    run_express_collection_cycle,
+    sync_raw_items_into_express,
+)
 from app.crawler.security import UnsafeUrlError, validate_public_http_url
 from app.database import ensure_utc, get_db, utc_now
 from app.models import Event, ExpressPost, ExpressPropagation, MonitoredAccount
@@ -26,6 +32,7 @@ from app.pipeline.classifier import extract_entities
 from app.pipeline.deep_reader import clean_summary_text, is_foreign_non_zh_en
 from app.pipeline.express_classifier import (
     EXPRESS_CATEGORY_LABELS,
+    translate_pending_express_posts,
     upsert_express_post_and_propagation,
     viral_verdict,
 )
@@ -55,6 +62,13 @@ class ExpressAskRequest(BaseModel):
     role: str = Field(default="all", max_length=32)
     category: str = Field(default="", max_length=32)
     use_ai: bool = True
+
+
+class ExpressFetchUrlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    url: str = Field(..., min_length=15, max_length=512)
+    translate: bool = True
 
 
 def _resolve_window_utc(date_param: str, now_utc: datetime) -> tuple[datetime, datetime, str]:
@@ -917,6 +931,76 @@ async def trigger_express_fetch(db: Session = Depends(get_db)):
     _ensure_express_bootstrapped(db)
     stats = await run_express_collection_cycle(db, poll_remote=True, translate=True)
     return {"ok": True, **stats}
+
+
+@router.post("/fetch-url")
+async def fetch_and_ingest_x_url(payload: ExpressFetchUrlRequest, db: Session = Depends(get_db)):
+    """Fetch a single public X post or author thread via FxTwitter /2/thread/{id} and ingest into AI Express."""
+    if not settings.x_fxtwitter_enabled:
+        raise HTTPException(status_code=503, detail="FxTwitter 连接器当前已禁用（X_FXTWITTER_ENABLED=false）")
+    post_id = extract_x_status_id(payload.url)
+    if not post_id:
+        raise HTTPException(status_code=422, detail="请提供有效的 X 推文链接或推文数字 ID")
+
+    data = await fetch_x_fxtwitter_thread(post_id)
+    if data is None:
+        raise HTTPException(status_code=502, detail="无法从 FxTwitter 读取该推文（可能不存在、私密或上游暂时不可用）")
+
+    _ensure_express_bootstrapped(db)
+    accounts = db.scalars(select(MonitoredAccount).where(MonitoredAccount.status == "active")).all()
+    by_handle = {a.handle.lower(): a for a in accounts}
+    for a in accounts:
+        if a.x_handle:
+            by_handle[a.x_handle.lower()] = a
+
+    orig_h = data["author_handle"]
+    orig_acct = by_handle.get(orig_h.lower())
+    merged_metrics = {**data["metrics"], "fx_thread_enriched": True}
+
+    post, created = upsert_express_post_and_propagation(
+        db,
+        platform="x",
+        external_post_id=data["post_id"],
+        canonical_url=data["canonical_url"],
+        original_text=data["text"],
+        author_handle=orig_acct.handle if orig_acct else orig_h,
+        author_name=orig_acct.display_name if orig_acct else data["author_name"],
+        author_role=orig_acct.role if orig_acct else "blogger",
+        author_org=orig_acct.organization if orig_acct else "",
+        author_avatar=data["author_avatar"] or (orig_acct.avatar_url if orig_acct else ""),
+        is_official=bool(orig_acct.is_official) if orig_acct else False,
+        primary_account=orig_acct,
+        acting_account=orig_acct,
+        action_type="post",
+        acted_at=data["published_at"],
+        media=data["media"],
+        quoted_post=data["quoted_post"],
+        metrics=merged_metrics,
+        published_at=data["published_at"],
+    )
+    db.commit()
+
+    if payload.translate and settings.enable_free_translation and post.translated_text is None:
+        await translate_pending_express_posts(db, limit=5)
+        db.refresh(post)
+
+    return {
+        "ok": True,
+        "created": created,
+        "thread_count": data["thread_count"],
+        "post": {
+            "id": post.id,
+            "external_post_id": post.external_post_id,
+            "canonical_url": post.canonical_url,
+            "author_handle": post.author_handle,
+            "author_name": post.author_name,
+            "original_text": post.original_text,
+            "translated_text": post.translated_text,
+            "media": list(post.media_json or []),
+            "metrics": dict(post.metrics_json or {}),
+            "published_at": ensure_utc(post.published_at),
+        },
+    }
 
 
 @router.post("/ingest")
