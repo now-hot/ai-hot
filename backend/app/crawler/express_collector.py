@@ -3,29 +3,219 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
 import feedparser
 from bs4 import BeautifulSoup
+from dateutil import parser as date_parser
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
 from app.crawler.base import build_http_client, parse_datetime_utc
-from app.crawler.security import safe_http_get
+from app.crawler.security import UnsafeUrlError, safe_http_get
 from app.crawler.social import BSKY_PUBLIC_HOST
 from app.database import ensure_utc, utc_now
-from app.models import Event, EventItem, ExpressPost, MonitoredAccount, RawItem
+from app.models import Event, EventItem, ExpressPost, MonitoredAccount, RawItem, SystemSetting
 from app.pipeline.deep_reader import clean_summary_text, is_foreign_non_zh_en
 from app.pipeline.express_classifier import (
+    backlink_orphan_express_posts,
     translate_pending_express_posts,
     upsert_express_post_and_propagation,
 )
 from app.pipeline.extractor import clean_html_to_excerpt
 
 logger = logging.getLogger("aihot.express")
+
+_CONNECTOR_HEALTH_KEY = "connector_health:express"
+_last_heavy_x_cycle: datetime | None = None
+_bsky_last_polled_at: dict[str, datetime] = {}
+_rsshub_last_polled_at: dict[str, datetime] = {}
+_fx_last_polled_at: dict[str, datetime] = {}
+_fx_fail_streak: dict[str, int] = {}
+_fx_backoff_until: dict[str, datetime] = {}
+_fx_runtime_stats: dict[str, Any] = {
+    "last_cycle_at": None,
+    "last_duration_ms": 0,
+    "last_polled": 0,
+    "last_new_posts": 0,
+    "last_failed": 0,
+    "consecutive_degraded_cycles": 0,
+    "last_circuit_break_at": None,
+    "active_base_url": None,
+}
+
+_FX_PERMANENT_STATUS = frozenset({400, 404, 410})
+_FX_CIRCUIT_BREAKER_THRESHOLD = 5
+_FX_MAX_POST_AGE_DAYS = 7
+_FX_STALE_MINUTES = 8
+
+
+def _parse_iso_dt(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return ensure_utc(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            return ensure_utc(datetime.fromisoformat(value.strip()))
+        except ValueError:
+            return None
+    return None
+
+
+def _get_acct_connector_ts(
+    acct: MonitoredAccount,
+    conn: str,
+    mem: dict[str, datetime],
+    key: str,
+) -> datetime | None:
+    if acct.last_fetched_at is None:
+        return None
+    if key in mem:
+        return ensure_utc(mem[key])
+    cstate = acct.connector_state_json if isinstance(acct.connector_state_json, dict) else {}
+    sub = cstate.get(conn) if isinstance(cstate.get(conn), dict) else {}
+    return _parse_iso_dt(sub.get("last_polled_at"))
+
+
+def _set_acct_connector_state(acct: MonitoredAccount, conn: str, patch: dict[str, Any]) -> None:
+    cstate = dict(acct.connector_state_json) if isinstance(acct.connector_state_json, dict) else {}
+    sub = dict(cstate.get(conn)) if isinstance(cstate.get(conn), dict) else {}
+    for k, v in patch.items():
+        if v is None:
+            sub.pop(k, None)
+        elif isinstance(v, datetime):
+            sub[k] = ensure_utc(v).isoformat()
+        else:
+            sub[k] = v
+    cstate[conn] = sub
+    acct.connector_state_json = cstate
+
+
+def _get_acct_fx_backoff(acct: MonitoredAccount, fx_key: str) -> tuple[int, datetime | None]:
+    if fx_key in _fx_backoff_until or fx_key in _fx_fail_streak:
+        return int(_fx_fail_streak.get(fx_key, 0)), _fx_backoff_until.get(fx_key)
+    cstate = acct.connector_state_json if isinstance(acct.connector_state_json, dict) else {}
+    sub = cstate.get("fx") if isinstance(cstate.get("fx"), dict) else {}
+    return int(sub.get("fail_streak") or 0), _parse_iso_dt(sub.get("backoff_until"))
+
+
+def _load_express_health_store(db: Session | None) -> dict[str, Any]:
+    if db is None:
+        return {}
+    try:
+        row = db.get(SystemSetting, _CONNECTOR_HEALTH_KEY)
+        if row and isinstance(row.value_json, dict):
+            return dict(row.value_json)
+    except Exception:
+        return {}
+    return {}
+
+
+def _save_express_health_store(db: Session, section: str, data: dict[str, Any]) -> None:
+    row = db.get(SystemSetting, _CONNECTOR_HEALTH_KEY)
+    payload = dict(row.value_json) if (row and isinstance(row.value_json, dict)) else {}
+    clean: dict[str, Any] = {}
+    for k, v in data.items():
+        clean[k] = ensure_utc(v).isoformat() if isinstance(v, datetime) else v
+    payload[section] = clean
+    payload["updated_at"] = utc_now().isoformat()
+    if row is None:
+        db.add(SystemSetting(key=_CONNECTOR_HEALTH_KEY, value_json=payload))
+    else:
+        row.value_json = payload
+
+
+def reset_express_poll_state() -> None:
+    """Reset in-memory per-connector poll timestamps and backoff state."""
+    global _last_heavy_x_cycle
+    _last_heavy_x_cycle = None
+    _bsky_last_polled_at.clear()
+    _rsshub_last_polled_at.clear()
+    _fx_last_polled_at.clear()
+    _fx_fail_streak.clear()
+    _fx_backoff_until.clear()
+    _fx_runtime_stats.update(
+        {
+            "last_cycle_at": None,
+            "last_duration_ms": 0,
+            "last_polled": 0,
+            "last_new_posts": 0,
+            "last_failed": 0,
+            "consecutive_degraded_cycles": 0,
+            "last_circuit_break_at": None,
+            "active_base_url": None,
+        }
+    )
+
+
+def get_fxtwitter_health(db: Session | None = None) -> dict[str, Any]:
+    """Return DB-backed runtime health summary for the free fxtwitter X connector.
+
+    Reading from SystemSetting allows separate api and worker containers to share
+    live connector telemetry and detect a stale/stalled worker automatically.
+    """
+    paid_configured = bool(
+        settings.x_bearer_token.get_secret_value().strip()
+        or (settings.x_provider_base_url or "").strip()
+    )
+    yielding = paid_configured and not settings.x_fxtwitter_force
+    now = utc_now()
+
+    store = _load_express_health_store(db)
+    stored_fx = store.get("x_fxtwitter") if isinstance(store.get("x_fxtwitter"), dict) else None
+
+    if stored_fx is not None:
+        last_cycle = _parse_iso_dt(stored_fx.get("last_cycle_at"))
+        last_break = _parse_iso_dt(stored_fx.get("last_circuit_break_at"))
+        last_polled = int(stored_fx.get("last_polled") or 0)
+        last_new = int(stored_fx.get("last_new_posts") or 0)
+        last_failed = int(stored_fx.get("last_failed") or 0)
+        last_duration_ms = int(stored_fx.get("last_duration_ms") or 0)
+        degraded_cycles = int(stored_fx.get("consecutive_degraded_cycles") or 0)
+        backed_off = int(stored_fx.get("backed_off_handles") or 0)
+        active_base_url = stored_fx.get("active_base_url") or settings.x_fxtwitter_base_url
+    else:
+        last_cycle = _parse_iso_dt(_fx_runtime_stats.get("last_cycle_at"))
+        last_break = _parse_iso_dt(_fx_runtime_stats.get("last_circuit_break_at"))
+        last_polled = int(_fx_runtime_stats.get("last_polled") or 0)
+        last_new = int(_fx_runtime_stats.get("last_new_posts") or 0)
+        last_failed = int(_fx_runtime_stats.get("last_failed") or 0)
+        last_duration_ms = int(_fx_runtime_stats.get("last_duration_ms") or 0)
+        degraded_cycles = int(_fx_runtime_stats.get("consecutive_degraded_cycles") or 0)
+        backed_off = sum(1 for ts in _fx_backoff_until.values() if ts > now)
+        active_base_url = _fx_runtime_stats.get("active_base_url") or settings.x_fxtwitter_base_url
+
+    if not settings.x_fxtwitter_enabled:
+        status = "disabled"
+    elif yielding:
+        status = "yielding"
+    elif degraded_cycles >= 3:
+        status = "degraded"
+    elif last_cycle is None:
+        status = "idle"
+    elif (now - last_cycle) > timedelta(minutes=_FX_STALE_MINUTES):
+        status = "stale"
+    else:
+        status = "healthy"
+
+    return {
+        "status": status,
+        "enabled": settings.x_fxtwitter_enabled,
+        "yielding_to_paid": yielding,
+        "active_base_url": active_base_url,
+        "last_cycle_at": last_cycle.isoformat() if last_cycle else None,
+        "last_duration_ms": last_duration_ms,
+        "last_polled": last_polled,
+        "last_new_posts": last_new,
+        "last_failed": last_failed,
+        "consecutive_degraded_cycles": degraded_cycles,
+        "backed_off_handles": backed_off,
+        "last_circuit_break_at": last_break.isoformat() if last_break else None,
+    }
+
 
 _X_STATUS_RE = re.compile(
     r"https?://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15}|i)/status/([0-9]{15,20})",
@@ -180,6 +370,9 @@ async def fetch_bsky_monitored_accounts(
     propagations = 0
 
     for acct, feed_rows, err in results:
+        bsky_key = acct.id or acct.bsky_actor.lower()
+        _bsky_last_polled_at[bsky_key] = now
+        _set_acct_connector_state(acct, "bsky", {"last_polled_at": now})
         acct.last_fetched_at = now
         if err or not feed_rows:
             continue
@@ -239,13 +432,13 @@ async def fetch_bsky_monitored_accounts(
                 original_text=full_text,
                 author_handle=orig_acct.handle if orig_acct else orig_handle,
                 author_name=orig_acct.display_name if orig_acct else str(author_obj.get("displayName") or orig_handle),
-                author_role=orig_acct.role if orig_acct else acct.role,
+                author_role=orig_acct.role if orig_acct else "blogger",
                 author_org=orig_acct.organization if orig_acct else "",
                 author_avatar=avatar,
                 is_official=bool(orig_acct.is_official) if orig_acct else False,
                 primary_account=orig_acct,
                 acting_account=acct,
-                action_type="repost" if is_repost else ("quote" if quoted_post else "post"),
+                action_type="repost" if is_repost else "post",
                 acted_at=acted_at or pub_ts,
                 media=media,
                 quoted_post=quoted_post,
@@ -400,13 +593,13 @@ async def fetch_x_official_accounts(
                     original_text=text,
                     author_handle=orig_acct.handle if orig_acct else orig_handle,
                     author_name=orig_acct.display_name if orig_acct else str(target_user.get("name") or orig_handle),
-                    author_role=orig_acct.role if orig_acct else (acting_acct.role if acting_acct else "blogger"),
+                    author_role=orig_acct.role if orig_acct else "blogger",
                     author_org=orig_acct.organization if orig_acct else "",
                     author_avatar=str(target_user.get("profile_image_url") or ""),
                     is_official=bool(orig_acct.is_official) if orig_acct else False,
                     primary_account=orig_acct,
                     acting_account=acting_acct,
-                    action_type="repost" if rt_ref else ("quote" if quoted_post else "post"),
+                    action_type="repost" if rt_ref else "post",
                     acted_at=act_ts,
                     action_url=f"https://x.com/{actor_handle}/status/{tw['id']}" if actor_handle else "",
                     media=media_items,
@@ -435,15 +628,14 @@ async def fetch_x_rsshub_accounts(
         return {"accounts_polled": 0, "new_posts": 0}
 
     now = utc_now()
-    due = [
-        a for a in accounts
-        if a.x_handle
-        and a.status == "active"
-        and (
-            a.last_fetched_at is None
-            or now - (ensure_utc(a.last_fetched_at) or now) >= timedelta(minutes=max(10, a.poll_interval_minutes))
-        )
-    ]
+    due = []
+    for a in accounts:
+        if not a.x_handle or a.status != "active":
+            continue
+        rss_key = a.id or a.x_handle.lower()
+        last_rss = _get_acct_connector_ts(a, "rsshub", _rsshub_last_polled_at, rss_key)
+        if last_rss is None or now - last_rss >= timedelta(minutes=max(10, a.poll_interval_minutes)):
+            due.append(a)
     due.sort(key=lambda a: a.priority, reverse=True)
     targets = due[:max_accounts]
     if not targets:
@@ -454,6 +646,9 @@ async def fetch_x_rsshub_accounts(
 
     async with build_http_client({"Accept": "application/rss+xml, application/xml, */*"}, timeout_seconds=15.0) as client:
         for acct in targets:
+            rss_key = acct.id or acct.x_handle.lower()
+            _rsshub_last_polled_at[rss_key] = now
+            _set_acct_connector_state(acct, "rsshub", {"last_polled_at": now})
             acct.last_fetched_at = now
             feed_url = f"{base_url}/twitter/user/{quote(acct.x_handle)}"
             try:
@@ -515,6 +710,470 @@ async def fetch_x_rsshub_accounts(
 
     db.commit()
     return {"accounts_polled": len(targets), "new_posts": new_posts}
+
+
+def _fx_interval_minutes(acct: MonitoredAccount) -> int:
+    """Tiered polling: high-priority accounts near-real-time, rest relaxed.
+
+    With ~30 high-priority (2m), ~74 mid-priority (5m), and ~2 low-priority (15m)
+    accounts, steady-state demand is ~30 req/min (~60 accounts per 2-min cycle),
+    well below fxtwitter's documented 1000 req/min/IP limit.
+    """
+    if acct.priority >= 94:
+        return 2
+    if acct.priority >= 86:
+        return 5
+    return 15
+
+
+def _fx_due_sort_key(acct: MonitoredAccount, last_fx: datetime | None, now: datetime) -> tuple[float, int]:
+    """Order due accounts by overdue ratio (bucketed) then priority to prevent starving lower tiers."""
+    if last_fx is None:
+        return (10.0, acct.priority)
+    interval_sec = _fx_interval_minutes(acct) * 60.0
+    overdue_ratio = (now - (ensure_utc(last_fx) or now)).total_seconds() / interval_sec
+    return (round(overdue_ratio * 2) / 2.0, acct.priority)
+
+
+def _fx_published_at(post: dict[str, Any], post_id: str, now: datetime) -> datetime:
+    """Resolve post timestamp with genuine Snowflake fallback when created_timestamp is missing/invalid."""
+    raw_ts = post.get("created_timestamp")
+    if isinstance(raw_ts, (int, float)) and raw_ts > 0:
+        return parse_datetime_utc(raw_ts)
+    if isinstance(raw_ts, str) and raw_ts.strip():
+        clean = raw_ts.strip()
+        if clean.isdigit():
+            return parse_datetime_utc(int(clean))
+        try:
+            return parse_datetime_utc(date_parser.parse(clean))
+        except Exception:
+            pass
+    return _snowflake_to_utc(post_id) or now
+
+
+def _fx_media(post: dict[str, Any]) -> list[dict[str, Any]]:
+    media: list[dict[str, Any]] = []
+    raw = post.get("media") or {}
+    if not isinstance(raw, dict):
+        return media
+    for photo in raw.get("photos") or []:
+        if isinstance(photo, dict) and photo.get("url"):
+            media.append({
+                "type": "image",
+                "url": str(photo["url"])[:640],
+                "preview_url": str(photo["url"])[:640],
+            })
+    for video in raw.get("videos") or []:
+        if isinstance(video, dict) and (video.get("url") or video.get("thumbnail_url")):
+            media.append({
+                "type": "video",
+                "url": str(video.get("url") or video.get("thumbnail_url"))[:640],
+                "preview_url": str(video.get("thumbnail_url") or "")[:640],
+            })
+    return media[:4]
+
+
+def _fx_quoted(post: dict[str, Any]) -> dict[str, Any] | None:
+    quoted = post.get("quote") or post.get("quoted_post")
+    if not isinstance(quoted, dict):
+        return None
+    q_author = quoted.get("author") or {}
+    q_handle = str(q_author.get("screen_name") or "").strip()
+    q_text = str(quoted.get("text") or "").strip()
+    if not q_handle or not q_text:
+        return None
+    return {
+        "author_handle": q_handle,
+        "author_name": str(q_author.get("name") or q_handle),
+        "text": q_text[:600],
+        "url": str(quoted.get("url") or f"https://x.com/{q_handle}/status/{quoted.get('id', '')}"),
+    }
+
+
+async def fetch_x_fxtwitter_accounts(
+    db: Session,
+    accounts: list[MonitoredAccount],
+    *,
+    recent_events: list[Event] | None = None,
+    max_accounts: int | None = None,
+) -> dict[str, int]:
+    """Free X timeline connector via FxEmbed/fxtwitter (no key, no login).
+
+    Polls monitored accounts' public timelines in priority tiers, ingests recent
+    originals, quotes (cross-linking monitored quoted posts), and monitored-to-
+    monitored repost propagations without polluting feeds with unmonitored retweets.
+    Persists per-account timestamps/backoffs and connector health in DB so separate
+    api/worker containers stay in sync across restarts, and supports automatic
+    failover to a self-hosted FxEmbed Cloudflare Worker via X_FXTWITTER_FALLBACK_BASE_URL.
+    """
+    if not settings.x_fxtwitter_enabled:
+        return {"accounts_polled": 0, "new_posts": 0, "failed": 0}
+    paid_configured = bool(
+        settings.x_bearer_token.get_secret_value().strip()
+        or (settings.x_provider_base_url or "").strip()
+    )
+    if paid_configured and not settings.x_fxtwitter_force:
+        return {"accounts_polled": 0, "new_posts": 0, "failed": 0}
+
+    base_urls: list[str] = []
+    for raw_base in (settings.x_fxtwitter_base_url, settings.x_fxtwitter_fallback_base_url):
+        clean_base = (raw_base or "").strip().rstrip("/")
+        if clean_base and clean_base not in base_urls:
+            base_urls.append(clean_base)
+    if not base_urls:
+        base_urls = ["https://api.fxtwitter.com"]
+
+    cap = max_accounts or settings.x_fxtwitter_max_accounts_per_cycle
+    now = utc_now()
+    cutoff = now - timedelta(days=_FX_MAX_POST_AGE_DAYS)
+    due_pairs: list[tuple[MonitoredAccount, datetime | None]] = []
+    for a in accounts:
+        raw_handle = (a.x_handle or "").strip().lstrip("@")
+        if not raw_handle or a.status != "active":
+            continue
+        fx_key = a.id or raw_handle.lower()
+        _, backoff_until = _get_acct_fx_backoff(a, fx_key)
+        if backoff_until is not None and now < backoff_until:
+            continue
+        last_fx = _get_acct_connector_ts(a, "fx", _fx_last_polled_at, fx_key)
+        if last_fx is None or now - last_fx >= timedelta(minutes=_fx_interval_minutes(a)):
+            due_pairs.append((a, last_fx))
+
+    due_pairs.sort(key=lambda pair: _fx_due_sort_key(pair[0], pair[1], now), reverse=True)
+    targets = due_pairs[:cap]
+    if not targets:
+        return {"accounts_polled": 0, "new_posts": 0, "failed": 0}
+
+    lookup = _build_account_lookup(accounts)
+    t0 = time.monotonic()
+    attempted = 0
+    new_posts = 0
+    failed = 0
+    consecutive_upstream_errors = 0
+    active_base_idx = 0
+    circuit_broke = False
+
+    async with build_http_client(
+        {"Accept": "application/json", "User-Agent": "AIHOT-X-Collector/1.0 (+https://aihot.toolscc.xyz)"},
+        timeout_seconds=10.0,
+    ) as client:
+        for idx, (acct, prev_fx_ts) in enumerate(targets):
+            attempted += 1
+            handle = acct.x_handle.strip().lstrip("@").lower()
+            fx_key = acct.id or handle
+            status_code: int | None = None
+            payload: dict[str, Any] = {}
+            ssrf_aborted = False
+
+            for attempt_base_idx in range(active_base_idx, len(base_urls)):
+                base = base_urls[attempt_base_idx]
+                url = f"{base}/2/profile/{quote(handle)}/statuses"
+                try:
+                    resp = await safe_http_get(
+                        client,
+                        url,
+                        allow_private=settings.allow_private_source_urls,
+                        max_retries=1,
+                    )
+                    status_code = resp.status_code
+                    if status_code == 200:
+                        payload = resp.json() or {}
+                        active_base_idx = attempt_base_idx
+                        break
+                    if status_code in _FX_PERMANENT_STATUS:
+                        break
+                    # Transient 429/5xx: try fallback FxEmbed host if available
+                    if attempt_base_idx + 1 < len(base_urls):
+                        logger.warning(
+                            "fxtwitter_failover handle=%s from=%s to=%s status=%s",
+                            handle,
+                            base,
+                            base_urls[attempt_base_idx + 1],
+                            status_code,
+                        )
+                        active_base_idx = attempt_base_idx + 1
+                        continue
+                    break
+                except UnsafeUrlError as exc:
+                    logger.error("fxtwitter_ssrf_blocked base=%s error=%s", base, exc)
+                    ssrf_aborted = True
+                    break
+                except Exception as exc:
+                    status_code = None
+                    if attempt_base_idx + 1 < len(base_urls):
+                        logger.warning(
+                            "fxtwitter_failover handle=%s from=%s to=%s error=%s",
+                            handle,
+                            base,
+                            base_urls[attempt_base_idx + 1],
+                            type(exc).__name__,
+                        )
+                        active_base_idx = attempt_base_idx + 1
+                        continue
+                    break
+
+            if ssrf_aborted:
+                failed += 1
+                circuit_broke = True
+                break
+
+            if status_code is None:
+                failed += 1
+                consecutive_upstream_errors += 1
+                if consecutive_upstream_errors >= _FX_CIRCUIT_BREAKER_THRESHOLD:
+                    circuit_broke = True
+                    logger.warning(
+                        "fxtwitter circuit breaker tripped after %d/%d accounts (network/parse error)",
+                        attempted,
+                        len(targets),
+                    )
+                    break
+                continue
+
+            payload_code = payload.get("code") if isinstance(payload, dict) else None
+            effective_code = status_code if status_code != 200 else (payload_code if payload_code not in (200, None) else 200)
+            if effective_code != 200:
+                failed += 1
+                if effective_code in _FX_PERMANENT_STATUS:
+                    # Only apply per-account backoff when upstream looks healthy; during
+                    # fxtwitter outages, upstream can return spurious mixed 404/500 errors.
+                    if consecutive_upstream_errors == 0:
+                        prev_streak, _ = _get_acct_fx_backoff(acct, fx_key)
+                        streak = prev_streak + 1
+                        backoff_min = min(15 * (2 ** (streak - 1)), 120)
+                        until = now + timedelta(minutes=backoff_min)
+                        _fx_fail_streak[fx_key] = streak
+                        _fx_backoff_until[fx_key] = until
+                        _set_acct_connector_state(
+                            acct, "fx", {"fail_streak": streak, "backoff_until": until}
+                        )
+                    else:
+                        consecutive_upstream_errors += 1
+                else:
+                    consecutive_upstream_errors += 1
+                if effective_code == 429 or consecutive_upstream_errors >= _FX_CIRCUIT_BREAKER_THRESHOLD:
+                    circuit_broke = True
+                    logger.warning(
+                        "fxtwitter circuit breaker tripped after %d/%d accounts (status=%s)",
+                        attempted,
+                        len(targets),
+                        effective_code,
+                    )
+                    break
+                continue
+
+            consecutive_upstream_errors = 0
+            _fx_fail_streak.pop(fx_key, None)
+            _fx_backoff_until.pop(fx_key, None)
+            _fx_last_polled_at[fx_key] = now
+            _set_acct_connector_state(
+                acct, "fx", {"last_polled_at": now, "fail_streak": None, "backoff_until": None}
+            )
+            acct.last_fetched_at = now
+
+            for post in payload.get("results") or []:
+                if not isinstance(post, dict) or not post.get("id"):
+                    continue
+                if post.get("replying_to"):
+                    continue  # replies lack context; originals, quotes, and monitored reposts only
+
+                author = post.get("author") or {}
+                author_sn = str(author.get("screen_name") or "").strip()
+                author_sn_low = author_sn.lower()
+                is_repost_of_other = bool(author_sn_low and author_sn_low != handle)
+                is_self_repost = bool(post.get("reposted_by")) and not is_repost_of_other
+
+                text = str(post.get("text") or "").strip()
+                article = post.get("article") if isinstance(post.get("article"), dict) else None
+                if article and article.get("title"):
+                    text = f"{article['title']}\n\n{text}".strip()
+                if not text:
+                    continue
+
+                post_id = str(post["id"])
+                pub_ts = _fx_published_at(post, post_id, now)
+                if pub_ts < cutoff:
+                    continue
+
+                avatar = str(author.get("avatar_url") or "")
+                quoted = _fx_quoted(post)
+                metrics = {
+                    "likes": int(post.get("likes") or 0),
+                    "reposts": int(post.get("reposts") or 0),
+                    "replies": int(post.get("replies") or 0),
+                    "quotes": int(post.get("quotes") or 0),
+                    "views": int(post.get("views") or 0),
+                }
+
+                if is_repost_of_other:
+                    orig_acct = lookup.get(author_sn_low)
+                    existing_target = (
+                        db.scalar(
+                            select(ExpressPost.id).where(
+                                ExpressPost.platform == "x",
+                                ExpressPost.external_post_id == post_id,
+                            )
+                        )
+                        if orig_acct is None
+                        else None
+                    )
+                    # Zero-pollution gate: only record repost amplification for monitored accounts
+                    # or posts already tracked in ExpressPost.
+                    if orig_acct is None and existing_target is None:
+                        continue
+                    acted_ts = now if prev_fx_ts is not None else pub_ts
+                    _, created = upsert_express_post_and_propagation(
+                        db,
+                        platform="x",
+                        external_post_id=post_id,
+                        canonical_url=str(post.get("url") or f"https://x.com/{author_sn}/status/{post_id}"),
+                        original_text=text,
+                        author_handle=orig_acct.handle if orig_acct else author_sn,
+                        author_name=orig_acct.display_name if orig_acct else str(author.get("name") or author_sn),
+                        author_role=orig_acct.role if orig_acct else "blogger",
+                        author_org=orig_acct.organization if orig_acct else "",
+                        author_avatar=avatar or (orig_acct.avatar_url if orig_acct else ""),
+                        is_official=bool(orig_acct.is_official) if orig_acct else False,
+                        primary_account=orig_acct,
+                        acting_account=acct,
+                        action_type="repost",
+                        acted_at=acted_ts,
+                        media=_fx_media(post),
+                        quoted_post=quoted,
+                        metrics=metrics,
+                        published_at=pub_ts,
+                        recent_events=recent_events,
+                    )
+                    if created:
+                        new_posts += 1
+                    continue
+
+                # Original post (or self-repost refreshing metrics)
+                if not is_self_repost and avatar and not acct.avatar_url:
+                    acct.avatar_url = avatar[:640]
+
+                orig_acct = lookup.get(handle) or acct
+                post_url = str(post.get("url") or f"https://x.com/{handle}/status/{post_id}")
+                _, created = upsert_express_post_and_propagation(
+                    db,
+                    platform="x",
+                    external_post_id=post_id,
+                    canonical_url=post_url,
+                    original_text=text,
+                    author_handle=orig_acct.handle,
+                    author_name=orig_acct.display_name,
+                    author_role=orig_acct.role,
+                    author_org=orig_acct.organization,
+                    author_avatar=avatar or orig_acct.avatar_url or "",
+                    is_official=bool(orig_acct.is_official),
+                    primary_account=orig_acct,
+                    acting_account=acct,
+                    action_type="post",
+                    acted_at=pub_ts,
+                    media=_fx_media(post),
+                    quoted_post=quoted,
+                    metrics=metrics,
+                    published_at=pub_ts,
+                    recent_events=recent_events,
+                )
+                if created:
+                    new_posts += 1
+
+                # Cross-link quote propagation onto the quoted post when it belongs to a tracked post/account
+                raw_quote = post.get("quote") or post.get("quoted_post")
+                if quoted and isinstance(raw_quote, dict) and raw_quote.get("id"):
+                    q_id = str(raw_quote["id"])
+                    q_handle = quoted["author_handle"].lower()
+                    if q_id != post_id and q_handle != handle:
+                        q_acct = lookup.get(q_handle)
+                        q_exists = (
+                            db.scalar(
+                                select(ExpressPost.id).where(
+                                    ExpressPost.platform == "x",
+                                    ExpressPost.external_post_id == q_id,
+                                )
+                            )
+                            if q_acct is None
+                            else True
+                        )
+                        if q_acct is not None or q_exists:
+                            q_pub = _fx_published_at(raw_quote, q_id, pub_ts)
+                            if q_pub >= cutoff:
+                                upsert_express_post_and_propagation(
+                                    db,
+                                    platform="x",
+                                    external_post_id=q_id,
+                                    canonical_url=quoted["url"],
+                                    original_text=quoted["text"],
+                                    author_handle=q_acct.handle if q_acct else quoted["author_handle"],
+                                    author_name=q_acct.display_name if q_acct else quoted["author_name"],
+                                    author_role=q_acct.role if q_acct else "blogger",
+                                    author_org=q_acct.organization if q_acct else "",
+                                    is_official=bool(q_acct.is_official) if q_acct else False,
+                                    primary_account=q_acct,
+                                    acting_account=acct,
+                                    action_type="quote",
+                                    acted_at=pub_ts,
+                                    comment_text=text[:600],
+                                    action_url=post_url,
+                                    published_at=q_pub,
+                                    recent_events=recent_events,
+                                )
+            if idx + 1 < len(targets):
+                await asyncio.sleep(0.15)
+
+    duration_ms = int((time.monotonic() - t0) * 1000)
+    prev_store = _load_express_health_store(db).get("x_fxtwitter") or {}
+    prev_streak_val = int(
+        prev_store.get("consecutive_degraded_cycles")
+        if isinstance(prev_store, dict) and prev_store.get("consecutive_degraded_cycles") is not None
+        else (_fx_runtime_stats.get("consecutive_degraded_cycles") or 0)
+    )
+    if attempted > 0 and (failed / attempted) > 0.5:
+        next_degraded = prev_streak_val + 1
+    else:
+        next_degraded = 0
+
+    backed_off_now = 0
+    for a in accounts:
+        if not a.x_handle or a.status != "active":
+            continue
+        _, bu = _get_acct_fx_backoff(a, a.id or a.x_handle.lower())
+        if bu is not None and bu > now:
+            backed_off_now += 1
+
+    last_break_ts = (
+        now
+        if circuit_broke
+        else _parse_iso_dt(prev_store.get("last_circuit_break_at") if isinstance(prev_store, dict) else _fx_runtime_stats.get("last_circuit_break_at"))
+    )
+    active_host = base_urls[min(active_base_idx, len(base_urls) - 1)]
+    fx_snapshot = {
+        "last_cycle_at": now,
+        "last_duration_ms": duration_ms,
+        "last_polled": attempted,
+        "last_new_posts": new_posts,
+        "last_failed": failed,
+        "consecutive_degraded_cycles": next_degraded,
+        "backed_off_handles": backed_off_now,
+        "last_circuit_break_at": last_break_ts,
+        "active_base_url": active_host,
+    }
+    _fx_runtime_stats.update(fx_snapshot)
+    _save_express_health_store(db, "x_fxtwitter", fx_snapshot)
+    db.commit()
+
+    if failed:
+        logger.warning(
+            "fxtwitter_cycle_degraded polled=%d new=%d failed=%d duration_ms=%d degraded_streak=%d host=%s",
+            attempted,
+            new_posts,
+            failed,
+            duration_ms,
+            next_degraded,
+            active_host,
+        )
+    return {"accounts_polled": attempted, "new_posts": new_posts, "failed": failed}
 
 
 async def fetch_x_provider_accounts(
@@ -874,7 +1533,8 @@ async def run_express_collection_cycle(
     poll_remote: bool = True,
     translate: bool = True,
 ) -> dict[str, Any]:
-    """Run one complete AI Express collection, projection, repost-merge, and translation cycle."""
+    """Run one complete AI Express collection, projection, backlink, repost-merge, and translation cycle."""
+    cycle_t0 = time.monotonic()
     accounts = db.scalars(select(MonitoredAccount).where(MonitoredAccount.status == "active")).all()
     cutoff = utc_now() - timedelta(days=7)
     recent_events = db.scalars(
@@ -889,17 +1549,18 @@ async def run_express_collection_cycle(
     x_api_stats = {"batches_polled": 0, "new_posts": 0}
     x_prov_stats = {"batches_polled": 0, "new_posts": 0}
     rsshub_stats = {"accounts_polled": 0, "new_posts": 0}
+    fx_stats = {"accounts_polled": 0, "new_posts": 0, "failed": 0}
 
     if poll_remote and accounts:
         now = utc_now()
-        due_bsky = [
-            a for a in accounts
-            if a.bsky_actor
-            and (
-                a.last_fetched_at is None
-                or now - (ensure_utc(a.last_fetched_at) or now) >= timedelta(minutes=max(10, a.poll_interval_minutes))
-            )
-        ]
+        due_bsky = []
+        for a in accounts:
+            if not a.bsky_actor:
+                continue
+            bsky_key = a.id or a.bsky_actor.lower()
+            last_bsky = _get_acct_connector_ts(a, "bsky", _bsky_last_polled_at, bsky_key)
+            if last_bsky is None or now - last_bsky >= timedelta(minutes=max(10, a.poll_interval_minutes)):
+                due_bsky.append(a)
         if due_bsky:
             bsky_stats = await fetch_bsky_monitored_accounts(
                 db,
@@ -907,19 +1568,34 @@ async def run_express_collection_cycle(
                 all_accounts=accounts,
                 recent_events=recent_events,
             )
-        x_api_stats = await fetch_x_official_accounts(db, accounts, recent_events=recent_events)
-        x_prov_stats = await fetch_x_provider_accounts(db, accounts, recent_events=recent_events)
-        rsshub_stats = await fetch_x_rsshub_accounts(db, accounts, recent_events=recent_events)
+        # The express job now runs every 2 minutes for near-real-time X via
+        # fxtwitter; paid/heavier connectors keep their old 5-minute cadence.
+        global _last_heavy_x_cycle
+        if _last_heavy_x_cycle is None or now - _last_heavy_x_cycle >= timedelta(minutes=5):
+            _last_heavy_x_cycle = now
+            x_api_stats = await fetch_x_official_accounts(db, accounts, recent_events=recent_events)
+            x_prov_stats = await fetch_x_provider_accounts(db, accounts, recent_events=recent_events)
+            rsshub_stats = await fetch_x_rsshub_accounts(db, accounts, recent_events=recent_events)
+        fx_stats = await fetch_x_fxtwitter_accounts(db, accounts, recent_events=recent_events)
+
+    backlinked = backlink_orphan_express_posts(db, lookback_hours=72, limit=120, recent_events=recent_events)
 
     translated = 0
     if translate and settings.enable_free_translation:
         translated = await translate_pending_express_posts(db, limit=80)
 
+    duration_ms = int((time.monotonic() - cycle_t0) * 1000)
     return {
         "projected_new": proj_stats["new_posts"],
+        "bsky_polled": bsky_stats["accounts_polled"],
         "bsky_new": bsky_stats["new_posts"],
         "x_api_new": x_api_stats["new_posts"],
         "x_provider_new": x_prov_stats["new_posts"],
         "rsshub_new": rsshub_stats["new_posts"],
+        "x_fxtwitter_polled": fx_stats["accounts_polled"],
+        "x_fxtwitter_new": fx_stats["new_posts"],
+        "x_fxtwitter_failed": fx_stats["failed"],
+        "backlinked_events": backlinked,
         "translated": translated,
+        "duration_ms": duration_ms,
     }

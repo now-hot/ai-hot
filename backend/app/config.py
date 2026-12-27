@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "AI HOT Intelligence Engine"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
 
     # Database: SQLite zero-config by default; PostgreSQL via DATABASE_URL in Docker/production
     database_url: str = "sqlite:///./data/aihot.db"
@@ -80,6 +80,29 @@ class Settings(BaseSettings):
     x_bearer_token: SecretStr = SecretStr("")
     x_provider_base_url: str = ""
     x_provider_api_key: SecretStr = SecretStr("")
+    # Free fxtwitter connector: polls monitored X accounts via api.fxtwitter.com
+    # (no key, no login, 1000 req/min/IP). Auto-yields when a paid/official
+    # connector above is configured, unless X_FXTWITTER_FORCE=true.
+    x_fxtwitter_enabled: bool = True
+    x_fxtwitter_force: bool = False
+    x_fxtwitter_max_accounts_per_cycle: int = 60
+    x_fxtwitter_base_url: str = "https://api.fxtwitter.com"
+    x_fxtwitter_fallback_base_url: str = ""
+
+    # Editorial & digest quota balancing defaults (configurable per deployment)
+    quota_max_per_source: int = 3
+    quota_max_per_category: int = 4
+    quota_max_x_share: float = 0.35
+
+    # Optional outbound Webhook push & alerting (Feishu / Telegram)
+    feishu_webhook_url: SecretStr = SecretStr("")
+    telegram_bot_token: SecretStr = SecretStr("")
+    telegram_chat_id: str = ""
+    webhook_notify_daily_brief: bool = True
+    webhook_notify_express: bool = False
+    webhook_express_min_importance: float = 82.0
+    webhook_express_max_per_hour: int = 5
+    webhook_notify_alerts: bool = True
 
     # Networking & crawler defaults
     http_timeout_seconds: float = 20.0
@@ -109,7 +132,13 @@ class Settings(BaseSettings):
             raise ValueError("AIHOT_PUBLIC_ORIGIN must be a bare HTTPS origin or local HTTP origin")
         return str(url).rstrip("/")
 
-    @field_validator("rsshub_base_url", "wewe_rss_base_url", "x_provider_base_url")
+    @field_validator(
+        "rsshub_base_url",
+        "wewe_rss_base_url",
+        "x_provider_base_url",
+        "x_fxtwitter_base_url",
+        "x_fxtwitter_fallback_base_url",
+    )
     @classmethod
     def validate_bridge_base_url(cls, value: str) -> str:
         raw = (value or "").strip().rstrip("/")

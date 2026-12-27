@@ -1,0 +1,46 @@
+name: Sources Welcome · 投稿新信源 / X 监测账号
+description: 推荐新的 AI 官方博客、RSS、GitHub 仓库，或 X / Bluesky 一手监测账号
+title: "[Source]: "
+labels: ["sources-welcome"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 信源类型
+      options:
+        - 官方博客 / RSS / Atom
+        - GitHub Release / 开源项目
+        - X (Twitter) 监测账号
+        - Bluesky 监测账号
+        - 社区 / 播客 / YouTube
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: 名称 / 账号名
+      placeholder: 例如：Anthropic Engineering / @karpathy
+    validations:
+      required: true
+  - type: input
+    id: url_or_handle
+    attributes:
+      label: 公开 Feed 链接或 X Handle
+      placeholder: https://... 或 handle（不含 @）
+    validations:
+      required: true
+  - type: dropdown
+    id: profile
+    attributes:
+      label: 建议归属处理档案（Processing Profile）
+      options:
+        - news（新闻速览）
+        - research（研究工程）
+        - creator（创作者选题）
+  - type: textarea
+    id: reason
+    attributes:
+      label: 推荐理由与内容特点
+      placeholder: 说明其一手价值、更新频率与主要覆盖主题
+    validations:
+      required: true

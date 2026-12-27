@@ -24,7 +24,15 @@ from app.integrations.glean_archiver import (
     test_glean_connection,
 )
 from app.models import GleanArchive
-from app.schemas import AiSettingsOut, AiSettingsUpdate, GleanSettingsOut, GleanSettingsUpdate
+from app.pipeline.quota import load_editorial_quota, save_editorial_quota
+from app.schemas import (
+    AiSettingsOut,
+    AiSettingsUpdate,
+    EditorialQuotaOut,
+    EditorialQuotaUpdate,
+    GleanSettingsOut,
+    GleanSettingsUpdate,
+)
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -89,6 +97,22 @@ async def run_free_translation_pending(
     db: Session = Depends(get_db),
 ):
     return await translate_untranslated_records(db, event_limit=limit, discourse_limit=limit)
+
+
+@router.get("/editorial", response_model=EditorialQuotaOut)
+def get_editorial_quota(db: Session = Depends(get_db)):
+    return EditorialQuotaOut(**load_editorial_quota(db))
+
+
+@router.put("/editorial", response_model=EditorialQuotaOut)
+def update_editorial_quota(payload: EditorialQuotaUpdate, db: Session = Depends(get_db)):
+    updated = save_editorial_quota(
+        db,
+        max_per_source=payload.max_per_source,
+        max_per_category=payload.max_per_category,
+        max_x_share=payload.max_x_share,
+    )
+    return EditorialQuotaOut(**updated)
 
 
 @router.get("/glean", response_model=GleanSettingsOut)

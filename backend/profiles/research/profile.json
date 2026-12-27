@@ -1,0 +1,21 @@
+{
+  "id": "research",
+  "name": "Research & Engineering",
+  "label_zh": "研究工程版",
+  "description": "面向算法研究员与基础设施工程师：聚焦技术细节、硬指标、论文与开源仓库线索。",
+  "target_audience": "AI 研究员、模型训练与推理系统工程师",
+  "quota": {
+    "max_per_source": 3,
+    "max_per_category": 5,
+    "max_platform_share": 0.25,
+    "min_importance": 15
+  },
+  "category_weights": {
+    "research": 12,
+    "opensource": 10,
+    "model_release": 8,
+    "ai_coding": 5,
+    "agent": 4
+  },
+  "output_fields": ["background", "technical_details", "papers_and_repos", "verification_status", "prior_context"]
+}

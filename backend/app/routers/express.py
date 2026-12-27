@@ -216,7 +216,12 @@ def _serialize_express_post(
             }
         )
 
-    reposters = [p for p in propagations_out if p["action_type"] in ("repost", "quote")]
+    reposters = [
+        p
+        for p in propagations_out
+        if p["action_type"] in ("repost", "quote")
+        and p["account_handle"].lower() != (post.author_handle or "").lower()
+    ]
     card_id = f"{post.id}:{forced_actor.id}" if forced_actor else post.id
 
     return {

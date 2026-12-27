@@ -191,11 +191,70 @@ export interface LinkedPostSummary {
   updated_at: string;
 }
 
+export interface PriorContextEntry {
+  kind?: "event" | "discourse" | "express" | string;
+  event_id: string;
+  url?: string;
+  date: string;
+  title: string;
+  summary: string;
+  category: string;
+  shared_entities: string[];
+  track_slug?: string | null;
+  track_title?: string | null;
+  relation_label: string;
+  edition_date?: string | null;
+}
+
+export interface ProfileSpec {
+  id: "news" | "creator" | "research" | string;
+  name: string;
+  label_zh: string;
+  description: string;
+  target_audience: string;
+  quota?: {
+    max_per_source: number;
+    max_per_category: number;
+    max_platform_share: number;
+    min_importance: number;
+  };
+  output_fields?: string[];
+}
+
+export interface ProfileView {
+  profile: "news" | "creator" | "research" | string;
+  label_zh: string;
+  target_audience: string;
+  mode?: "ai_profile" | "ai_assisted" | "rule_fallback" | string;
+  summary: string;
+  prior_context?: PriorContextEntry[];
+  // creator fields
+  topic_hook?: string;
+  angles?: string[];
+  controversy_points?: string[];
+  studio_seed?: string;
+  // research fields
+  background?: string;
+  technical_details?: string[];
+  hard_signals?: string[];
+  papers_and_repos?: { kind: string; label: string; url: string }[];
+  verification_status?: {
+    credibility_status: string;
+    source_count: number;
+    item_count: number;
+    open_question?: string;
+  };
+  // news fields
+  watch_next?: string;
+}
+
 export interface EventDetail extends EventCard {
   timeline: EventTimelineItem[];
   related_discussions: RawItem[];
   related_events: EventCard[];
   related_repos: RelatedRepoMini[];
+  prior_context?: PriorContextEntry[];
+  profile_view?: ProfileView | null;
   glean_archive: GleanArchiveReceipt | null;
   user_note?: EventNote | null;
   linked_posts?: LinkedPostSummary[];
@@ -434,6 +493,37 @@ export interface FetchRunRecord {
   error_message: string | null;
 }
 
+export interface SourceHealthEntry {
+  source_id: string;
+  slug: string;
+  name: string;
+  source_type: string;
+  enabled: boolean;
+  priority: number;
+  profile?: string;
+  health_status: "healthy" | "warning" | "failing" | "disabled" | string;
+  consecutive_failures: number;
+  success_rate_pct: number;
+  avg_duration_ms: number;
+  recent_new_items: number;
+  sampled_runs: number;
+  last_fetched_at: string | null;
+  last_error: string | null;
+}
+
+export interface ConnectorHealth {
+  status: "healthy" | "degraded" | "idle" | "yielding" | "disabled" | string;
+  enabled: boolean;
+  yielding_to_paid: boolean;
+  last_cycle_at: string | null;
+  last_polled: number;
+  last_new_posts: number;
+  last_failed: number;
+  consecutive_degraded_cycles: number;
+  backed_off_handles: number;
+  last_circuit_break_at: string | null;
+}
+
 export interface SourceMetrics {
   total_runs_sampled: number;
   source_success_rate_pct: number;
@@ -441,6 +531,10 @@ export interface SourceMetrics {
   avg_discovery_lag_minutes: number | null;
   avg_processing_latency_ms: number;
   recent_runs: FetchRunRecord[];
+  sources_health?: SourceHealthEntry[];
+  connectors?: {
+    x_fxtwitter?: ConnectorHealth;
+  };
 }
 
 export interface EntityProfile {
@@ -744,6 +838,8 @@ export interface IntradayBriefItem {
   express_post_id: string | null;
   express_author: string | null;
   has_deep_article: boolean;
+  prior_context?: PriorContextEntry[];
+  profile_view?: ProfileView | null;
 }
 
 export interface IntradayStoryline {
@@ -769,6 +865,8 @@ export interface IntradayBriefPayload {
   brief_date: string;
   round_slot: string;
   round_label: string;
+  profile?: ProfileSpec;
+  available_profiles?: ProfileSpec[];
   updated_at: string;
   next_round_label: string;
   has_baseline_round: boolean;

@@ -1,0 +1,23 @@
+name: Feature Request · 功能建议
+description: 提出新功能、Processing Profile 模板、推送渠道或 Agent/MCP 能力建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么问题？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案或交互形态
+    validations:
+      required: true
+  - type: checkboxes
+    id: zero_cost
+    attributes:
+      label: 零成本底线核对
+      options:
+        - label: 该需求可在不配置付费大模型 API Key 时降级运行（或作为可选 BYOK 增强）

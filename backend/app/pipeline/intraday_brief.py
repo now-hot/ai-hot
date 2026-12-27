@@ -8,11 +8,15 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
+from app.config import settings
 from app.database import ensure_utc, utc_now
 from app.models import DailyBriefSnapshot, DailyEdition, Event, EventItem, ExpressPost, RawItem
 from app.pipeline.deep_reader import clean_summary_text, extract_hard_signals, is_low_quality_summary
 from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS
 from app.pipeline.editorial import selection_reason
+from app.pipeline.history_context import build_prior_context_map
+from app.pipeline.profiles import build_event_profile_view, get_profile, list_profiles, rank_events_for_profile
+from app.pipeline.quota import balance_events, load_editorial_quota
 
 _REPO_TITLE_PREFIX_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s+")
 
@@ -152,6 +156,8 @@ def _serialize_brief_event(
     *,
     express_by_event: dict[str, ExpressPost],
     prev_event_ids: set[str],
+    profile: str = "news",
+    prior_context: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     brief = ev.deep_brief_json if isinstance(ev.deep_brief_json, dict) else {}
     ai = ev.ai_analysis_json if isinstance(ev.ai_analysis_json, dict) else {}
@@ -205,6 +211,8 @@ def _serialize_brief_event(
         "express_post_id": exp.id if exp else None,
         "express_author": f"{exp.author_name} (@{exp.author_handle})" if exp else None,
         "has_deep_article": bool(ev.deep_article_json or ev.deep_brief_json or ev.importance_score >= 55),
+        "prior_context": list(prior_context or []),
+        "profile_view": build_event_profile_view(ev, profile, prior_context=prior_context),
     }
 
 
@@ -215,8 +223,9 @@ def _round_selection(
     *,
     live: bool,
     badges_only: bool = False,
+    profile: str = "news",
 ) -> tuple[list[Event], dict[str, list[Event]], dict[str, list[Event]]]:
-    """Use the same time window, ranking and per-section limits for the brief and its badges."""
+    """Use the same time window, ranking, profile lens, and strict per-source quotas for brief and badges."""
     query = (
         select(Event)
         .where(Event.content_kind == "news", Event.last_activity_at <= end)
@@ -247,20 +256,38 @@ def _round_selection(
     events = [
         e for e in events if not _LOW_SIGNAL_NOISE_RE.search(f"{e.title} {e.title_zh or ''}")
     ]
+    spec = get_profile(profile)
     events.sort(
         key=lambda e: (
             event_has_substantive_summary(e),
             e.credibility_status in _VERIFIED_CREDIBILITY,
             not bool(_event_repo_key(e)),
-            float(e.importance_score or 0.0),
+            float(e.importance_score or 0.0) + float(spec.category_weights.get(e.category or "", 0.0) if spec.id != "news" else 0.0),
             float(e.heat_score or 0.0),
         ),
         reverse=True,
     )
-    events = collapse_same_repo_releases(events)[:80]
+    events = collapse_same_repo_releases(events)
+    quota = load_editorial_quota(db)
+    max_per_src = min(quota["max_per_source"], spec.max_per_source) if spec.id != "news" else quota["max_per_source"]
+    if not badges_only:
+        events = balance_events(
+            events,
+            limit=80,
+            max_per_source=max_per_src,
+            max_platform_share=quota["max_x_share"],
+            strict=True,
+        )
+    else:
+        events = events[:80]
 
-    headlines = list(events[:3])
-    remaining = events[3:]
+    headlines = (
+        balance_events(events, limit=3, max_per_source=1, strict=False)
+        if not badges_only
+        else list(events[:3])
+    )
+    headline_ids = {e.id for e in headlines}
+    remaining = [e for e in events if e.id not in headline_ids]
     by_theme: dict[str, list[Event]] = defaultdict(list)
 
     for ev in remaining:
@@ -279,7 +306,10 @@ def _round_selection(
         key=lambda pair: max(e.importance_score for e in pair[1]),
         reverse=True,
     )
-    themes = {key: items[:4] for key, items in ranked[:3]}
+    themes = {
+        key: (balance_events(items, limit=4, max_per_source=2, strict=False) if not badges_only else items[:4])
+        for key, items in ranked[:3]
+    }
     used_ids = {e.id for items in themes.values() for e in items}
     quick = [e for e in remaining if e.id not in used_ids][:45]
     groups = {key: [e for e in quick if e.category in categories] for key, _, categories in QUICK_SCAN_GROUPS}
@@ -291,6 +321,8 @@ def _build_storylines(
     *,
     express_by_event: dict[str, ExpressPost],
     prev_event_ids: set[str],
+    profile: str = "news",
+    prior_map: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Synthesize multi-event industry trend storylines (Layer 2 of AI Daily Brief)."""
     theme_meta = {
@@ -309,7 +341,13 @@ def _build_storylines(
                 if ent not in merged_ents:
                     merged_ents.append(ent)
         serialized_items = [
-            _serialize_brief_event(e, express_by_event=express_by_event, prev_event_ids=prev_event_ids)
+            _serialize_brief_event(
+                e,
+                express_by_event=express_by_event,
+                prev_event_ids=prev_event_ids,
+                profile=profile,
+                prior_context=(prior_map or {}).get(e.id),
+            )
             for e in picked
         ]
         ent_prefix = f"涉及 {'、'.join(merged_ents[:5])} 等关键主体：" if merged_ents else ""
@@ -338,10 +376,12 @@ def build_round_brief_payload(
     round_label: str,
     prev_event_ids: set[str],
     now: datetime | None = None,
+    profile: str = "news",
 ) -> dict[str, Any]:
     ref_now = ensure_utc(now) or utc_now()
     start_utc, end_utc = _day_bounds_utc(target_day, end_hour_cst)
     effective_end = min(end_utc, ref_now)
+    spec = get_profile(profile)
 
     raw_clues = (
         db.scalar(
@@ -362,9 +402,16 @@ def build_round_brief_payload(
         or 0
     )
 
-    headline_events, themes, groups = _round_selection(db, start_utc, effective_end, live=round_slot == "live")
+    headline_events, themes, groups = _round_selection(
+        db,
+        start_utc,
+        effective_end,
+        live=round_slot == "live",
+        profile=spec.id,
+    )
     events = [e for section in (headline_events, *themes.values(), *groups.values()) for e in section]
     retained_ids = [e.id for e in events]
+    prior_map = build_prior_context_map(db, events, lookback_days=30, limit_per_event=2, as_of=ref_now) if events else {}
     linked_express_rows = (
         db.scalars(
             select(ExpressPost)
@@ -381,7 +428,13 @@ def build_round_brief_payload(
 
     # Layer 1: Top 2-3 Headlines
     headlines = [
-        _serialize_brief_event(e, express_by_event=express_by_event, prev_event_ids=prev_event_ids)
+        _serialize_brief_event(
+            e,
+            express_by_event=express_by_event,
+            prev_event_ids=prev_event_ids,
+            profile=spec.id,
+            prior_context=prior_map.get(e.id),
+        )
         for e in headline_events
     ]
 
@@ -390,13 +443,21 @@ def build_round_brief_payload(
         themes,
         express_by_event=express_by_event,
         prev_event_ids=prev_event_ids,
+        profile=spec.id,
+        prior_map=prior_map,
     )
 
     # Layer 3: Categorized Quick Scan
     quick_scan: list[dict[str, Any]] = []
     for grp_key, grp_label, _ in QUICK_SCAN_GROUPS:
         grp_items = [
-            _serialize_brief_event(e, express_by_event=express_by_event, prev_event_ids=prev_event_ids)
+            _serialize_brief_event(
+                e,
+                express_by_event=express_by_event,
+                prev_event_ids=prev_event_ids,
+                profile=spec.id,
+                prior_context=prior_map.get(e.id),
+            )
             for e in groups[grp_key]
         ]
         if grp_items:
@@ -420,6 +481,8 @@ def build_round_brief_payload(
         "brief_date": target_day.isoformat(),
         "round_slot": round_slot,
         "round_label": round_label,
+        "profile": spec.to_public_dict(),
+        "available_profiles": list_profiles(),
         "updated_at": ref_now.isoformat(),
         "next_round_label": _next_round_label(now_cst, target_day),
         "has_baseline_round": bool(prev_event_ids),

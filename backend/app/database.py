@@ -70,6 +70,7 @@ def _ensure_incremental_columns(target_engine) -> None:
         ("events", "deep_brief_json", "JSON"),
         ("events", "deep_article_json", "JSON"),
         ("digests", "period_type", "VARCHAR(24) NOT NULL DEFAULT 'daily'"),
+        ("monitored_accounts", "connector_state_json", "JSON"),
     ]
     with target_engine.begin() as conn:
         for table_name, col_name, col_ddl in migrations:

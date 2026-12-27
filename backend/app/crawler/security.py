@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
+import time
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -149,7 +150,7 @@ async def _safe_http_get_once(
     current_params = params
 
     for _hop in range(max_redirects + 1):
-        validate_public_http_url(current_url, allow_private=allow_private, resolve_dns=True)
+        await asyncio.to_thread(validate_public_http_url, current_url, allow_private=allow_private, resolve_dns=True)
 
         async with client.stream("GET", current_url, params=current_params, follow_redirects=False) as resp:
             if resp.status_code in (301, 302, 303, 307, 308):

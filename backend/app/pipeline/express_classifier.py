@@ -384,6 +384,26 @@ def upsert_express_post_and_propagation(
         db.flush()
     else:
         post = existing
+        # Heal anonymous/stub records (e.g. from x_rankings) once a first-party connector identifies the author
+        if post.primary_account_id is None and primary_account is not None:
+            post.primary_account_id = primary_account.id
+            post.author_handle = clean_handle[:120]
+            post.author_name = clean_name[:160]
+            post.author_role = author_role
+            post.author_org = (author_org or primary_account.organization or "")[:120]
+            post.is_official = bool(is_official or primary_account.is_official)
+            if "/i/status/" in (post.canonical_url or "") and canonical_url and "/i/status/" not in canonical_url:
+                post.canonical_url = canonical_url[:1024]
+        if not post.author_avatar and (author_avatar or (primary_account and primary_account.avatar_url)):
+            post.author_avatar = (author_avatar or (primary_account.avatar_url if primary_account else ""))[:640]
+        if len(clean_text) > len(post.original_text or "") + 20:
+            post.original_text = clean_text
+            if detect_language(clean_text) == "zh":
+                post.translated_text = clean_text
+                post.translation_status = "native_zh"
+            else:
+                post.translated_text = None
+                post.translation_status = "pending"
         old_m = dict(post.metrics_json or {})
         merged_m = {**old_m, **incoming_metrics}
         # Compute growth delta when metrics change between distinct observations
@@ -401,8 +421,18 @@ def upsert_express_post_and_propagation(
         if not post.translated_text and translated_text:
             post.translated_text = translated_text.strip()
             post.translation_status = "free_translated"
-        if not post.event_id and event_id:
-            post.event_id = event_id
+        if not post.event_id:
+            if event_id:
+                post.event_id = event_id
+            elif post.is_ai_relevant:
+                post.event_id = match_express_to_event(
+                    db,
+                    text=post.original_text,
+                    entities=list(post.entities_json or []),
+                    canonical_url=post.canonical_url,
+                    published_at=post.published_at,
+                    recent_events=recent_events,
+                )
         if act_ts > (ensure_utc(post.last_activity_at) or pub_ts):
             post.last_activity_at = act_ts
 
@@ -443,12 +473,15 @@ def upsert_express_post_and_propagation(
             )
             or 0
         )
+        repost_filters = [
+            ExpressPropagation.post_id == post.id,
+            ExpressPropagation.action_type.in_(("repost", "quote")),
+        ]
+        if post.primary_account_id:
+            repost_filters.append(ExpressPropagation.account_id != post.primary_account_id)
         repost_actors = (
             db.scalar(
-                select(func.count(func.distinct(ExpressPropagation.account_id))).where(
-                    ExpressPropagation.post_id == post.id,
-                    ExpressPropagation.action_type.in_(("repost", "quote")),
-                )
+                select(func.count(func.distinct(ExpressPropagation.account_id))).where(*repost_filters)
             )
             or 0
         )
@@ -520,3 +553,58 @@ async def translate_pending_express_posts(db: Session, *, limit: int = 80) -> in
 
     db.commit()
     return translated_count
+
+
+def backlink_orphan_express_posts(
+    db: Session,
+    *,
+    lookback_hours: int = 72,
+    limit: int = 120,
+    recent_events: list[Event] | None = None,
+) -> int:
+    """Retroactively link unlinked AI-relevant ExpressPosts to Events created after the post arrived."""
+    now = utc_now()
+    cutoff = now - timedelta(hours=max(6, lookback_hours))
+    orphans = db.scalars(
+        select(ExpressPost)
+        .where(
+            ExpressPost.event_id.is_(None),
+            ExpressPost.is_ai_relevant.is_(True),
+            ExpressPost.published_at >= cutoff,
+        )
+        .order_by(ExpressPost.importance_score.desc(), ExpressPost.published_at.desc())
+        .limit(limit)
+    ).all()
+    if not orphans:
+        return 0
+
+    candidates = recent_events
+    if candidates is None:
+        candidates = list(
+            db.scalars(
+                select(Event)
+                .where(Event.content_kind == "news", Event.last_activity_at >= cutoff)
+                .order_by(Event.importance_score.desc(), Event.last_activity_at.desc())
+                .limit(180)
+            ).all()
+        )
+    if not candidates:
+        return 0
+
+    linked = 0
+    for post in orphans:
+        ev_id = match_express_to_event(
+            db,
+            text=post.original_text,
+            entities=list(post.entities_json or []),
+            canonical_url=post.canonical_url,
+            published_at=post.published_at,
+            recent_events=candidates,
+        )
+        if ev_id:
+            post.event_id = ev_id
+            linked += 1
+
+    if linked:
+        db.commit()
+    return linked

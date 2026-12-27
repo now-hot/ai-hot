@@ -62,6 +62,7 @@ GUEST_ROUTES = {
     ("GET", "/api/search/command"),
     ("GET", "/api/studio/public-skills"),
     ("POST", "/api/studio/preview"),
+    ("GET", "/api/digests/profiles"),
     ("POST", "/api/digests/preview"),
 }
 
@@ -167,7 +168,8 @@ def guest_access(request: Request, response: Response, db: Session = Depends(get
     if route in {"/mcp", "/admin/auth/activate", "/admin/auth/login", "/admin/auth/check", "/admin/auth/logout"}:
         return False
     if not _valid_session(request, db):
-        if (request.method, route) in GUEST_ROUTES:
+        method = "GET" if request.method == "HEAD" else request.method
+        if (method, route) in GUEST_ROUTES:
             return True
         raise HTTPException(401, "Authentication required")
     if request.method not in {"GET", "HEAD"} and (request.method, route) not in GUEST_ROUTES:

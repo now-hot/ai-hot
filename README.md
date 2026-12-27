@@ -6,12 +6,55 @@
 
 ## 核心特性
 
-- **零 API 费用即可完整运行**：内置 28 个免费一手 AI 信源（OpenAI、Google、DeepMind、Anthropic、DeepSeek、xAI、Qwen、GitHub Releases、Hugging Face、arXiv、Hacker News、核心科技媒体）。无需任何大模型 Key，即可完成采集、正文清洗、规则分类、中美实体识别、跨源去重与事件聚类、可信度定级、每日 Markdown 简报和 MCP 查询服务。
-- **事实与解读分离**：每张事件卡片区分 `官方确认`、`代码实锤`、`多源交叉`、`社区热议`、`待验证`，完整保留原始链接、发布时间与系统首次发现时间。
+- **零 API 费用即可完整运行**：内置 8 大主题信源包 / 65+ 免费一手 AI 信源（OpenAI、Google、DeepMind、Anthropic、DeepSeek、xAI、Qwen、GitHub Releases、Hugging Face、arXiv、Hacker News、核心科技媒体）以及 **106 账号零成本 `fxtwitter` X 准实时连接器**（默认开启，按监测名单分层 2/5/15 分钟轮询，无需 X API Key/Cookie，支持 DB 持久化状态、自托管 FxEmbed Cloudflare Worker 故障转移、监测账号转发传播与熔断保护，配置官方/第三方源后自动让位）。
+- **事实与解读分离 + 编辑层增强**：
+  - 每张事件卡片区分 `官方确认`、`代码实锤`、`多源交叉`、`社区热议`、`待验证`，完整保留原始链接、发布时间与系统首次发现时间。
+  - **配额均衡**：精选、简报与首页事件流支持单来源/单类目/单平台占比上限（`QUOTA_MAX_PER_SOURCE` / `QUOTA_MAX_PER_CATEGORY` / `QUOTA_MAX_X_SHARE`）。
+  - **三套读者档案（Processing Profiles）**：支持 `新闻速览版 (news)`、`创作者选题版 (creator)`、`研究工程版 (research)` 切换，无 Key 时规则降级输出，`creator` 视角可一键将选题钩子与切入角度带入发帖工坊。
+  - **近 30 天前情脉络**：事件详情、日内多轮简报与 Markdown 简报自动关联近 30 天同实体/同主题前序进展与往期日报记录。
+- **交付、增长与可观测**：支持飞书/Telegram Webhook 自动推送日报与连接器异常告警；内置动态 `sitemap.xml`、`robots.txt`、Open Graph / Twitter Card / JSON-LD，以及一键复制分享文案与本地 PNG 分享图卡生成；信源监控页集成连接器与逐源健康面板。
 - **可插拔 AI Provider（BYOK）**：在 `/settings` 页面随时填入 DeepSeek（一键预设）、OpenAI、本地 Ollama 或任意 OpenAI 兼容接口的 API Key，即刻启用中文翻译、结构化事件影响分析和增强版每日简报。
 - **与知拾 (`files-glean`) 原生双向打通**：
   - **知拾 → AI HOT**：内置标准 Streamable HTTP 只读 MCP Server（`POST /mcp`），完全兼容知拾的 MCP Client 严格安全策略，可在知拾 AI 对话中实时检索今日 AI 事件并结合个人文档创作与配图。
   - **AI HOT → 知拾**：支持将每日简报或单个热点事件通过知拾 `/api/mcp/write` 一键幂等归档到个人文档库，支持同日更新不重复建档。
+
+## 与同类开源项目对比（AI HOT vs Horizon）
+
+| 维度 | AI HOT (`now-AIHOT`) | Horizon (`Thysrael/Horizon`) |
+|---|---|---|
+| **定位** | AI 行业垂直事件情报站（事件聚类 + 可信度分级 + 纵向档案） | 全领域个人新闻雷达 |
+| **产品形态** | 完整 Web 情报台（FastAPI + Next.js）+ REST / RSS / 分阶段 MCP Server | 单机 CLI + Markdown 归档 + 推送 |
+| **X 实时采集** | 零成本 `fxtwitter`（支持自托管 FxEmbed 回退）+ 106 账号分层轮询，零 Cookie 封号风险 | Apify（付费）或模拟登录 |
+| **编辑层** | `news` / `creator` / `research` 三档案（支持 `profile.md` AI 生成 + 零 Key 规则降级）+ 配额均衡 + 近 30 天前情 | 多场景 Processing Profiles + history_search |
+| **创作闭环** | 内置发帖工坊（Studio）+ 图文编排 + 社交分享图卡 + 知拾 (`files-glean`) 双向联动 | 偏向阅读与外部渠道分发 |
+
+## 一键安装 Agent Skill
+
+支持通过 Agent Skill 工具直接安装仓库内置 Skill（[skills/ai-hot/SKILL.md](skills/ai-hot/SKILL.md)）：
+
+```bash
+npx skills add now-hot/ai-hot --skill ai-hot
+```
+
+或直接从本站 `/api/v1/agent/skill.zip` 下载绑定当前站点地址的 Skill 压缩包。
+
+## Sources Welcome（欢迎投稿信源与 X 监测账号）
+
+欢迎通过 GitHub Issue 模板 [Sources Welcome](.github/ISSUE_TEMPLATE/source_submission.yml) 或 PR（详见 [CONTRIBUTING.md](CONTRIBUTING.md)）提交优质 AI 官方博客、开源仓库或 X / Bluesky 一手监测账号。
+
+## 运维与配置工具
+
+```powershell
+cd backend
+# 交互式生成 .env 配置文件
+uv run python scripts/setup_wizard.py
+
+# 核验 106 个 X 监测账号可达性并导出报告
+uv run python scripts/verify_x_handles.py --out ../docs/X_HANDLE_AUDIT.md
+
+# 冷热历史数据清理（默认 dry-run，加 --apply 执行）
+uv run python scripts/cleanup_old_data.py
+```
 
 ## 本地快速启动（无需 Docker，SQLite 开箱即跑）
 

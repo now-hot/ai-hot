@@ -1,0 +1,32 @@
+name: Bug Report · 问题反馈
+description: 报告采集异常、页面 Bug、接口错误或部署问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 清晰描述遇到的异常现象与预期行为
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 访问 ...
+        2. 执行 ...
+        3. 观察到 ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      placeholder: 例如：Docker Compose / 本地 SQLite / Windows / Ubuntu
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或报错片段（请先脱敏密钥）
+      render: shell

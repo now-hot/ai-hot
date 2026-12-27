@@ -13,6 +13,9 @@ from sqlalchemy.orm import Session, selectinload
 from app.crawler.security import UnsafeUrlError, validate_public_http_url
 from app.database import ensure_utc, utc_now
 from app.models import Digest, Event, EventItem, RawItem
+from app.pipeline.history_context import build_prior_context_map
+from app.pipeline.profiles import get_profile, rank_events_for_profile, render_profile_markdown_lines
+from app.pipeline.quota import load_editorial_quota
 
 CREDIBILITY_LABELS = {
     "official_confirmed": "官方确认",
@@ -141,12 +144,31 @@ def generate_digest_markdown(
     preview: bool = False,
     as_of: datetime | None = None,
     events: list[Event] | None = None,
+    profile: str = "news",
+    include_history: bool = True,
 ) -> Digest:
     now = as_of or utc_now()
     cutoff = now - timedelta(hours=window_hours)
+    spec = get_profile(profile)
 
     if events is None:
-        events = list(db.scalars(brief_events_query(now, window_hours, limit, with_sources=True)))
+        pool_limit = max(limit * 3, 36)
+        raw_pool = list(db.scalars(brief_events_query(now, window_hours, pool_limit, with_sources=True)))
+        events = rank_events_for_profile(
+            raw_pool,
+            spec.id,
+            limit=limit,
+            strict_quota=True,
+            quota_overrides=load_editorial_quota(db),
+        )
+    else:
+        events = list(events)
+
+    prior_map = (
+        build_prior_context_map(db, events, lookback_days=30, limit_per_event=2, as_of=now)
+        if (include_history and events)
+        else {}
+    )
 
     discourse_items = (
         db.scalars(
@@ -166,7 +188,8 @@ def generate_digest_markdown(
 
     date_str = now.strftime("%Y-%m-%d")
     period_label = PERIOD_META.get(period_type, ("行业情报简报", window_hours))[0]
-    title = f"AI HOT {period_label} · {date_str}"
+    profile_suffix = f"（{spec.label_zh}）" if spec.id != "news" else ""
+    title = f"AI HOT {period_label}{profile_suffix} · {date_str}"
 
     entity_counter: Counter[str] = Counter()
     official_count = 0
@@ -233,6 +256,8 @@ def generate_digest_markdown(
                 sources_md.append(digest_source("原文", ev.primary_url))
             if sources_md:
                 lines.append(f"- **原始来源**：{' · '.join(sources_md)}")
+            extra_lines = render_profile_markdown_lines(ev, spec.id, prior_context=prior_map.get(ev.id))
+            lines.extend(extra_lines)
             lines.append("")
 
     if top_discourse:

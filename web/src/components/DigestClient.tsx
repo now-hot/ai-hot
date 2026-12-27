@@ -26,6 +26,14 @@ const PERIOD_OPTIONS = [
   { id: "weekly", label: "7 天", hours: 168 },
 ] as const;
 
+const PROFILE_STORAGE_KEY = "aihot.profile.v1";
+const DIGEST_PROFILES = [
+  { id: "news", label: "新闻速览" },
+  { id: "creator", label: "创作者选题" },
+  { id: "research", label: "研究工程" },
+] as const;
+type DigestProfileId = (typeof DIGEST_PROFILES)[number]["id"];
+
 export function DigestClient({
   initialDigests,
   initialEditions,
@@ -59,6 +67,7 @@ export function DigestClient({
   const [digests, setDigests] = useState<DigestRecord[]>(initialDigests);
   const [selectedId, setSelectedId] = useState<string>(initialDigests[0]?.id || "");
   const [periodType, setPeriodType] = useState<"4h" | "daily" | "weekly">("daily");
+  const [profile, setProfile] = useState<DigestProfileId>("news");
   const [useAi, setUseAi] = useState(!PUBLIC_SITE);
   const [generating, setGenerating] = useState<"digest" | "personal" | null>(PUBLIC_SITE ? "digest" : null);
   const [archiving, setArchiving] = useState(false);
@@ -160,6 +169,15 @@ export function DigestClient({
     return () => window.clearTimeout(timer);
   }, [viewMode]);
 
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(PROFILE_STORAGE_KEY);
+      if (saved === "creator" || saved === "research") setProfile(saved);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   useEffect(() => () => pending.current?.abort(), []);
 
   async function handleGenerate(mode: "digest" | "personal") {
@@ -224,6 +242,7 @@ export function DigestClient({
             window_hours: chosen.hours,
             limit,
             use_ai: !PUBLIC_SITE && useAi,
+            profile,
           }),
         });
         const result = await res.json();
@@ -418,6 +437,18 @@ export function DigestClient({
                 onClick={() => setPeriodType(p.id)}
                 className={`h-[30px] rounded-md px-2 font-medium sm:px-4 ${periodType === p.id ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"}`}>
                 {p.label}
+              </button>
+            ))}
+          </div>
+          <div role="group" aria-label="读者档案视角" className="flex rounded-lg border border-line bg-subtle p-0.5 text-xs">
+            {DIGEST_PROFILES.map((opt) => (
+              <button key={opt.id} type="button" disabled={!!generating} aria-pressed={profile === opt.id}
+                onClick={() => {
+                  setProfile(opt.id);
+                  try { localStorage.setItem(PROFILE_STORAGE_KEY, opt.id); } catch { /* ignore */ }
+                }}
+                className={`h-[30px] rounded-md px-2 font-medium sm:px-3 ${profile === opt.id ? "bg-surface text-accent-fg shadow-sm" : "text-ink-2 hover:text-ink"}`}>
+                {opt.label}
               </button>
             ))}
           </div>

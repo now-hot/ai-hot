@@ -30,6 +30,7 @@ export function SourcesClient({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [fetchingAll, setFetchingAll] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [showAllHealth, setShowAllHealth] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const [slug, setSlug] = useState("");
@@ -133,6 +134,23 @@ export function SourcesClient({
         body: JSON.stringify({ enabled: !src.enabled }),
       });
       if (res.ok) await refreshAll();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleProfileChange(src: SourceItem, nextProfile: string) {
+    setBusyId(src.id);
+    try {
+      const res = await apiFetch(`/api/sources/${src.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: nextProfile }),
+      });
+      if (res.ok) {
+        setMessage(`已将「${src.name}」绑定至 ${nextProfile} 档案。`);
+        await refreshAll();
+      }
     } finally {
       setBusyId(null);
     }
@@ -303,6 +321,91 @@ export function SourcesClient({
           </div>
         </div>
       </div>
+
+      {/* Connector & Per-Source Health Panel */}
+      {(metrics?.connectors?.x_fxtwitter || (metrics?.sources_health && metrics.sources_health.length > 0)) && (
+        <section className="rounded-xl border border-line bg-surface p-4 shadow-card space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-3">
+              连接器与信源健康面板
+            </h2>
+            {metrics.connectors?.x_fxtwitter && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-medium text-ink">X 免费连接器 (fxtwitter):</span>
+                <span
+                  className={`rounded-md px-2 py-0.5 font-semibold ${
+                    metrics.connectors.x_fxtwitter.status === "healthy"
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                      : metrics.connectors.x_fxtwitter.status === "degraded"
+                        ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                        : "bg-subtle text-ink-2"
+                  }`}
+                >
+                  {metrics.connectors.x_fxtwitter.status}
+                </span>
+                <span className="font-mono-num text-ink-3">
+                  最近轮询 {metrics.connectors.x_fxtwitter.last_polled} 账号 · 新增 {metrics.connectors.x_fxtwitter.last_new_posts} · 失败 {metrics.connectors.x_fxtwitter.last_failed}
+                  {metrics.connectors.x_fxtwitter.backed_off_handles > 0
+                    ? ` · 退避 ${metrics.connectors.x_fxtwitter.backed_off_handles}`
+                    : ""}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {metrics.sources_health && metrics.sources_health.length > 0 && (() => {
+            const enabledHealth = metrics.sources_health.filter((s) => s.enabled);
+            const shownHealth = showAllHealth ? enabledHealth : enabledHealth.slice(0, 8);
+            return (
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  {shownHealth.map((sh) => (
+                    <div
+                      key={sh.source_id}
+                      className="flex flex-col justify-between rounded-lg border border-line bg-subtle/50 p-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium text-ink" title={sh.name}>
+                          {sh.name}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            sh.health_status === "failing"
+                              ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                              : sh.health_status === "warning"
+                                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                          }`}
+                        >
+                          {sh.health_status === "failing"
+                            ? `连续失败 ${sh.consecutive_failures}`
+                            : sh.health_status === "warning"
+                              ? "波动"
+                              : "正常"}
+                        </span>
+                      </div>
+                      <div className="font-mono-num mt-1.5 flex items-center justify-between text-[11px] text-ink-3">
+                        <span>成功率 {sh.success_rate_pct}%</span>
+                        <span>{Math.round(sh.avg_duration_ms)}ms</span>
+                        <span>+{sh.recent_new_items} 条</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {enabledHealth.length > 8 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllHealth((v) => !v)}
+                    className="text-xs font-medium text-accent-fg hover:underline"
+                  >
+                    {showAllHealth ? "收起健康列表" : `展开全部 ${enabledHealth.length} 个已启用信源健康指标`}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+        </section>
+      )}
 
       {message && (
         <div className="rounded-xl border border-sky-300/70 bg-sky-50 px-4 py-2.5 text-xs text-sky-900 dark:border-cyan-500/30 dark:bg-cyan-500/10 dark:text-cyan-200">
@@ -489,6 +592,17 @@ export function SourcesClient({
                 {!PUBLIC_SITE && (
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-end gap-1.5">
+                      <select
+                        aria-label={`为 ${s.name} 绑定处理档案`}
+                        disabled={busyId === s.id}
+                        value={String(s.config_json?.profile || "news")}
+                        onChange={(e) => void handleProfileChange(s, e.target.value)}
+                        className="rounded-lg border border-line bg-subtle px-1.5 py-1 text-[11px] text-ink-2"
+                      >
+                        <option value="news">news</option>
+                        <option value="creator">creator</option>
+                        <option value="research">research</option>
+                      </select>
                       <button
                         type="button"
                         disabled={busyId === s.id}

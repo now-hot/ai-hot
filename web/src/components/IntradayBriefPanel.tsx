@@ -7,6 +7,7 @@ import {
   CheckCheck,
   Clock,
   Flame,
+  History,
   Layers,
   LoaderCircle,
   PenLine,
@@ -19,6 +20,13 @@ import type { IntradayBriefItem, IntradayBriefResponse } from "@/lib/types";
 import { intradayMaterial, intradayStory } from "@/app/digest/issue";
 
 const SEEN_BRIEF_KEY = "aihot.brief.seen.v1";
+const PROFILE_STORAGE_KEY = "aihot.profile.v1";
+const BRIEF_PROFILES = [
+  { id: "news", label: "新闻速览版" },
+  { id: "creator", label: "创作者选题版" },
+  { id: "research", label: "研究工程版" },
+] as const;
+type BriefProfileId = (typeof BRIEF_PROFILES)[number]["id"];
 
 export function IntradayBriefPanel({
   initialIntraday,
@@ -33,6 +41,7 @@ export function IntradayBriefPanel({
     initialDate || initialIntraday?.brief_date || ""
   );
   const [slot, setSlot] = useState<string>(initialIntraday?.active_slot || "live");
+  const [profile, setProfile] = useState<BriefProfileId>("news");
   const [onlyNew, setOnlyNew] = useState(false);
   const [activeGroup, setActiveGroup] = useState<string>("all");
   const [loading, setLoading] = useState(false);
@@ -76,14 +85,14 @@ export function IntradayBriefPanel({
     }
   }
 
-  async function fetchRound(nextDate: string, nextSlot: string) {
+  async function fetchRound(nextDate: string, nextSlot: string, nextProfile: BriefProfileId = profile) {
     roundRequest.current?.abort();
     const controller = new AbortController();
     roundRequest.current = controller;
     setError("");
     setLoading(true);
     try {
-      const params = new URLSearchParams({ round_slot: nextSlot });
+      const params = new URLSearchParams({ round_slot: nextSlot, profile: nextProfile });
       if (nextDate) params.set("date", nextDate);
       const res = await apiFetch(`/api/editions/intraday?${params.toString()}`, {
         cache: "no-store", signal: controller.signal,
@@ -94,6 +103,7 @@ export function IntradayBriefPanel({
       setData(json);
       setBriefDate(json.brief_date);
       setSlot(json.active_slot);
+      setProfile(nextProfile);
       setActiveGroup("all");
       if (data?.brief_date !== json.brief_date) setOnlyNew(false);
     } catch {
@@ -105,8 +115,27 @@ export function IntradayBriefPanel({
     }
   }
 
+  function handleSelectProfile(nextProfile: BriefProfileId) {
+    try {
+      localStorage.setItem(PROFILE_STORAGE_KEY, nextProfile);
+    } catch {
+      // ignore storage errors
+    }
+    void fetchRound(briefDate, slot, nextProfile);
+  }
+
   useEffect(() => {
-    if (!initialIntraday) void fetchRound(briefDate, "live");
+    let saved: BriefProfileId = "news";
+    try {
+      const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
+      if (raw === "creator" || raw === "research") saved = raw;
+    } catch {
+      // ignore
+    }
+    if (!initialIntraday || saved !== "news") {
+      setProfile(saved);
+      void fetchRound(briefDate, slot, saved);
+    }
     return () => roundRequest.current?.abort();
   }, []);
 
@@ -136,16 +165,24 @@ export function IntradayBriefPanel({
     return allItems.filter((it) => isItemUnreadOrNew(it)).length;
   }, [brief, hasSeenRecord, seenSet]);
 
-  function sendItemsToStudio(items: ReturnType<typeof intradayStory>[], title: string, skillSlug = "wechat-deep-article") {
+  function sendItemsToStudio(items: ReturnType<typeof intradayStory>[], title: string, skillSlug?: string) {
     if (!items.length || loading) return;
+    const effectiveSkill = skillSlug || (profile === "creator" ? "x-single-post" : "wechat-deep-article");
     const material = intradayMaterial(items, title, window.location.origin);
+    const creatorNotes = items
+      .map((it) => it.profile_view?.studio_seed)
+      .filter((s): s is string => Boolean(s))
+      .join("\n\n---\n\n");
+    const enrichedMaterial = creatorNotes
+      ? { ...material, text: `${creatorNotes}\n\n${material.text}` }
+      : material;
     try {
       const key = crypto.randomUUID();
       sessionStorage.setItem(
         "aihot.studio.brief.v1." + key,
-        JSON.stringify({ ...material, createdAt: Date.now(), admin: Boolean(ADMIN_BASE) })
+        JSON.stringify({ ...enrichedMaterial, createdAt: Date.now(), admin: Boolean(ADMIN_BASE) })
       );
-      push(`/studio?brief=${encodeURIComponent(key)}&skill=${encodeURIComponent(skillSlug)}`);
+      push(`/studio?brief=${encodeURIComponent(key)}&skill=${encodeURIComponent(effectiveSkill)}`);
     } catch {
       setError("此标签页无法暂存素材，请复制原文后到发帖工坊粘贴。");
     }
@@ -216,6 +253,22 @@ export function IntradayBriefPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div role="group" aria-label="简报档案视角" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
+              {BRIEF_PROFILES.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={loading}
+                  aria-pressed={profile === opt.id}
+                  onClick={() => handleSelectProfile(opt.id)}
+                  className={`rounded-md px-2 py-1 font-medium transition ${
+                    profile === opt.id ? "bg-accent text-white" : "text-ink-3 hover:text-ink"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <span className="inline-flex items-center gap-1 text-ink-3">
               <Clock size={13} />
               {brief.next_round_label}
@@ -352,6 +405,71 @@ export function IntradayBriefPanel({
                         </dd>
                       </div>
                     </dl>
+
+                    {profile === "creator" && item.profile_view?.topic_hook && (
+                      <div className="mt-2.5 space-y-1 rounded-lg border border-accent/25 bg-accent-soft/45 p-3 text-xs leading-5 text-ink-2">
+                        <p>
+                          <strong className="text-accent-fg">选题钩子：</strong>
+                          {item.profile_view.topic_hook}
+                        </p>
+                        {item.profile_view.angles && item.profile_view.angles.length > 0 && (
+                          <p>
+                            <strong className="text-ink">切入角度：</strong>
+                            {item.profile_view.angles.slice(0, 2).join(" ｜ ")}
+                          </p>
+                        )}
+                        {item.profile_view.controversy_points && item.profile_view.controversy_points.length > 0 && (
+                          <p>
+                            <strong className="text-ink">争议焦点：</strong>
+                            {item.profile_view.controversy_points[0]}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {profile === "research" && item.profile_view?.technical_details && (
+                      <div className="mt-2.5 space-y-1 rounded-lg border border-sky-500/25 bg-sky-500/5 p-3 text-xs leading-5 text-ink-2">
+                        <p>
+                          <strong className="text-ink">技术细节：</strong>
+                          {item.profile_view.technical_details[0]}
+                        </p>
+                        {item.profile_view.papers_and_repos && item.profile_view.papers_and_repos.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <strong className="text-ink">论文/仓库：</strong>
+                            {item.profile_view.papers_and_repos.slice(0, 3).map((ref) => (
+                              <a
+                                key={ref.url}
+                                href={ref.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 text-accent-fg hover:underline"
+                              >
+                                {ref.label.slice(0, 36)}
+                                <ArrowUpRight size={11} />
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {item.prior_context && item.prior_context.length > 0 && (
+                      <div className="mt-2.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink-2">
+                        <span className="mr-1.5 inline-flex items-center gap-1 font-semibold text-ink">
+                          <History size={12} className="text-accent-fg" />
+                          近 30 天前情：
+                        </span>
+                        {item.prior_context.slice(0, 2).map((p, pIdx) => (
+                          <span key={p.event_id}>
+                            {pIdx > 0 ? "；" : ""}
+                            <span className="font-mono-num text-[11px] text-ink-3">{p.date} </span>
+                            <Link href={`/events/${encodeURIComponent(p.event_id)}`} className="hover:text-accent-fg hover:underline">
+                              {p.title}
+                            </Link>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Clean Source + Studio Footer */}

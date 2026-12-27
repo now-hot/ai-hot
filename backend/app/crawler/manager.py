@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import defaultdict
 from copy import deepcopy
@@ -37,7 +38,9 @@ from app.pipeline.extractor import canonicalize_url, compute_content_hash, detec
 from app.pipeline.insight_engine import enrich_top_recent_events
 from app.pipeline.translator import translate_untranslated_records
 from app.crawler.express_collector import sync_raw_items_into_express
-from app.pipeline.express_classifier import translate_pending_express_posts
+from app.pipeline.express_classifier import backlink_orphan_express_posts, translate_pending_express_posts
+
+logger = logging.getLogger("aihot.crawler")
 
 
 async def _dispatch_crawler(source: Source, known_urls: set[str]) -> CrawlResult:
@@ -337,6 +340,7 @@ async def run_post_ingest_enrichment(
         fetch_remote=True,
     )
     express_proj = sync_raw_items_into_express(db, lookback_days=7, limit=250)
+    express_linked = backlink_orphan_express_posts(db, lookback_hours=72, limit=120)
     express_translated = 0
     if settings.enable_free_translation:
         express_translated = await translate_pending_express_posts(db, limit=60)
@@ -344,6 +348,7 @@ async def run_post_ingest_enrichment(
         **translation_stats,
         **enrich_stats,
         "express_projected": express_proj["new_posts"],
+        "express_backlinked": express_linked,
         "express_translated": express_translated,
     }
 
@@ -383,6 +388,8 @@ async def fetch_sources_batch(
     sem = asyncio.Semaphore(max_concurrency)
     host_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
+    batch_t0 = time.monotonic()
+
     async def _run_one(src: Source) -> tuple[Source, CrawlResult, int]:
         t0 = time.monotonic()
         try:
@@ -390,7 +397,7 @@ async def fetch_sources_batch(
                 t0 = time.monotonic()
                 res = await _dispatch_crawler(src, known_by_source.get(src.id, set()))
         except Exception as exc:
-            res = CrawlResult(status="error", error=f"Crawler failed ({type(exc).__name__})")
+            res = CrawlResult(status="error", error=f"{type(exc).__name__}: {str(exc)[:220]}".strip(": "))
         return src, res, int((time.monotonic() - t0) * 1000)
 
     total_fetched = 0
@@ -406,16 +413,24 @@ async def fetch_sources_batch(
                 outcome = _ingest_crawl_result(db, by_id[snapshot.id], res, dur_ms)
             except Exception as exc:
                 db.rollback()
+                err_msg = f"PersistError({type(exc).__name__}): {str(exc)[:180]}".strip(": ")
+                logger.warning("source_persist_error source=%s duration_ms=%d error=%s", snapshot.slug, dur_ms, err_msg)
                 errors.append({
                     "source": snapshot.name,
                     "slug": snapshot.slug,
-                    "error": f"Could not persist crawl ({type(exc).__name__})",
+                    "error": err_msg,
                 })
                 continue
             total_fetched += outcome["fetched"]
             total_new += outcome["new_items"]
             all_touched.update(outcome.get("event_ids", []))
             if outcome["error"]:
+                logger.warning(
+                    "source_crawl_error source=%s duration_ms=%d error=%s",
+                    snapshot.slug,
+                    dur_ms,
+                    outcome["error"][:240],
+                )
                 errors.append({"source": snapshot.name, "slug": snapshot.slug, "error": outcome["error"]})
     finally:
         for task in tasks:
@@ -426,6 +441,16 @@ async def fetch_sources_batch(
     if run_post_ingest and total_new > 0 and settings.enable_free_translation:
         await run_post_ingest_enrichment(db, event_limit=150, discourse_limit=100, enrich_limit=18)
 
+    batch_ms = int((time.monotonic() - batch_t0) * 1000)
+    logger.info(
+        "crawler_batch_done sources=%d fetched=%d new=%d events=%d failed=%d duration_ms=%d",
+        len(sources),
+        total_fetched,
+        total_new,
+        len(all_touched),
+        len(errors),
+        batch_ms,
+    )
     return {
         "sources_processed": len(sources),
         "fetched_items": total_fetched,
@@ -433,6 +458,7 @@ async def fetch_sources_batch(
         "events_created_or_updated": len(all_touched),
         "errors": errors,
         "touched_event_ids": list(all_touched),
+        "duration_ms": batch_ms,
     }
 
 

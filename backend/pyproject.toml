@@ -1,6 +1,6 @@
 [project]
 name = "aihot-backend"
-version = "0.1.0"
+version = "0.2.0"
 description = "AI HOT — Zero-cost-first AI industry event intelligence engine with pluggable AI and files-glean MCP integration"
 requires-python = ">=3.12"
 dependencies = [

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.ai.analyzer import analyze_event_with_ai
 from app.ai.provider import load_ai_config
+from app.config import settings
 from app.database import ensure_utc, get_db, utc_now
 from app.integrations.glean_archiver import archive_markdown_to_glean
 from app.models import Event, EventItem, EventNote, GeneratedPost, GleanArchive, RawItem, Source
@@ -16,8 +17,11 @@ from app.pipeline.clustering import compute_event_similarity, find_related_discu
 from app.pipeline.deep_reader import clean_summary_text
 from app.pipeline.digest import build_event_markdown
 from app.pipeline.editorial import classify_progress, select_highlights, selection_reason
+from app.pipeline.history_context import find_prior_context
 from app.pipeline.insight_engine import enrich_event_deep_brief
 from app.pipeline.intraday_brief import collapse_same_repo_releases, event_has_substantive_summary
+from app.pipeline.profiles import build_event_profile_view
+from app.pipeline.quota import balance_events, load_editorial_quota
 from app.routers.admin_auth import guest_access
 from app.schemas import (
     EventCardOut,
@@ -148,24 +152,28 @@ def _primary_source_slug(ev: Event) -> str:
     return "unknown"
 
 
-def _apply_source_diversity(events: list[Event], *, max_per_source: int = 2, head_window: int = 12) -> list[Event]:
-    """Soft-cap repeated single-source cards inside the top window while preserving all items."""
-    selected: list[Event] = []
-    deferred: list[Event] = []
-    counts: Counter[str] = Counter()
-
-    for ev in events:
-        if len(selected) >= head_window:
-            deferred.append(ev)
-            continue
-        slug = _primary_source_slug(ev)
-        if counts[slug] < max_per_source:
-            selected.append(ev)
-            counts[slug] += 1
-        else:
-            deferred.append(ev)
-
-    return selected + deferred
+def _apply_source_diversity(
+    events: list[Event],
+    *,
+    max_per_source: int = 2,
+    head_window: int = 12,
+    max_per_category: int | None = None,
+    max_platform_share: float | None = None,
+) -> list[Event]:
+    """Balance repeated single-source/category cards inside the top window while preserving remaining items."""
+    if not events:
+        return []
+    head = balance_events(
+        events,
+        limit=min(head_window, len(events)),
+        max_per_source=max_per_source,
+        max_per_category=max_per_category,
+        max_platform_share=max_platform_share,
+        strict=False,
+    )
+    head_ids = {ev.id for ev in head}
+    tail = [ev for ev in events if ev.id not in head_ids]
+    return head + tail
 
 
 def _serialize_archive(arc: GleanArchive | None) -> dict | None:
@@ -388,8 +396,15 @@ def list_events(
         and not bookmarked_only
     )
     if use_diversity:
+        quota = load_editorial_quota(db)
         pool = collapse_same_repo_releases(list(db.scalars(stmt.limit(max(limit * 3, 60))).all()))
-        rows = _apply_source_diversity(pool, max_per_source=2, head_window=min(12, limit))[:limit]
+        rows = _apply_source_diversity(
+            pool,
+            max_per_source=min(2, quota["max_per_source"]),
+            head_window=min(12, limit),
+            max_per_category=max(2, quota["max_per_category"]),
+            max_platform_share=quota["max_x_share"],
+        )[:limit]
     else:
         rows = db.scalars(stmt.offset(offset).limit(limit)).all()
     return [_serialize_event_card(ev, guest=guest) for ev in rows]
@@ -444,7 +459,7 @@ def merge_two_events(payload: EventMergeRequest, db: Session = Depends(get_db)):
         merged = merge_events(db, payload.target_event_id, payload.source_event_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return get_event_detail(merged.id, db, guest=False)
+    return get_event_detail(merged.id, profile="news", db=db, guest=False)
 
 
 @router.post("/{event_id}/split/{raw_item_id}")
@@ -524,7 +539,12 @@ def _find_related_events_and_repos(db: Session, ev: Event, *, guest: bool, limit
 
 
 @router.get("/{event_id}", response_model=EventDetailOut)
-def get_event_detail(event_id: str, db: Session = Depends(get_db), guest: bool = Depends(guest_access)):
+def get_event_detail(
+    event_id: str,
+    db: Session = Depends(get_db),
+    guest: bool = Depends(guest_access),
+    profile: str = Query(default="news", pattern="^(news|creator|research)$"),
+):
     ev = db.scalar(
         select(Event)
         .where(or_(Event.id == event_id, Event.slug == event_id))
@@ -554,6 +574,8 @@ def get_event_detail(event_id: str, db: Session = Depends(get_db), guest: bool =
 
     related_discourse = [_serialize_raw_item(d) for d in find_related_discussions(db, ev, limit=6)]
     related_events, related_repos = _find_related_events_and_repos(db, ev, guest=guest)
+    prior_context = find_prior_context(db, ev, lookback_days=30, limit=3)
+    profile_view = build_event_profile_view(ev, profile, prior_context=prior_context)
 
     arc = None
     user_note: EventNoteOut | None = None
@@ -579,6 +601,8 @@ def get_event_detail(event_id: str, db: Session = Depends(get_db), guest: bool =
         related_discussions=related_discourse,
         related_events=related_events,
         related_repos=related_repos,
+        prior_context=prior_context,
+        profile_view=profile_view,
         glean_archive=_serialize_archive(arc),
         user_note=user_note,
         linked_posts=linked_posts,
@@ -628,7 +652,11 @@ def delete_event_note(event_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/{event_id}/enrich-deep", response_model=EventDetailOut)
-async def trigger_event_deep_enrichment(event_id: str, db: Session = Depends(get_db)):
+async def trigger_event_deep_enrichment(
+    event_id: str,
+    profile: str = Query(default="news", pattern="^(news|creator|research)$"),
+    db: Session = Depends(get_db),
+):
     """On-demand zero-key full-article, GitHub README & multi-stance community opinion deep enrichment."""
     ev = db.scalar(
         select(Event)
@@ -638,7 +666,7 @@ async def trigger_event_deep_enrichment(event_id: str, db: Session = Depends(get
     if ev is None:
         raise HTTPException(status_code=404, detail="Event not found")
     await enrich_event_deep_brief(db, ev, fetch_remote=True)
-    return get_event_detail(ev.id, db, guest=False)
+    return get_event_detail(ev.id, db, guest=False, profile=profile)
 
 
 @router.patch("/{event_id}/state", response_model=EventCardOut)
@@ -660,14 +688,18 @@ def update_event_triage_state(event_id: str, payload: EventStateUpdate, db: Sess
 
 
 @router.post("/{event_id}/analyze", response_model=EventDetailOut)
-async def trigger_event_ai_analysis(event_id: str, db: Session = Depends(get_db)):
+async def trigger_event_ai_analysis(
+    event_id: str,
+    profile: str = Query(default="news", pattern="^(news|creator|research)$"),
+    db: Session = Depends(get_db),
+):
     try:
-        await analyze_event_with_ai(db, event_id)
+        await analyze_event_with_ai(db, event_id, profile=profile)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return get_event_detail(event_id, db, guest=False)
+    return get_event_detail(event_id, db, guest=False, profile=profile)
 
 
 @router.post("/{event_id}/archive-glean")

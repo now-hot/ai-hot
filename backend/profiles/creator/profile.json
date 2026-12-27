@@ -1,0 +1,21 @@
+{
+  "id": "creator",
+  "name": "Creator Studio",
+  "label_zh": "创作者选题版",
+  "description": "面向 X / 公众号 / 播客创作者：提炼传播钩子、切入角度与争议讨论点，一键转入发帖工坊。",
+  "target_audience": "AI 内容创作者、科技博主、开发者布道师",
+  "quota": {
+    "max_per_source": 2,
+    "max_per_category": 4,
+    "max_platform_share": 0.45,
+    "min_importance": 20
+  },
+  "category_weights": {
+    "model_release": 8,
+    "ai_coding": 8,
+    "agent": 7,
+    "product": 6,
+    "industry": 4
+  },
+  "output_fields": ["summary", "topic_hook", "angles", "controversy_points", "prior_context"]
+}

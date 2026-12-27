@@ -1,0 +1,15 @@
+{
+  "id": "news",
+  "name": "News Brief",
+  "label_zh": "新闻速览版",
+  "description": "默认客观情报视角：事实优先、来源可追溯、严格区分官方实锤与社区热议。",
+  "target_audience": "AI 从业者、产品与技术决策者",
+  "quota": {
+    "max_per_source": 3,
+    "max_per_category": 4,
+    "max_platform_share": 0.35,
+    "min_importance": 0
+  },
+  "category_weights": {},
+  "output_fields": ["summary", "credibility", "sources", "prior_context"]
+}

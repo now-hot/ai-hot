@@ -380,6 +380,7 @@ class MonitoredAccount(Base):
     last_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_post_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     total_posts: Mapped[int] = mapped_column(Integer, default=0)
+    connector_state_json: Mapped[dict] = mapped_column(JSON, default=dict)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)

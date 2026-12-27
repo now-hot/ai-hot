@@ -48,6 +48,7 @@ class SourceCreate(BaseModel):
     priority: int = Field(default=50, ge=1, le=100)
     poll_interval_minutes: int = Field(default=20, ge=2, le=1440)
     enabled: bool = True
+    profile: str | None = Field(default=None, pattern="^(news|creator|research)$")
     config_json: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -60,7 +61,20 @@ class SourceUpdate(BaseModel):
     priority: int | None = Field(default=None, ge=1, le=100)
     poll_interval_minutes: int | None = Field(default=None, ge=2, le=1440)
     enabled: bool | None = None
+    profile: str | None = Field(default=None, pattern="^(news|creator|research)$")
     config_json: dict[str, Any] | None = None
+
+
+class EditorialQuotaOut(BaseModel):
+    max_per_source: int
+    max_per_category: int
+    max_x_share: float
+
+
+class EditorialQuotaUpdate(BaseModel):
+    max_per_source: int = Field(default=3, ge=1, le=20)
+    max_per_category: int = Field(default=4, ge=1, le=30)
+    max_x_share: float = Field(default=0.35, ge=0.0, le=1.0)
 
 
 class RawItemOut(BaseModel):
@@ -163,6 +177,8 @@ class EventDetailOut(EventCardOut):
     related_discussions: list[RawItemOut] = Field(default_factory=list)
     related_events: list[EventCardOut] = Field(default_factory=list)
     related_repos: list[dict[str, Any]] = Field(default_factory=list)
+    prior_context: list[dict[str, Any]] = Field(default_factory=list)
+    profile_view: dict[str, Any] | None = None
     glean_archive: dict[str, Any] | None = None
     user_note: EventNoteOut | None = None
     linked_posts: list[LinkedPostSummary] = Field(default_factory=list)
@@ -202,6 +218,7 @@ class DigestGenerateRequest(BaseModel):
     window_hours: int = Field(default=24, ge=4, le=168)
     limit: int = Field(default=12, ge=3, le=30)
     use_ai: bool = True
+    profile: str = Field(default="news", pattern="^(news|creator|research)$")
 
 
 class AiSettingsOut(BaseModel):

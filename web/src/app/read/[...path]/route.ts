@@ -2,6 +2,37 @@ import type { NextRequest } from "next/server";
 import { PUBLIC_SITE } from "@/lib/api";
 import { publicJson, serverBackendUrl, serverFetchJson } from "@/lib/serverApi";
 
+const CACHEABLE_READ_ENDPOINTS = new Set([
+  "events",
+  "events/overview",
+  "editions",
+  "editions/intraday",
+  "editions/weekly",
+  "topics",
+  "rankings/heat",
+  "digests/profiles",
+]);
+
+async function weakEtag(body: string): Promise<string> {
+  const bytes = new TextEncoder().encode(body);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(digest))
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `W/"${hex}"`;
+}
+
+function etagMatches(inm: string | null, current: string): boolean {
+  if (!inm) return false;
+  const norm = (t: string) => t.trim().replace(/^[Ww]\//, "").replace(/-gzip"$/, '"');
+  const cur = norm(current);
+  return inm.split(",").some((part) => {
+    const p = part.trim();
+    return p === "*" || norm(p) === cur;
+  });
+}
+
 export async function GET(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   if (!PUBLIC_SITE) return new Response(null, { status: 404 });
 
@@ -29,7 +60,24 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     }
   }
   const data = await serverFetchJson(`/api/${endpoint}${request.nextUrl.search}`);
-  return data === null ? new Response(null, { status: 404 }) : Response.json(data);
+  if (data === null) return new Response(null, { status: 404 });
+  if (CACHEABLE_READ_ENDPOINTS.has(endpoint)) {
+    const body = JSON.stringify(data);
+    const etag = await weakEtag(body);
+    const headers: Record<string, string> = {
+      ETag: etag,
+      "Cache-Control": "public, max-age=20",
+      Vary: "Accept-Encoding",
+    };
+    if (etagMatches(request.headers.get("if-none-match"), etag)) {
+      return new Response(null, { status: 304, headers });
+    }
+    return new Response(body, {
+      status: 200,
+      headers: { ...headers, "Content-Type": "application/json; charset=utf-8" },
+    });
+  }
+  return Response.json(data);
 }
 
 // Only these isolated actions can cross from the public site into the private API.

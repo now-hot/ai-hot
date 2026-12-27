@@ -23,6 +23,8 @@ from app.pipeline.intraday_brief import (
     collapse_same_repo_releases,
     event_has_substantive_summary,
 )
+from app.pipeline.history_context import build_prior_context_map
+from app.pipeline.quota import balance_events, load_editorial_quota
 from app.pipeline.topic_tracker import (
     CURATED_TOPIC_TRACKS,
     matches_track_event,
@@ -193,12 +195,27 @@ def build_weekly_brief_payload(
         if ep.event_id and ep.event_id not in express_by_event:
             express_by_event[ep.event_id] = ep
 
-    # Layer 1: Weekly Headlines (Top 4 verified/highest-impact events with entity diversity)
+    # Layer 1: Weekly Headlines (Top 4 verified/highest-impact events with source + entity diversity)
+    quota = load_editorial_quota(db)
+    balanced_retained = balance_events(
+        retained_events,
+        limit=len(retained_events),
+        max_per_source=max(3, quota["max_per_source"] * 2),
+        max_platform_share=quota["max_x_share"],
+        strict=True,
+    )
+    headline_pool = balance_events(
+        balanced_retained,
+        limit=12,
+        max_per_source=1,
+        max_platform_share=quota["max_x_share"],
+        strict=False,
+    )
     headlines_ev: list[Event] = []
     seen_primary_ent: Counter[str] = Counter()
-    for ev in retained_events:
+    for ev in headline_pool:
         first_ent = str((ev.entities_json or [""])[0]).lower()
-        if first_ent and seen_primary_ent[first_ent] >= 2 and len(retained_events) > 8:
+        if first_ent and seen_primary_ent[first_ent] >= 2 and len(headline_pool) > 8:
             continue
         headlines_ev.append(ev)
         if first_ent:
@@ -206,18 +223,20 @@ def build_weekly_brief_payload(
         if len(headlines_ev) >= 4:
             break
     headline_ids = {ev.id for ev in headlines_ev}
+    prior_map = build_prior_context_map(db, balanced_retained[:60], lookback_days=30, limit_per_event=2, as_of=ref_now) if balanced_retained else {}
 
     # Layer 2: Thematic Storylines organized by Curated Industry Tracks
     themes_out: list[dict[str, Any]] = []
     used_in_themes: set[str] = set()
     for spec in CURATED_TOPIC_TRACKS:
-        t_evs = [ev for ev in retained_events if matches_track_event(spec, ev)]
+        t_evs = [ev for ev in balanced_retained if matches_track_event(spec, ev)]
         if not t_evs:
             continue
         t_express = [ep for ep in express_posts if matches_track_express(spec, ep)]
         # Prefer non-headline events first, then include headlines if track is small so each theme is cohesive
         non_head = [ev for ev in t_evs if ev.id not in headline_ids]
-        picked = (non_head[:5] if len(non_head) >= 2 else t_evs[:5])
+        raw_pick = non_head if len(non_head) >= 2 else t_evs
+        picked = balance_events(raw_pick, limit=5, max_per_source=2, max_platform_share=quota["max_x_share"], strict=False)
         used_in_themes.update(ev.id for ev in picked)
 
         verified_cnt = sum(1 for ev in t_evs if ev.credibility_status in _VERIFIED_CREDIBILITY)
@@ -246,7 +265,12 @@ def build_weekly_brief_payload(
                 "express_count": len(t_express),
                 "key_entities": top_ents,
                 "items": [
-                    _serialize_brief_event(ev, express_by_event=express_by_event, prev_event_ids=set())
+                    _serialize_brief_event(
+                        ev,
+                        express_by_event=express_by_event,
+                        prev_event_ids=set(),
+                        prior_context=prior_map.get(ev.id),
+                    )
                     for ev in picked
                 ],
             }

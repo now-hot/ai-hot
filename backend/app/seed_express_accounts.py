@@ -83,7 +83,7 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("MistralAI", "Mistral AI", "company", "Mistral", ["Mistral", "Open-Weight"], "Mistral AI 模型与企业服务发布",
           entities=["Mistral"], priority=93, is_official=True),
     _acct("cursor_ai", "Cursor", "company", "Anysphere", ["AI Coding", "IDE", "Agent"], "Cursor AI 编辑器官方发布与更新日志",
-          rss_url="https://cursor.com/changelog/rss.xml", entities=["Cursor"], priority=96, is_official=True),
+          x_handle="", rss_url="https://cursor.com/changelog/rss.xml", entities=["Cursor"], priority=96, is_official=True),
     _acct("perplexity_ai", "Perplexity", "company", "Perplexity", ["AI Search", "Agent"], "Perplexity AI 搜索与深度研究产品动态",
           entities=["Perplexity"], priority=92, is_official=True),
     _acct("ollama", "Ollama", "company", "Ollama", ["Local LLM", "Inference"], "Ollama 本地模型运行引擎更新",
@@ -93,21 +93,21 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("lmsysorg", "LMSYS Org", "company", "LMSYS", ["Chatbot Arena", "SGLang", "Eval"], "LMSYS Chatbot Arena 盲测榜单与 SGLang 推理团队",
           github_repo="sgl-project/sglang", entities=["SGLang"], priority=93, is_official=True),
     _acct("LangChainAI", "LangChain", "company", "LangChain", ["Agent", "LangGraph", "Workflow"], "LangChain 与 LangGraph Agent 框架官方动态",
-          bsky_actor="langchain.bsky.social", rss_url="https://blog.langchain.dev/rss/", github_repo="langchain-ai/langgraph", entities=["LangChain"], priority=91, is_official=True),
+          x_handle="LangChain", bsky_actor="langchain.bsky.social", rss_url="https://blog.langchain.dev/rss/", github_repo="langchain-ai/langgraph", entities=["LangChain"], priority=91, is_official=True),
     _acct("vercel", "Vercel", "company", "Vercel", ["AI SDK", "v0", "Web"], "Vercel AI SDK 与 v0 生成式前端更新",
           rss_url="https://vercel.com/atom", entities=["Vercel"], priority=89, is_official=True),
     _acct("OpenRouterAI", "OpenRouter", "company", "OpenRouter", ["API", "Pricing", "Routing"], "OpenRouter 新模型上线与价格吞吐风向标",
-          entities=["OpenRouter"], priority=92, is_official=True),
+          x_handle="OpenRouter", entities=["OpenRouter"], priority=92, is_official=True),
     _acct("ArtificialAnlys", "Artificial Analysis", "company", "Artificial Analysis", ["Benchmark", "Latency", "Pricing"], "全球大模型质量、速度与价格独立评测机构",
           entities=["Artificial Analysis"], priority=93, is_official=True),
     _acct("dify_ai", "Dify.AI", "company", "Dify", ["Agent", "LLMOps", "OpenSource"], "Dify 开源 Agent 工作流平台动态",
           github_repo="langgenius/dify", entities=["Dify"], priority=88, is_official=True),
     _acct("AllHandsAI", "OpenHands", "company", "All Hands AI", ["Coding Agent", "OpenSource"], "OpenHands (原 OpenDevin) 开源自主编程 Agent",
-          github_repo="All-Hands-AI/OpenHands", entities=["OpenHands"], priority=88, is_official=True),
+          x_handle="OpenHandsDev", github_repo="All-Hands-AI/OpenHands", entities=["OpenHands"], priority=88, is_official=True),
     _acct("cline", "Cline", "company", "Cline", ["Coding Agent", "IDE", "MCP"], "Cline 开源 IDE 编程 Agent 官方更新",
           github_repo="cline/cline", entities=["Cline"], priority=88, is_official=True),
     _acct("ModelContextPrt", "Model Context Protocol", "company", "MCP", ["MCP", "Agent", "Tool Use"], "MCP 模型上下文协议官方更新与 SDK 进展",
-          rss_url="https://blog.modelcontextprotocol.io/index.xml", github_repo="modelcontextprotocol/python-sdk", entities=["MCP"], priority=93, is_official=True),
+          x_handle="", rss_url="https://blog.modelcontextprotocol.io/index.xml", github_repo="modelcontextprotocol/python-sdk", entities=["MCP"], priority=93, is_official=True),
     _acct("MoonshotAI", "Moonshot AI (Kimi)", "company", "Moonshot", ["Kimi", "Reasoning"], "月之暗面 Kimi 官方海外与技术发布",
           entities=["Moonshot"], priority=91, is_official=True),
     _acct("ZhipuAI", "Zhipu AI (GLM)", "company", "Zhipu", ["GLM", "Agent", "Open-Weight"], "智谱 GLM 系列模型与 Agent 官方动态",
@@ -199,7 +199,7 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("JunyangLin", "Junyang Lin (林俊旸)", "researcher", "Alibaba Qwen", ["Qwen", "Open-Weight", "Coding"], "阿里通义千问 Qwen 技术核心负责人",
           entities=["Qwen", "Alibaba"], priority=94),
     _acct("BinyuanHui", "Binyuan Hui", "researcher", "Alibaba Qwen", ["Qwen Coder", "AI Coding"], "Qwen-Coder 代码大模型核心研究者",
-          entities=["Qwen", "Alibaba"], priority=90),
+          x_handle="huybery", entities=["Qwen", "Alibaba"], priority=90),
 
     # === 4. 独立开发者及开源作者 (developer) ===
     _acct("simonw", "Simon Willison", "developer", "Datasette", ["LLM Tools", "AI Coding", "Eval"], "Django 联合创始人，全球最活跃的 LLM 工具一手实测与工程拆解者",
@@ -243,7 +243,7 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("deedydas", "Deedy Das", "blogger", "Menlo Ventures", ["Benchmarks", "Startups", "AI Coding"], "硅谷 AI 产品实测、算力账本与行业数据深度拆解",
           priority=88),
     _acct("thedecoder_ai", "The Decoder", "blogger", "The Decoder", ["News", "Research", "Product"], "专注大模型研究与产品更新的专业科技媒体",
-          rss_url="https://the-decoder.com/feed/", priority=88),
+          x_handle="", rss_url="https://the-decoder.com/feed/", priority=88),
     _acct("tldrai", "TLDR AI", "blogger", "TLDR", ["Daily Brief", "Product", "Research"], "极简高信噪比海外 AI 每日精选",
           rss_url="https://tldr.tech/api/rss/ai", priority=87),
     _acct("Scobleizer", "Robert Scoble", "blogger", "Tech Scout", ["X Lists", "Startups", "AI Demos"], "硅谷高活跃度 AI 产品与发布会追踪观察者",
@@ -285,6 +285,7 @@ def seed_monitored_accounts(db: Session) -> int:
     """Idempotently seed built-in monitored accounts without overwriting admin customizations."""
     existing = {row.handle.lower(): row for row in db.scalars(select(MonitoredAccount)).all()}
     added = 0
+    updated = False
     for spec in INITIAL_MONITORED_ACCOUNTS:
         key = spec["handle"].lower()
         if key not in existing:
@@ -292,15 +293,30 @@ def seed_monitored_accounts(db: Session) -> int:
             added += 1
         else:
             acct = existing[key]
-            # Backfill newly enriched non-empty connectors if previously blank
+            # Backfill newly enriched non-empty connectors if previously blank,
+            # and migrate known stale/404 default x_handle values when uncustomized.
+            if (
+                acct.x_handle
+                and acct.x_handle.lower() == spec["handle"].lower()
+                and acct.x_handle != spec.get("x_handle", "")
+            ):
+                acct.x_handle = spec.get("x_handle", "")
+                updated = True
+            elif not acct.x_handle and spec.get("x_handle"):
+                acct.x_handle = spec["x_handle"]
+                updated = True
             if not acct.bsky_actor and spec.get("bsky_actor"):
                 acct.bsky_actor = spec["bsky_actor"]
+                updated = True
             if not acct.rss_url and spec.get("rss_url"):
                 acct.rss_url = spec["rss_url"]
+                updated = True
             if not acct.github_repo and spec.get("github_repo"):
                 acct.github_repo = spec["github_repo"]
+                updated = True
             if not acct.entity_aliases and spec.get("entity_aliases"):
                 acct.entity_aliases = spec["entity_aliases"]
-    if added:
+                updated = True
+    if added or updated:
         db.commit()
     return added

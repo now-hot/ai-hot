@@ -12,6 +12,7 @@ from app.database import ensure_utc
 from app.models import DailyEdition, Event, EventItem, RawItem
 from app.pipeline.digest import digest_inline, digest_source
 from app.pipeline.editorial import classify_progress, is_highlight_material, select_highlights
+from app.pipeline.quota import QuotaPolicy, apply_quota, event_platform_key, load_editorial_quota
 
 LOCAL = timezone(timedelta(hours=8))
 
@@ -52,6 +53,8 @@ def ensure_daily_edition(db: Session, now: datetime) -> DailyEdition | None:
         f"# AI HOT 日报 · {day.isoformat()}", "",
         f"{start:%Y-%m-%d} 08:00 至 {end:%Y-%m-%d} 08:00（UTC+8）", "",
     ]
+    quota = load_editorial_quota(db)
+    eligible_pairs: list[tuple[Event, RawItem, bool]] = []
     for event in candidates:
         history = [
             link.raw_item for link in event.item_links
@@ -66,6 +69,23 @@ def ensure_daily_edition(db: Session, now: datetime) -> DailyEdition | None:
             continue
         # Use the actual report in the edition window, never a later event summary.
         item = max(reports, key=lambda r: (r.source.credibility_tier == "official", ensure_utc(r.published_at), r.id))
+        eligible_pairs.append((event, item, follow_up))
+
+    balanced_pairs = apply_quota(
+        eligible_pairs,
+        QuotaPolicy(
+            limit=12,
+            max_per_source=quota["max_per_source"],
+            max_per_category=quota["max_per_category"],
+            max_platform_share=quota["max_x_share"],
+            strict=True,
+        ),
+        source_key=lambda row: row[1].source_id,
+        category_key=lambda row: row[0].category or "industry",
+        platform_key=lambda row: event_platform_key(row[0]),
+    )
+
+    for event, item, follow_up in balanced_pairs:
         selected.append(event.id)
         title = digest_inline(item.title_zh or item.title)
         local_time = ensure_utc(item.published_at).astimezone(LOCAL)
@@ -77,8 +97,6 @@ def ensure_daily_edition(db: Session, now: datetime) -> DailyEdition | None:
         excerpt = digest_inline(item.excerpt_zh or item.excerpt or "")
         if excerpt and excerpt != title:
             lines.extend([f"> {excerpt}", ""])
-        if len(selected) >= 12:
-            break
     if not selected:
         lines.append("本期暂无符合精选标准的新事件或进展。")
 

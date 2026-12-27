@@ -13,6 +13,11 @@ from app.database import ensure_utc, utc_now
 from app.models import Event, EventItem, ExpressPost, RawItem, Source
 from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS, brief_events_query
 from app.pipeline.express_classifier import EXPRESS_CATEGORY_LABELS
+from app.pipeline.history_context import build_prior_context_map, find_prior_context
+from app.pipeline.intraday_brief import collapse_same_repo_releases
+from app.pipeline.profiles import build_event_profile_view, get_profile, rank_events_for_profile
+from app.pipeline.quota import load_editorial_quota
+from app.pipeline.topic_tracker import build_topic_dossier, list_curated_tracks_summary
 
 SUPPORTED_PROTOCOL_VERSIONS = {"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 MAX_TEXT_BUDGET = 15_000
@@ -59,6 +64,20 @@ MCP_TOOLS: list[dict[str, Any]] = [
                         "policy",
                         "industry",
                     ],
+                },
+                "profile": {
+                    "type": "string",
+                    "description": "读者档案视角：news（新闻速览，默认）、creator（创作者选题钩子/角度/争议）、research（研究工程细节与论文仓库）。",
+                    "enum": ["news", "creator", "research"],
+                },
+                "lang": {
+                    "type": "string",
+                    "description": "输出语言：zh（中文，默认）、en（英文原文）、bilingual（中英双语）。",
+                    "enum": ["zh", "en", "bilingual"],
+                },
+                "include_history": {
+                    "type": "boolean",
+                    "description": "是否附带近 30 天历史前情脉络，默认 true。",
                 },
             },
         },
@@ -153,6 +172,16 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "description": "事件的 UUID 或 slug（可从 get_today_brief 或 search_events 返回结果中获取）。",
                     "minLength": 2,
                     "maxLength": 200,
+                },
+                "profile": {
+                    "type": "string",
+                    "description": "读者档案视角：news / creator / research。",
+                    "enum": ["news", "creator", "research"],
+                },
+                "lang": {
+                    "type": "string",
+                    "description": "输出语言：zh / en / bilingual。",
+                    "enum": ["zh", "en", "bilingual"],
                 },
             },
         },
@@ -315,6 +344,65 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "openWorldHint": False,
         },
     },
+    {
+        "name": "list_topic_tracks",
+        "title": "获取 AI 行业六大核心赛道与热点实体目录（Stage 1 发现）",
+        "description": "按行业赛道查看近 30 天事件动量、一手速递数与热点实体列表，便于分阶段钻取专题档案。",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "days": {
+                    "type": "integer",
+                    "description": "统计天数，默认 30，范围 7 到 90。",
+                    "minimum": 7,
+                    "maximum": 90,
+                },
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "get_topic_dossier",
+        "title": "钻取单个行业赛道或实体纵向档案（Stage 2 深读）",
+        "description": "按赛道 slug（如 agent-coding、frontier-models）或实体名（如 Anthropic、DeepSeek）获取纵向时间线、一手速递与开源仓库。",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["topic_key"],
+            "properties": {
+                "topic_key": {
+                    "type": "string",
+                    "description": "赛道 slug 或实体名称（可从 list_topic_tracks 获取）。",
+                    "minLength": 1,
+                    "maxLength": 120,
+                },
+                "days": {
+                    "type": "integer",
+                    "description": "回溯天数，默认 30，范围 7 到 90。",
+                    "minimum": 7,
+                    "maximum": 90,
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "返回事件上限，默认 10，最多 20。",
+                    "minimum": 1,
+                    "maximum": 20,
+                },
+            },
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
 ]
 
 
@@ -334,14 +422,24 @@ def _is_safe_https_link(url: str) -> bool:
         return False
 
 
-def _format_event_summary_dict(ev: Event) -> dict[str, Any]:
+def _format_event_summary_dict(ev: Event, *, lang: str = "zh") -> dict[str, Any]:
     last_ts = ensure_utc(ev.last_activity_at)
+    title_zh = ev.title_zh or ev.title
+    title_en = ev.title
+    sum_zh = (ev.summary_zh or ev.summary or "")[:400]
+    sum_en = (ev.summary or "")[:400]
+    display_title = title_en if lang == "en" else (f"{title_zh} / {title_en}" if lang == "bilingual" and title_zh != title_en else title_zh)
+    display_summary = sum_en if lang == "en" else sum_zh
     return {
         "id": ev.id,
         "slug": ev.slug,
-        "title": ev.title_zh or ev.title,
-        "original_title": ev.title,
-        "summary": (ev.summary_zh or ev.summary or "")[:400],
+        "title": display_title,
+        "title_zh": title_zh,
+        "title_en": title_en,
+        "original_title": title_en,
+        "summary": display_summary,
+        "summary_zh": sum_zh,
+        "summary_en": sum_en,
         "category": ev.category,
         "credibility_status": ev.credibility_status,
         "importance_score": ev.importance_score,
@@ -392,25 +490,59 @@ def _tool_get_today_brief(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     hours = max(4, min(168, int(args.get("hours", 24))))
     limit = max(1, min(15, int(args.get("limit", 8))))
     category = args.get("category")
+    profile = str(args.get("profile") or "news").strip().lower()
+    lang = str(args.get("lang") or "zh").strip().lower()
+    include_history = bool(args.get("include_history", True))
 
-    stmt = brief_events_query(utc_now(), hours, limit)
+    now = utc_now()
+    stmt = brief_events_query(now, hours, max(limit * 3, 30), with_sources=True)
     if category:
         stmt = stmt.where(Event.category == category)
 
-    events = db.scalars(stmt).all()
+    pool = collapse_same_repo_releases(list(db.scalars(stmt).all()))
+    events = rank_events_for_profile(
+        pool,
+        profile,
+        limit=limit,
+        strict_quota=True,
+        quota_overrides=load_editorial_quota(db),
+    )
+    prior_map = (
+        build_prior_context_map(db, events, lookback_days=30, limit_per_event=2, as_of=now)
+        if (include_history and events)
+        else {}
+    )
+    spec = get_profile(profile)
 
-    lines = [f"# AI HOT 情报简报（最近 {hours} 小时，共 {len(events)} 起重点事件）", ""]
+    lines = [
+        f"# AI HOT 情报简报 · {spec.label_zh}（最近 {hours} 小时，共 {len(events)} 起重点事件）",
+        "",
+    ]
     links: list[tuple[str, str]] = []
     structured_events = []
 
     for idx, ev in enumerate(events, start=1):
-        d = _format_event_summary_dict(ev)
+        prior = prior_map.get(ev.id) or []
+        pview = build_event_profile_view(ev, spec.id, prior_context=prior)
+        d = _format_event_summary_dict(ev, lang=lang)
+        d["prior_context"] = prior
+        d["profile_view"] = pview
         structured_events.append(d)
         cred = CREDIBILITY_LABELS.get(ev.credibility_status, ev.credibility_status)
         cat = CATEGORY_LABELS.get(ev.category, ev.category)
         lines.append(f"{idx}. **{d['title']}** (`{cat}` / `{cred}` / 重要度 {ev.importance_score:.0f} / ID: `{ev.id}`)")
         if d["summary"]:
             lines.append(f"   - 事实摘要：{d['summary']}")
+        if lang == "bilingual" and d["summary_en"] and d["summary_en"] != d["summary_zh"]:
+            lines.append(f"   - EN Summary: {d['summary_en']}")
+        if spec.id == "creator" and pview.get("topic_hook"):
+            lines.append(f"   - 选题钩子：{pview['topic_hook']}")
+            if pview.get("angles"):
+                lines.append(f"   - 切入角度：{' ｜ '.join(pview['angles'][:2])}")
+        elif spec.id == "research" and pview.get("technical_details"):
+            lines.append(f"   - 技术细节：{pview['technical_details'][0]}")
+        if prior:
+            lines.append("   - 近 30 天前情：" + "；".join(f"{p['date']} {p['title'][:45]}" for p in prior[:2]))
         if ev.ai_analysis_json and ev.ai_analysis_json.get("core_change"):
             lines.append(f"   - AI 解读：{ev.ai_analysis_json['core_change']}")
         lines.append(f"   - 实体：{', '.join(d['entities']) or 'AI'} ｜ 来源数：{ev.source_count} ｜ 原文：{ev.primary_url}")
@@ -421,7 +553,13 @@ def _tool_get_today_brief(db: Session, args: dict[str, Any]) -> dict[str, Any]:
 
     return _pack_tool_response(
         "\n".join(lines),
-        {"window_hours": hours, "count": len(structured_events), "events": structured_events},
+        {
+            "window_hours": hours,
+            "profile": spec.id,
+            "lang": lang,
+            "count": len(structured_events),
+            "events": structured_events,
+        },
         links,
     )
 
@@ -491,6 +629,8 @@ def _tool_get_event_detail(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     event_key = str(args.get("event_id") or "").strip()
     if not event_key:
         return {"content": [{"type": "text", "text": "缺少 event_id 参数"}], "isError": True}
+    profile = str(args.get("profile") or "news").strip().lower()
+    lang = str(args.get("lang") or "zh").strip().lower()
 
     ev = db.scalar(
         select(Event)
@@ -500,7 +640,11 @@ def _tool_get_event_detail(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     if ev is None:
         return {"content": [{"type": "text", "text": f"未找到事件: {event_key}"}], "isError": True}
 
-    d = _format_event_summary_dict(ev)
+    d = _format_event_summary_dict(ev, lang=lang)
+    prior_context = find_prior_context(db, ev, lookback_days=30, limit=3)
+    profile_view = build_event_profile_view(ev, profile, prior_context=prior_context)
+    d["prior_context"] = prior_context
+    d["profile_view"] = profile_view
     timeline = []
     links: list[tuple[str, str]] = [(d["title"], ev.primary_url)]
     lines = [
@@ -513,6 +657,26 @@ def _tool_get_event_detail(db: Session, args: dict[str, Any]) -> dict[str, Any]:
         d["summary"] or "暂无",
         "",
     ]
+    if profile == "creator" and profile_view.get("topic_hook"):
+        lines.extend([
+            "## 创作者选题视角",
+            f"- 选题钩子：{profile_view['topic_hook']}",
+            f"- 切入角度：{' ｜ '.join(profile_view.get('angles') or [])}",
+            f"- 争议讨论点：{'；'.join(profile_view.get('controversy_points') or [])}",
+            "",
+        ])
+    elif profile == "research":
+        lines.extend([
+            "## 研究工程视角",
+            f"- 背景：{profile_view.get('background', '')}",
+            f"- 技术细节：{'；'.join(profile_view.get('technical_details') or [])}",
+            "",
+        ])
+    if prior_context:
+        lines.append("## 近 30 天前情脉络")
+        for p in prior_context:
+            lines.append(f"- [{p['date']} · {p.get('relation_label', '前情')}] {p['title']}")
+        lines.append("")
 
     if ev.ai_analysis_json:
         ai = ev.ai_analysis_json
@@ -531,18 +695,24 @@ def _tool_get_event_detail(db: Session, args: dict[str, Any]) -> dict[str, Any]:
         sname = ri.source.name if ri.source else link.role
         pub = ensure_utc(ri.published_at)
         pub_iso = pub.isoformat() if pub else ""
+        ri_title = ri.title if lang == "en" else (ri.title_zh or ri.title)
+        ri_excerpt = ri.excerpt if lang == "en" else (ri.excerpt_zh or ri.excerpt)
         timeline.append({
             "role": link.role,
             "source_name": sname,
-            "title": ri.title,
-            "excerpt": ri.excerpt,
+            "title": ri_title,
+            "title_en": ri.title,
+            "title_zh": ri.title_zh,
+            "excerpt": ri_excerpt,
+            "excerpt_en": ri.excerpt,
+            "excerpt_zh": ri.excerpt_zh,
             "url": ri.canonical_url,
             "published_at": pub_iso,
         })
-        lines.append(f"- [{link.role}] {sname} ({pub_iso}): {ri.title} — {ri.canonical_url}")
-        if ri.excerpt:
-            lines.append(f"  摘录: {ri.excerpt[:220]}")
-        links.append((f"{sname}: {ri.title}", ri.canonical_url))
+        lines.append(f"- [{link.role}] {sname} ({pub_iso}): {ri_title} — {ri.canonical_url}")
+        if ri_excerpt:
+            lines.append(f"  摘录: {ri_excerpt[:220]}")
+        links.append((f"{sname}: {ri_title}", ri.canonical_url))
 
     d["timeline"] = timeline
     return _pack_tool_response("\n".join(lines), d, links)
@@ -616,7 +786,9 @@ def _tool_get_community_discourse(db: Session, args: dict[str, Any]) -> dict[str
             r
             for r in rows
             if query in r.title.lower()
+            or query in (r.title_zh or "").lower()
             or query in (r.excerpt or "").lower()
+            or query in (r.excerpt_zh or "").lower()
             or any(query in str(e).lower() for e in (r.entities_json or []))
         ]
     rows.sort(
@@ -633,22 +805,29 @@ def _tool_get_community_discourse(db: Session, args: dict[str, Any]) -> dict[str
         metrics = dict(r.raw_metrics_json or {})
         url = r.discussion_url or r.canonical_url
         top_comments = metrics.get("top_comments") or []
+        d_title = r.title_zh or r.title
+        d_excerpt = r.excerpt_zh or r.excerpt
         structured_posts.append({
-            "title": r.title,
+            "title": d_title,
+            "title_en": r.title,
+            "title_zh": r.title_zh,
             "source": sname,
             "url": url,
             "points": metrics.get("points"),
             "num_comments": metrics.get("num_comments"),
-            "excerpt": r.excerpt,
+            "excerpt": d_excerpt,
+            "excerpt_en": r.excerpt,
+            "excerpt_zh": r.excerpt_zh,
             "top_comments": top_comments,
         })
-        lines.append(f"{idx}. **[{sname}] {r.title}** ({metrics.get('points', 0)} 赞 · {metrics.get('num_comments', 0)} 评)")
-        if r.excerpt:
-            lines.append(f"   - 观点摘要：{r.excerpt[:260]}")
+        lines.append(f"{idx}. **[{sname}] {d_title}** ({metrics.get('points', 0)} 赞 · {metrics.get('num_comments', 0)} 评)")
+        if d_excerpt:
+            lines.append(f"   - 观点摘要：{d_excerpt[:260]}")
         for c in top_comments[:2]:
-            lines.append(f"   - 开发者评论 @{c.get('author')}: {c.get('text', '')[:180]}")
+            c_txt = c.get("text_zh") or c.get("text") or ""
+            lines.append(f"   - 开发者评论 @{c.get('author')}: {c_txt[:180]}")
         lines.append(f"   - 讨论链接：{url}")
-        links.append((f"{sname}: {r.title}", url))
+        links.append((f"{sname}: {d_title}", url))
 
     if not selected:
         lines.append("当前筛选条件下暂无社区观点帖。")
@@ -686,7 +865,7 @@ def _tool_list_sources_health(db: Session, args: dict[str, Any]) -> dict[str, An
             "status": status_label,
             "total_items": s.total_items,
             "last_success_at": last_ok.isoformat() if last_ok else None,
-            "last_error": s.last_error,
+            "last_error": None if settings.aihot_public_mode else s.last_error,
         })
         lines.append(f"- **{s.name}** (`{s.source_type}` / `{status_label}`) — 累计 {s.total_items} 条")
 
@@ -748,6 +927,7 @@ def _tool_get_ai_express(db: Session, args: dict[str, Any]) -> dict[str, Any]:
             "category": p.express_category,
             "category_label": cat_label,
             "text_zh": text_zh,
+            "original_text": (p.original_text or "")[:600],
             "repost_accounts_count": p.repost_accounts_count,
             "event_id": p.event_id,
             "url": p.canonical_url,
@@ -767,6 +947,44 @@ def _tool_get_ai_express(db: Session, args: dict[str, Any]) -> dict[str, Any]:
         {"hours": hours, "count": len(structured_posts), "posts": structured_posts},
         links,
     )
+
+
+def _tool_list_topic_tracks(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    days = max(7, min(90, int(args.get("days", 30))))
+    tracks, _exp_counts, _ins_counts = list_curated_tracks_summary(db, days=days)
+    lines = [f"# AI 行业六大核心赛道（近 {days} 天）", ""]
+    for t in tracks:
+        lines.append(
+            f"- **{t['title']}** (`{t['slug']}`) — {t['event_count']} 起事件 · {t['express_count']} 条速递 · "
+            f"7日动量 {t['momentum_pct']:+d}% · 关键主体：{', '.join((t.get('key_entities') or [])[:5])}"
+        )
+    return _pack_tool_response("\n".join(lines), {"window_days": days, "tracks": tracks}, [])
+
+
+def _tool_get_topic_dossier(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    key = str(args.get("topic_key") or "").strip()
+    if not key:
+        return {"content": [{"type": "text", "text": "缺少 topic_key 参数"}], "isError": True}
+    days = max(7, min(90, int(args.get("days", 30))))
+    limit = max(1, min(20, int(args.get("limit", 10))))
+    dossier = build_topic_dossier(db, key, days=days, limit=limit)
+    if not dossier:
+        return {"content": [{"type": "text", "text": f"未找到专题或实体: {key}"}], "isError": True}
+    events = dossier.get("events") or []
+    lines = [
+        f"# {dossier['title']} · 纵向情报档案（近 {days} 天）",
+        dossier.get("subtitle") or "",
+        "",
+        f"共 {len(events)} 起重点事件，{len(dossier.get('express_posts') or [])} 条一手速递。",
+        "",
+    ]
+    links: list[tuple[str, str]] = []
+    for idx, ev in enumerate(events[:limit], start=1):
+        t = ev.get("title_zh") or ev.get("title") or ""
+        lines.append(f"{idx}. **{t}** (ID: `{ev.get('id')}`)")
+        if ev.get("primary_url"):
+            links.append((t, str(ev["primary_url"])))
+    return _pack_tool_response("\n".join(lines), dossier, links)
 
 
 def verify_mcp_bearer(authorization: str | None) -> bool:
@@ -841,6 +1059,8 @@ def handle_mcp_jsonrpc(db: Session, payload: Any) -> tuple[int, dict[str, Any] |
             "get_community_discourse": _tool_get_community_discourse,
             "list_sources_health": _tool_list_sources_health,
             "get_ai_express": _tool_get_ai_express,
+            "list_topic_tracks": _tool_list_topic_tracks,
+            "get_topic_dossier": _tool_get_topic_dossier,
         }
         fn = handlers.get(str(name))
         if fn is None:

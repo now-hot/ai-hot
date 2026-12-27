@@ -8,6 +8,8 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-install-project --no-dev --extra postgres --extra extract
 
 COPY app ./app
+COPY profiles ./profiles
+COPY scripts ./scripts
 
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8000

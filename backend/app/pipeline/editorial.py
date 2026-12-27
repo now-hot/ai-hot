@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.database import ensure_utc
 from app.models import Event, EventItem, RawItem
+from app.pipeline.quota import QuotaPolicy, apply_quota, event_platform_key
 
 
 class Progress(NamedTuple):
@@ -104,6 +105,10 @@ def select_highlights(
     q: str | None = None,
     entity: str | None = None,
     historical: bool = False,
+    max_per_source: int = 2,
+    max_per_category: int | None = None,
+    max_platform_share: float | None = None,
+    strict_quota: bool = False,
 ) -> list[Event]:
     """Select news with a report in [start, end). Never fall back to older events."""
     start, end = ensure_utc(start), ensure_utc(end)
@@ -152,8 +157,7 @@ def select_highlights(
         if evidence >= 25 and score >= 80:
             candidates.append((score, event, lead))
 
-    selected, deferred = [], []
-    counts = Counter()
+    deduped: list[tuple[Event, RawItem]] = []
     seen_titles, seen_hashes = set(), set()
     for _, event, lead in sorted(candidates, key=lambda candidate: -candidate[0]):
         titles = {_key(t) for t in (event.title, event.title_zh, lead.title) if t}
@@ -161,6 +165,20 @@ def select_highlights(
             continue
         seen_titles.update(titles)
         seen_hashes.add(lead.content_hash)
-        counts[lead.source_id] += 1
-        (selected if counts[lead.source_id] <= 2 else deferred).append(event)
-    return (selected + deferred)[:limit]
+        deduped.append((event, lead))
+
+    policy = QuotaPolicy(
+        limit=limit,
+        max_per_source=max_per_source,
+        max_per_category=max_per_category,
+        max_platform_share=max_platform_share,
+        strict=strict_quota,
+    )
+    balanced = apply_quota(
+        deduped,
+        policy,
+        source_key=lambda pair: pair[1].source_id,
+        category_key=lambda pair: pair[0].category or "industry",
+        platform_key=lambda pair: event_platform_key(pair[0]),
+    )
+    return [pair[0] for pair in balanced]

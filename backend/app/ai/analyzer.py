@@ -17,6 +17,8 @@ from app.ai.provider import (
 from app.database import utc_now
 from app.models import Event, EventItem, RawItem
 from app.pipeline.clustering import find_related_discussions
+from app.pipeline.history_context import find_prior_context
+from app.pipeline.profiles import get_profile
 
 PROMPT_VERSION = "v3.0"
 
@@ -86,6 +88,8 @@ async def analyze_event_with_ai(
     db: Session,
     event_id: str,
     cfg: AiProviderConfig | None = None,
+    *,
+    profile: str | None = None,
 ) -> Event:
     provider_cfg = cfg or load_ai_config(db)
     if not provider_cfg.is_ready:
@@ -144,17 +148,38 @@ async def analyze_event_with_ai(
     if discourse_block:
         user_prompt += "\n\n=== 相关社区观点与开发者讨论 ===\n" + "\n\n".join(discourse_block)
 
+    prior_items = find_prior_context(db, event, lookback_days=30, limit=3)
+    if prior_items:
+        prior_lines = [f"- {p['date']} [{p.get('relation_label', '前情')}] {p['title']}" for p in prior_items]
+        user_prompt += "\n\n=== 近 30 天历史前情 ===\n" + "\n".join(prior_lines)
+
+    active_profile = get_profile(profile) if profile else None
+    system_prompt = EVENT_SYSTEM_PROMPT
+    if active_profile and active_profile.id != "news" and active_profile.prompt_markdown:
+        extra_schema = (
+            '  "profile_lens": {"summary": "...", "topic_hook": "...", "angles": ["...", "..."], "controversy_points": ["...", "..."]}'
+            if active_profile.id == "creator"
+            else '  "profile_lens": {"summary": "...", "background": "...", "technical_details": ["...", "..."], "open_question": "..."}'
+        )
+        system_prompt = (
+            EVENT_SYSTEM_PROMPT
+            + f"\n\n=== 当前读者档案要求（{active_profile.label_zh}）===\n"
+            + active_profile.prompt_markdown
+            + "\n请在 JSON 中额外输出字段：\n"
+            + extra_schema
+        )
+
     assert_ai_budget_available(db, provider_cfg)
 
     try:
         raw_output = await chat_completion(
             provider_cfg,
             [
-                {"role": "system", "content": EVENT_SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.25,
-            max_tokens=1600,
+            max_tokens=1800,
             json_mode=True,
         )
     except Exception:
@@ -189,6 +214,13 @@ async def analyze_event_with_ai(
     one_liner_zh = str(parsed.get("one_liner_zh") or "").strip()[:140]
     rec_angles = _clean_str_list(parsed.get("recommended_post_angles"), max_items=3)
 
+    existing_profiles = {}
+    if isinstance(event.ai_analysis_json, dict) and isinstance(event.ai_analysis_json.get("profiles"), dict):
+        existing_profiles = dict(event.ai_analysis_json["profiles"])
+    raw_lens = parsed.get("profile_lens")
+    if active_profile and isinstance(raw_lens, dict):
+        existing_profiles[active_profile.id] = raw_lens
+
     event.ai_analysis_json = {
         "one_liner_zh": one_liner_zh,
         "core_change": str(parsed.get("core_change") or "").strip(),
@@ -200,6 +232,7 @@ async def analyze_event_with_ai(
         "alternative_perspectives": _clean_str_list(parsed.get("alternative_perspectives"), max_items=3),
         "original_reflections": clean_reflections,
         "recommended_post_angles": rec_angles,
+        "profiles": existing_profiles,
         "provider": provider_cfg.provider_preset,
         "model_used": provider_cfg.model,
         "prompt_version": PROMPT_VERSION,
@@ -256,45 +289,62 @@ async def generate_ai_digest_overview(
     db: Session,
     events: list[Event],
     discourse_items: list[RawItem] | None = None,
+    *,
+    profile: str = "news",
+    prior_map: dict[str, list[dict[str, Any]]] | None = None,
 ) -> str | None:
     cfg = load_ai_config(db)
     if not cfg.is_ready or not events:
         return None
 
+    spec = get_profile(profile)
     bullet_facts = []
     for i, ev in enumerate(events[:10], start=1):
-        bullet_facts.append(
+        line = (
             f"{i}. [{ev.credibility_status}] {ev.title_zh or ev.title} "
             f"(实体: {', '.join(ev.entities_json or [])}) — {(ev.summary_zh or ev.summary)[:160]}"
         )
+        prior_for_ev = (prior_map or {}).get(ev.id) or []
+        if prior_for_ev:
+            line += " ｜ 前情: " + "；".join(f"{p['date']} {p['title'][:36]}" for p in prior_for_ev[:2])
+        bullet_facts.append(line)
     if discourse_items:
         bullet_facts.append("\n社区热议观点：")
         for d in discourse_items[:4]:
-            bullet_facts.append(f"- {d.title} ({d.source.name if d.source else '社区'})")
+            bullet_facts.append(f"- {d.title_zh or d.title} ({d.source.name if d.source else '社区'})")
+
+    profile_directive = (
+        f"\n\n=== 读者档案要求（{spec.label_zh} · {spec.target_audience}）===\n{spec.prompt_markdown}"
+        if spec.prompt_markdown
+        else ""
+    )
+    system_content = (
+        "你是 AI 行业资深编辑（借鉴严肃科技媒体风格，严禁「震惊」「炸了」「王炸」等标题党词汇）。\n"
+        "请仅基于提供的事实、近 30 天前情与社区讨论，输出以下严格格式（Markdown）：\n"
+        "**本期头条**：<不超过20字的严肃概括>\n"
+        "**备选标题**：<偏事实陈述版> ｜ <偏行业视角版>\n\n"
+        "- 趋势观察 1（45-70字，有判断有依据）\n"
+        "- 趋势观察 2（45-70字）\n"
+        "- 趋势观察 3（45-70字，可结合社区讨论热度或近30天演进脉络）"
+        + profile_directive
+    )
 
     try:
         assert_ai_budget_available(db, cfg)
         reply = await chat_completion(
             cfg,
             [
-                {
-                    "role": "system",
-                    "content": (
-                        "你是 AI 行业资深编辑（借鉴严肃科技媒体风格，严禁「震惊」「炸了」「王炸」等标题党词汇）。\n"
-                        "请仅基于提供的事实与社区讨论，输出以下严格格式（Markdown）：\n"
-                        "**本期头条**：<不超过20字的严肃概括>\n"
-                        "**备选标题**：<偏事实陈述版> ｜ <偏行业视角版>\n\n"
-                        "- 趋势观察 1（45-70字，有判断有依据）\n"
-                        "- 趋势观察 2（45-70字）\n"
-                        "- 趋势观察 3（45-70字，可结合社区讨论热度）"
-                    ),
-                },
+                {"role": "system", "content": system_content},
                 {"role": "user", "content": "\n".join(bullet_facts)},
             ],
             temperature=0.2,
-            max_tokens=550,
+            max_tokens=600,
         )
         record_ai_usage(db, succeeded=True)
         return reply
     except Exception:
+        try:
+            record_ai_usage(db, succeeded=False)
+        except Exception:
+            pass
         return None

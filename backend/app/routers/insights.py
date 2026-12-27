@@ -22,16 +22,57 @@ from app.pipeline.intraday_brief import (
     event_has_substantive_summary,
     get_brief_selected_event_ids,
 )
+from app.pipeline.history_context import build_prior_context_map
+from app.pipeline.profiles import build_event_profile_view, get_profile, list_profiles
 from app.pipeline.weekly_brief import ensure_weekly_snapshot, list_available_weeks
 from app.routers.admin_auth import guest_access
 
 router = APIRouter(prefix="/api", tags=["insights-and-brief"])
 
 
+def _enrich_brief_snapshot_profile(db: Session, payload: dict[str, Any], profile: str) -> dict[str, Any]:
+    spec = get_profile(profile)
+    out = dict(payload or {})
+    out["profile"] = spec.to_public_dict()
+    out["available_profiles"] = list_profiles()
+    event_ids = [str(x) for x in (out.get("event_ids") or []) if x]
+    if not event_ids:
+        return out
+    rows = db.scalars(
+        select(Event)
+        .where(Event.id.in_(event_ids))
+        .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
+    ).all()
+    by_id = {ev.id: ev for ev in rows}
+    prior_map = build_prior_context_map(db, rows, lookback_days=30, limit_per_event=2)
+
+    def _patch_item(item: dict[str, Any]) -> dict[str, Any]:
+        ev = by_id.get(str(item.get("event_id") or ""))
+        if not ev:
+            return item
+        patched = dict(item)
+        prior = prior_map.get(ev.id) or patched.get("prior_context") or []
+        patched["prior_context"] = prior
+        patched["profile_view"] = build_event_profile_view(ev, spec.id, prior_context=prior)
+        return patched
+
+    out["headlines"] = [_patch_item(it) for it in (out.get("headlines") or [])]
+    out["storylines"] = [
+        {**sl, "items": [_patch_item(it) for it in (sl.get("items") or [])]}
+        for sl in (out.get("storylines") or [])
+    ]
+    out["quick_scan"] = [
+        {**grp, "items": [_patch_item(it) for it in (grp.get("items") or [])]}
+        for grp in (out.get("quick_scan") or [])
+    ]
+    return out
+
+
 @router.get("/editions/intraday")
 def get_intraday_brief(
     date_str: str = Query(default="", alias="date", max_length=16),
     round_slot: str = Query(default="live", pattern="^(live|latest|morning|afternoon|evening)$"),
+    profile: str = Query(default="news", pattern="^(news|creator|research)$"),
     db: Session = Depends(get_db),
     guest: bool = Depends(guest_access),
 ):
@@ -64,20 +105,30 @@ def get_intraday_brief(
     if round_slot in ("morning", "afternoon", "evening"):
         chosen = next((s for s in snapshots if s.round_slot == round_slot), None)
         if chosen is not None:
+            brief_payload = (
+                _enrich_brief_snapshot_profile(db, chosen.payload_json, profile)
+                if profile != "news" or "profile" not in (chosen.payload_json or {})
+                else chosen.payload_json
+            )
             return {
                 "brief_date": target_day.isoformat(),
                 "active_slot": chosen.round_slot,
                 "rounds": rounds_meta,
-                "brief": chosen.payload_json,
+                "brief": brief_payload,
             }
 
     if round_slot == "latest" and snapshots:
         latest_snap = snapshots[-1]
+        brief_payload = (
+            _enrich_brief_snapshot_profile(db, latest_snap.payload_json, profile)
+            if profile != "news" or "profile" not in (latest_snap.payload_json or {})
+            else latest_snap.payload_json
+        )
         return {
             "brief_date": target_day.isoformat(),
             "active_slot": latest_snap.round_slot,
             "rounds": rounds_meta,
-            "brief": latest_snap.payload_json,
+            "brief": brief_payload,
         }
 
     # Live rolling brief compared against the latest completed snapshot of the day
@@ -93,6 +144,7 @@ def get_intraday_brief(
         round_label="实时更新版" if target_day == now_cst.date() else "全天汇总版",
         prev_event_ids=baseline_ids,
         now=now,
+        profile=profile,
     )
     return {
         "brief_date": target_day.isoformat(),

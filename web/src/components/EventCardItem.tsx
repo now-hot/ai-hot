@@ -1,6 +1,7 @@
 "use client";
 
 import { PageLink as Link } from "@/components/PageNavigation";
+import { ShareEventControl } from "@/components/ShareEventControl";
 import { ArrowUpRight, Bookmark, Check, Flame, Layers, MessageSquareText, Sparkles } from "lucide-react";
 import { CATEGORY_LABELS, CREDIBILITY_META, PUBLIC_SITE, formatRelativeTime, importanceStars } from "@/lib/api";
 import { saveReadingState, useReadingState } from "@/lib/reading";
@@ -165,6 +166,7 @@ export function EventCardItem({
         </div>
 
         <div className="flex items-center gap-3 text-[11px] text-ink-3">
+          {!compact && <ShareEventControl event={event} compact />}
           <span className="inline-flex items-center gap-1">
             <Layers className="h-3 w-3" />
             {event.source_count} 源 · {event.item_count} 条

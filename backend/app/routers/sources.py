@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.ai.analyzer import analyze_pending_events
 from app.ai.provider import load_ai_config
+from app.crawler.express_collector import get_fxtwitter_health
 from app.crawler.manager import fetch_single_source, fetch_sources_batch, select_due_sources
 from app.crawler.security import UnsafeUrlError, validate_public_http_url
 from app.database import ensure_utc, get_db
@@ -67,6 +68,46 @@ def get_source_metrics(db: Session = Depends(get_db)):
             "error_message": r.error_message,
         })
 
+    runs_by_source: dict[str, list[FetchRun]] = {}
+    for r in runs:
+        runs_by_source.setdefault(r.source_id, []).append(r)
+
+    sources_health = []
+    for src in sorted(sources_map.values(), key=lambda s: (-int(s.consecutive_failures or 0), -int(s.priority or 0), s.name)):
+        s_runs = runs_by_source.get(src.id, [])
+        s_total = len(s_runs)
+        s_ok = sum(1 for r in s_runs if r.status in ("ok", "not_modified"))
+        s_rate = round((s_ok / s_total) * 100, 1) if s_total else (100.0 if (src.consecutive_failures or 0) == 0 else 0.0)
+        s_durs = [r.duration_ms for r in s_runs if isinstance(r.duration_ms, int)]
+        s_avg_ms = round(sum(s_durs) / len(s_durs), 1) if s_durs else 0.0
+        s_new_items = sum(int(r.new_items_count or 0) for r in s_runs)
+        fails = int(src.consecutive_failures or 0)
+        if not src.enabled:
+            h_status = "disabled"
+        elif fails >= 3 or (s_total >= 3 and s_rate < 50.0):
+            h_status = "failing"
+        elif fails >= 1 or (s_total >= 3 and s_rate < 85.0):
+            h_status = "warning"
+        else:
+            h_status = "healthy"
+        sources_health.append({
+            "source_id": src.id,
+            "slug": src.slug,
+            "name": src.name,
+            "source_type": src.source_type,
+            "enabled": bool(src.enabled),
+            "priority": int(src.priority or 0),
+            "profile": str((src.config_json or {}).get("profile") or "news"),
+            "health_status": h_status,
+            "consecutive_failures": fails,
+            "success_rate_pct": s_rate,
+            "avg_duration_ms": s_avg_ms,
+            "recent_new_items": s_new_items,
+            "sampled_runs": s_total,
+            "last_fetched_at": ensure_utc(src.last_fetched_at).isoformat() if src.last_fetched_at else None,
+            "last_error": src.last_error,
+        })
+
     return {
         "total_runs_sampled": total_runs,
         "source_success_rate_pct": success_rate,
@@ -74,6 +115,10 @@ def get_source_metrics(db: Session = Depends(get_db)):
         "avg_discovery_lag_minutes": round(sum(lag_minutes) / len(lag_minutes), 1) if lag_minutes else None,
         "avg_processing_latency_ms": round(sum(proc_ms) / len(proc_ms), 1) if proc_ms else 0.0,
         "recent_runs": recent_run_rows,
+        "sources_health": sources_health,
+        "connectors": {
+            "x_fxtwitter": get_fxtwitter_health(db),
+        },
     }
 
 
@@ -141,7 +186,12 @@ def create_source(payload: SourceCreate, db: Session = Depends(get_db)):
     exists = db.scalar(select(Source.id).where(Source.slug == payload.slug))
     if exists:
         raise HTTPException(status_code=409, detail=f"信源 slug '{payload.slug}' 已存在")
-    src = Source(**payload.model_dump())
+    data = payload.model_dump(exclude={"profile"})
+    cfg = dict(data.get("config_json") or {})
+    if payload.profile:
+        cfg["profile"] = payload.profile
+    data["config_json"] = cfg
+    src = Source(**data)
     db.add(src)
     db.commit()
     db.refresh(src)
@@ -159,6 +209,17 @@ def update_source(source_id: str, payload: SourceUpdate, db: Session = Depends(g
             validate_public_http_url(updates["url"], resolve_dns=False)
         except UnsafeUrlError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    profile_val = updates.pop("profile", None)
+    cfg_patch = updates.pop("config_json", None)
+    if cfg_patch is not None or profile_val is not None:
+        merged_cfg = dict(src.config_json or {})
+        if isinstance(cfg_patch, dict):
+            if "profile" in cfg_patch and cfg_patch["profile"] not in (None, "news", "creator", "research"):
+                raise HTTPException(status_code=422, detail="不支持的档案类型，可选 news / creator / research")
+            merged_cfg.update(cfg_patch)
+        if profile_val is not None:
+            merged_cfg["profile"] = profile_val
+        src.config_json = merged_cfg
     for k, v in updates.items():
         setattr(src, k, v)
     db.commit()
