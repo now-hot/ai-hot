@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { usePageNavigation } from "@/components/PageNavigation";
 import {
   BadgeCheck,
@@ -68,6 +68,8 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
   const [searchOpen, setSearchOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
+  const [grouped, setGrouped] = useState(false);
+  const [catCounts, setCatCounts] = useState<Record<string, number>>({});
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState((initialEvents?.length ?? 0) > PAGE_SIZE);
   const [restoration, setRestoration] = useState<"idle" | "loading" | "ready">("idle");
@@ -81,7 +83,7 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
   const [liveConnected, setLiveConnected] = useState(false);
   const reading = useReadingState();
   const localBookmarks = PUBLIC_SITE && viewTab === "bookmarked";
-  const events = useMemo(() => {
+  const baseEvents = useMemo(() => {
     if (!PUBLIC_SITE) return viewTab === "bookmarked" ? feed.filter(item => item.bookmarked) : feed;
     let list = feed;
     if (localBookmarks) {
@@ -107,6 +109,29 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
       return { ...item, bookmarked: !!state?.bookmarked, is_read: !!state?.is_read };
     });
   }, [feed, reading, viewTab, localBookmarks, hours, query, entity, category, sort, firstPartyOnly]);
+  const categoryOrder = useMemo(() => Object.keys(CATEGORY_LABELS), []);
+  const events = useMemo(() => {
+    if (!grouped || viewTab === "featured") return baseEvents;
+    const rank = (c: string) => { const i = categoryOrder.indexOf(c); return i < 0 ? 999 : i; };
+    return [...baseEvents].sort((a, b) => rank(a.category) - rank(b.category));
+  }, [baseEvents, grouped, viewTab, categoryOrder]);
+  useEffect(() => {
+    if (category || entity || query) return;
+    const counts: Record<string, number> = {};
+    for (const item of feed) counts[item.category] = (counts[item.category] || 0) + 1;
+    setCatCounts(counts);
+  }, [feed, category, entity, query]);
+  function groupHeader(ev: EventCard, index: number) {
+    if (!grouped || viewTab === "featured") return null;
+    if (index > 0 && events[index - 1].category === ev.category) return null;
+    const total = events.filter(item => item.category === ev.category).length;
+    return (
+      <div className="z-10 flex items-center justify-between bg-subtle/95 lg:sticky lg:top-0 px-4 py-1.5 text-xs font-semibold text-ink-2 backdrop-blur sm:px-5">
+        <span>{CATEGORY_LABELS[ev.category] || "其他"}</span>
+        <span className="tabular-nums text-ink-3">{total} 条</span>
+      </div>
+    );
+  }
 
   const detailCacheRef = useRef(new Map<string, EventDetail>());
   const detailRequest = useRef<AbortController | null>(null);
@@ -610,6 +635,28 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
               </button>
             ))}
           </nav>
+          <div role="group" aria-label="分类快速定位" className="flex items-center gap-1.5 overflow-x-auto border-b border-line px-3 py-2 sm:px-4 [scrollbar-width:none]">
+            <button type="button" aria-pressed={category === ""} onClick={() => { setCategory(""); void reloadData({ category: "" }); }}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line px-2.5 text-xs font-medium text-ink-2 aria-pressed:border-accent aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-white">
+              全部
+            </button>
+            {Object.entries(CATEGORY_LABELS)
+              .filter(([value]) => (catCounts[value] || 0) > 0 || value === category)
+              .sort((a, b) => (catCounts[b[0]] || 0) - (catCounts[a[0]] || 0))
+              .map(([value, label]) => (
+                <button type="button" key={value} aria-pressed={category === value}
+                  onClick={() => { const next = category === value ? "" : value; setCategory(next); void reloadData({ category: next }); }}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line px-2.5 text-xs font-medium text-ink-2 hover:text-accent-fg aria-pressed:border-accent aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-white">
+                  {label}{catCounts[value] ? <span className="tabular-nums opacity-75">{catCounts[value]}</span> : null}
+                </button>
+              ))}
+            {viewTab !== "featured" && (
+              <button type="button" aria-pressed={grouped} onClick={() => setGrouped(!grouped)} title="按分类分组显示当前页"
+                className="ml-auto inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line px-2.5 text-xs font-medium text-ink-2 aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
+                <Layers3 size={13} />分组
+              </button>
+            )}
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-1.5 bg-surface px-3 py-2.5 sm:px-4">
             {viewTab === "featured" ? <span className="pl-1.5 text-xs font-medium text-ink-2">编辑精选 · {events.length} 条</span> : (
               <div role="tablist" aria-label="情报排序" className="flex items-center gap-0.5 rounded-[10px] bg-subtle p-[3px] ring-1 ring-inset ring-line/80">
@@ -735,10 +782,10 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
               const cred = CREDIBILITY_META[ev.credibility_status] ?? CREDIBILITY_META.unverified;
               const title = ev.title_zh || ev.title;
               const lead = ev.ai_analysis_json?.one_liner_zh || ev.deep_brief_json?.one_liner_zh || ev.summary_zh || ev.summary;
-              const ranked = (viewTab === "featured" || sort === "heat") && viewTab !== "bookmarked";
+              const ranked = (viewTab === "featured" || sort === "heat") && viewTab !== "bookmarked" && !grouped;
               const rank = index + 1 + page * PAGE_SIZE;
               return (
-                <article key={ev.id} data-event-id={ev.id}
+                <Fragment key={ev.id}>{groupHeader(ev, index)}<article data-event-id={ev.id}
                   className={`group relative px-4 transition-colors sm:px-5 ${compact ? "py-2.5" : "pb-1.5 pt-3.5"} ${selected ? "lg:bg-accent-soft" : "hover:bg-surface-hover"}`}>
                   {selected && <span className="absolute inset-y-0 left-0 hidden w-[3px] bg-accent lg:block" />}
                   <div className={`flex items-center gap-2 text-xs text-ink-3 ${compact ? "pr-[70px]" : ""}`}>
@@ -787,7 +834,7 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
                       </button>
                     </div>
                   </div>
-                </article>
+                </article></Fragment>
               );
             })}
             {!loadingEvents && !feedError && !localBookmarks && (hasMore || page > 0) && (

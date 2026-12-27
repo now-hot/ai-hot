@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
 import {
   ArrowUpRight,
@@ -557,6 +557,7 @@ export function ExpressClient({
   const [briefOnly, setBriefOnly] = useState(false);
   const [officialOnly, setOfficialOnly] = useState(false);
   const [watching, setWatching] = useState(true);
+  const [groupMode, setGroupMode] = useState<"time" | "category" | "none">("time");
 
   const [visibleCount, setVisibleCount] = useState(PAGE_BATCH);
   const [loading, setLoading] = useState(false);
@@ -995,7 +996,41 @@ export function ExpressClient({
     }
   }
 
-  const visiblePosts = finalPosts.slice(0, visibleCount);
+  const catRank = (c: string) => { const i = EXPRESS_CATEGORIES.findIndex((x) => x.key === c); return i < 0 ? 999 : i; };
+  const displayPosts =
+    groupMode === "category" ? [...finalPosts].sort((a, b) => catRank(a.express_category) - catRank(b.express_category)) : finalPosts;
+  const visiblePosts = displayPosts.slice(0, visibleCount);
+  function timeBucket(iso: string): [string, string] {
+    const hrs = (Date.now() - Date.parse(iso)) / 3600000;
+    if (hrs < 1) return ["h0", "最近 1 小时"];
+    if (hrs < 3) return ["h1", "1–3 小时前"];
+    if (hrs < 6) return ["h3", "3–6 小时前"];
+    if (hrs < 24) return ["h6", "6–24 小时前"];
+    const d = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "numeric", day: "numeric" }).format(Date.parse(iso));
+    return ["d" + d, d];
+  }
+  function groupInfo(post: ExpressPostItem): [string, string] | null {
+    if (groupMode === "category") {
+      return [post.express_category, EXPRESS_CATEGORIES.find((x) => x.key === post.express_category)?.label || "其他"];
+    }
+    if (groupMode === "time" && sort === "latest") return timeBucket(post.published_at);
+    return null;
+  }
+  function renderGroupHeader(post: ExpressPostItem, idx: number) {
+    const info = groupInfo(post);
+    if (!info) return null;
+    if (idx > 0) {
+      const prev = groupInfo(visiblePosts[idx - 1]);
+      if (prev && prev[0] === info[0]) return null;
+    }
+    const total = displayPosts.filter((p) => groupInfo(p)?.[0] === info[0]).length;
+    return (
+      <div suppressHydrationWarning className="sticky top-[60px] z-10 flex items-center justify-between rounded-lg bg-subtle/95 px-3 py-1.5 text-xs font-semibold text-ink-2 backdrop-blur">
+        <span suppressHydrationWarning>{info[1]}</span>
+        <span className="tabular-nums text-ink-3">{total} 条</span>
+      </div>
+    );
+  }
   const pendingAccounts = useMemo(
     () => (accountsData?.accounts || []).filter((a) => a.status === "pending"),
     [accountsData]
@@ -1268,6 +1303,35 @@ export function ExpressClient({
             </div>
           </div>
 
+          {/* Group mode */}
+          <div role="group" aria-label="分组方式" className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-ink-3">分组：</span>
+            {(
+              [
+                ["time", "按时间"],
+                ["category", "按分类"],
+                ["none", "不分组"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={groupMode === key}
+                onClick={() => setGroupMode(key)}
+                className={`inline-flex h-7 items-center rounded-full border px-2.5 transition ${
+                  groupMode === key
+                    ? "border-accent bg-accent-soft font-semibold text-accent-fg"
+                    : "border-line bg-surface text-ink-2 hover:text-ink"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            {groupMode === "time" && sort !== "latest" && (
+              <span className="text-ink-3">（按时间分组仅在「最新」排序下生效）</span>
+            )}
+          </div>
+
           {/* Role Filter Bar */}
           <div className="flex flex-wrap items-center gap-1.5">
             {ROLE_TABS.map((rt) => {
@@ -1481,7 +1545,9 @@ export function ExpressClient({
             </div>
           ) : (
             <>
-              {visiblePosts.map((post) => (
+              {visiblePosts.map((post, idx) => (
+                <Fragment key={post.id}>
+                  {renderGroupHeader(post, idx)}
                 <ExpressCard
                   key={post.id}
                   post={post}
@@ -1493,6 +1559,7 @@ export function ExpressClient({
                   onSendStudio={sendPostsToStudio}
                   onToggleBasket={toggleBasket}
                 />
+                </Fragment>
               ))}
 
               {finalPosts.length > visibleCount && (
