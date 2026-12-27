@@ -15,7 +15,7 @@ export async function generateMetadata({
   const { slug } = await params;
   const decoded = decodeURIComponent(slug);
   const dossier = await serverFetchJson<TopicDossierResponse>(
-    `/api/topics/${encodeURIComponent(decoded)}?days=60&limit=10`
+    `/api/topics/${encodeURIComponent(decoded)}?days=60&limit=60`
   );
   const title = dossier ? `${dossier.title} · 行业专题追踪` : `${decoded} · 行业专题追踪`;
   const desc = dossier?.subtitle || `纵向追踪 ${decoded} 赛道近期关键进展、开源仓库与行业趋势。`;

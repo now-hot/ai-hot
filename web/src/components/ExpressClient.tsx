@@ -8,12 +8,14 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Copy,
   ExternalLink,
   Eye,
   Flame,
   Heart,
   Languages,
   Layers3,
+  Link2,
   LoaderCircle,
   MessageCircle,
   Newspaper,
@@ -42,6 +44,7 @@ import {
   formatRelativeTime,
   sourceAvatarMeta,
 } from "@/lib/api";
+import { clearClientCache, fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import type {
   ExpressAskResponse,
   ExpressPostItem,
@@ -143,12 +146,24 @@ function ExpressCard({
   const [showOriginal, setShowOriginal] = useState(false);
   const [expandedText, setExpandedText] = useState(false);
   const [showPropagation, setShowPropagation] = useState(false);
+  const [copiedCard, setCopiedCard] = useState(false);
 
   const avatar = sourceAvatarMeta(post.author_name || post.author_handle);
   const zhText = (post.translated_text || post.original_text || "").trim();
   const isLong = zhText.length > 320 || zhText.split("\n").length > 6;
   const displayZh = !expandedText && isLong ? zhText.slice(0, 310).trimEnd() + "…" : zhText;
   const reposters = post.reposted_by || [];
+
+  async function copyDispatch() {
+    const text = `${post.author_name} (@${post.author_handle}):\n${zhText}\n\n来源：${post.canonical_url}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCard(true);
+      window.setTimeout(() => setCopiedCard(false), 1800);
+    } catch {
+      window.prompt("请手动复制速递", text);
+    }
+  }
 
   return (
     <article
@@ -390,6 +405,13 @@ function ExpressCard({
           #{post.express_category_label}
         </button>
 
+        {post.is_viral && post.viral_reason && (
+          <span className="inline-flex items-center gap-1 rounded-md border border-orange-500/30 bg-orange-500/10 px-2 py-0.5 font-semibold text-orange-700 dark:text-orange-300">
+            <Flame size={11} />
+            {post.viral_reason}
+          </span>
+        )}
+
         {post.in_daily_brief && (
           <Link
             href="/digest"
@@ -469,6 +491,15 @@ function ExpressCard({
             {post.platform === "x" ? "看原推" : "看原帖"}
             <ArrowUpRight size={13} />
           </a>
+          <button
+            type="button"
+            onClick={() => void copyDispatch()}
+            className="inline-flex items-center gap-1 font-medium text-ink-2 hover:text-accent-fg"
+            title="复制中文速递与原帖链接"
+          >
+            {copiedCard ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+            {copiedCard ? "已复制" : "复制"}
+          </button>
         </div>
 
         {/* Direct Creation Buttons -> Studio */}
@@ -588,6 +619,11 @@ export function ExpressClient({
 
   const [showBatchModal, setShowBatchModal] = useState(false);
   const [batchText, setBatchText] = useState("");
+  const [showFetchUrlModal, setShowFetchUrlModal] = useState(false);
+  const [xUrlInput, setXUrlInput] = useState("");
+  const [fetchingXUrl, setFetchingXUrl] = useState(false);
+  const [accountQuery, setAccountQuery] = useState("");
+  const [loadingAccounts, setLoadingAccounts] = useState(false);
   const [adminMessage, setAdminMessage] = useState<string | null>(null);
 
   // Hydrate follows & basket from localStorage
@@ -637,22 +673,40 @@ export function ExpressClient({
     });
   }
 
-  // Server fetch only when date window, merge_reposts, or manual refresh changes!
-  // Day-level role, category, keyword & author filtering happen in-browser at 0ms latency!
+  // Server fetch only when date window, merge_reposts, viral_only, or manual refresh changes.
+  // Keeping viral_only=true by default on SSR & initial load slashes payload size by ~8x!
   const fetchParams = useMemo(() => {
     const p = new URLSearchParams({
       date: dateMode,
-      ai_only: "false", // Load both AI and non-AI in window so toggling `只看 AI` is instant in browser
+      ai_only: "false",
       merge_reposts: String(mergeReposts),
-      limit: "250",
+      limit: viralOnly && !initialPostId ? "100" : "250",
     });
     if (initialPostId && dateMode === initialDate && revision === 0) {
       p.set("post_id", initialPostId);
+    } else if (viralOnly) {
+      p.set("viral_only", "true");
     }
     return p.toString();
-  }, [dateMode, mergeReposts, initialPostId, initialDate, revision]);
+  }, [dateMode, mergeReposts, viralOnly, initialPostId, initialDate, revision]);
 
   const initialQueryKey = useRef(fetchParams);
+
+  useEffect(() => {
+    if (initialData) {
+      seedCachedJson(`/api/express?${initialQueryKey.current}`, initialData);
+    }
+  }, []);
+
+  // Lazy-load the monitored accounts directory only when user opens the 账号库 tab
+  useEffect(() => {
+    if (sideTab !== "directory" || accountsData !== null || loadingAccounts) return;
+    setLoadingAccounts(true);
+    fetchJsonCached<MonitoredAccountsResponse>("/api/express/accounts?status=all", { freshMs: 60_000 })
+      .then((res) => setAccountsData(res))
+      .catch(() => {})
+      .finally(() => setLoadingAccounts(false));
+  }, [sideTab, accountsData, loadingAccounts]);
 
   useEffect(() => {
     if (!watching) return;
@@ -669,10 +723,12 @@ export function ExpressClient({
     }
     const controller = new AbortController();
     setLoading(true);
-    apiFetch(`/api/express?${fetchParams}`, { cache: "no-store", signal: controller.signal })
-      .then(async (res) => {
-        if (!res.ok) throw new Error();
-        const next: ExpressResponse = await res.json();
+    fetchJsonCached<ExpressResponse>(`/api/express?${fetchParams}`, {
+      freshMs: 20_000,
+      force: revision > 0,
+      signal: controller.signal,
+    })
+      .then((next) => {
         if (!controller.signal.aborted) {
           setData(next);
           setVisibleCount(PAGE_BATCH);
@@ -966,6 +1022,35 @@ export function ExpressClient({
     }
   }
 
+  async function handleAdminFetchUrl(e: React.FormEvent) {
+    e.preventDefault();
+    const url = xUrlInput.trim();
+    if (!url || fetchingXUrl) return;
+    setFetchingXUrl(true);
+    setAdminMessage(null);
+    try {
+      const res = await apiFetch("/api/express/fetch-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, translate: true }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (res.ok) {
+        clearClientCache("/api/express");
+        setAdminMessage(
+          `已收录 @${out.post?.author_handle || "X"} 推文（共 ${out.thread_count || 1} 段串推，${out.created ? "新增入库" : "已刷新合并"}）。`
+        );
+        setXUrlInput("");
+        setShowFetchUrlModal(false);
+        setRevision((v) => v + 1);
+      } else {
+        setAdminMessage(out.detail || "抓取推文失败，请检查链接格式。");
+      }
+    } finally {
+      setFetchingXUrl(false);
+    }
+  }
+
   async function handleBatchImport(e: React.FormEvent) {
     e.preventDefault();
     const lines = batchText
@@ -1079,6 +1164,14 @@ export function ExpressClient({
             </button>
             {!PUBLIC_SITE && (
               <>
+                <button
+                  type="button"
+                  onClick={() => setShowFetchUrlModal(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
+                >
+                  <Link2 size={14} />
+                  收录推文
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowBatchModal(true)}
@@ -1456,7 +1549,7 @@ export function ExpressClient({
                 onChange={(e) => setViralOnly(e.target.checked)}
                 className="accent-accent"
               />
-              只看爆款 ({allLoadedPosts.filter((p) => p.is_viral).length} / {allLoadedPosts.length})
+              只看爆款 ({data?.stats.viral_filtered_count ?? allLoadedPosts.filter((p) => p.is_viral).length} / {data?.stats.unique_filtered_count ?? allLoadedPosts.length})
             </label>
 
             {authorFilter && (
@@ -1765,41 +1858,66 @@ export function ExpressClient({
             )}
 
             {sideTab === "directory" && (
-              <div className="mt-3 max-h-[420px] space-y-2 overflow-y-auto pr-1">
-                <p className="text-[11px] text-ink-3">
-                  已启用 {activeAccounts.length} 个高质量 AI 监测账号（支持一键关注）
-                </p>
-                {activeAccounts.slice(0, 80).map((acct) => {
-                  const isF = followSet.has(acct.handle.toLowerCase());
-                  return (
-                    <div
-                      key={acct.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-line/70 px-2.5 py-2 text-xs"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setAuthorFilter(acct.handle)}
-                        className="min-w-0 flex-1 text-left"
-                      >
-                        <div className="truncate font-semibold text-ink">{acct.display_name}</div>
-                        <div className="truncate text-[11px] text-ink-3">
-                          @{acct.handle} · {acct.organization || acct.role}
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleFollow(acct.handle)}
-                        className={`shrink-0 rounded border px-2 py-0.5 text-[11px] font-medium ${
-                          isF
-                            ? "border-accent bg-accent-soft text-accent-fg"
-                            : "border-line text-ink-2 hover:border-accent"
-                        }`}
-                      >
-                        {isF ? "已关注" : "关注"}
-                      </button>
-                    </div>
-                  );
-                })}
+              <div className="mt-3 space-y-2">
+                <input
+                  type="search"
+                  value={accountQuery}
+                  onChange={(e) => setAccountQuery(e.target.value)}
+                  placeholder="搜索账号名、@handle 或机构…"
+                  aria-label="筛选监测账号"
+                  className="h-8 w-full rounded-lg border border-line bg-subtle px-2.5 text-xs text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none"
+                />
+                {loadingAccounts && !activeAccounts.length ? (
+                  <p className="py-6 text-center text-xs text-ink-3">正在加载监测账号库…</p>
+                ) : (
+                  <div className="max-h-[390px] space-y-2 overflow-y-auto pr-1">
+                    <p className="text-[11px] text-ink-3">
+                      已启用 {activeAccounts.length} 个高质量 AI 监测账号（支持一键关注）
+                    </p>
+                    {activeAccounts
+                      .filter((acct) => {
+                        const aq = accountQuery.trim().toLowerCase();
+                        if (!aq) return true;
+                        return (
+                          acct.handle.toLowerCase().includes(aq) ||
+                          acct.display_name.toLowerCase().includes(aq) ||
+                          (acct.organization || "").toLowerCase().includes(aq)
+                        );
+                      })
+                      .slice(0, 80)
+                      .map((acct) => {
+                        const isF = followSet.has(acct.handle.toLowerCase());
+                        return (
+                          <div
+                            key={acct.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-line/70 px-2.5 py-2 text-xs"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setAuthorFilter(acct.handle)}
+                              className="min-w-0 flex-1 text-left"
+                            >
+                              <div className="truncate font-semibold text-ink">{acct.display_name}</div>
+                              <div className="truncate text-[11px] text-ink-3">
+                                @{acct.handle} · {acct.organization || acct.role}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleFollow(acct.handle)}
+                              className={`shrink-0 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                                isF
+                                  ? "border-accent bg-accent-soft text-accent-fg"
+                                  : "border-line text-ink-2 hover:border-accent"
+                              }`}
+                            >
+                              {isF ? "已关注" : "关注"}
+                            </button>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1902,6 +2020,55 @@ export function ExpressClient({
                 >
                   <Plus size={14} />
                   提交推荐
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Single X Thread URL Ingest Modal */}
+      {!PUBLIC_SITE && showFetchUrlModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="收录单条 X 推文或串推"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4"
+        >
+          <div className="page-panel w-full max-w-md p-5 shadow-elevated">
+            <div className="flex items-center justify-between border-b border-line pb-3">
+              <h2 className="text-base font-bold text-ink">一键收录 X 推文 / 串推</h2>
+              <button type="button" onClick={() => setShowFetchUrlModal(false)} className="tool-button">
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleAdminFetchUrl} className="mt-4 space-y-3 text-xs">
+              <p className="text-ink-2">
+                粘贴任意公开 X / Twitter 推文链接，自动抓取作者完整串推（Thread）、媒体与引用内容并翻译入库：
+              </p>
+              <input
+                type="url"
+                required
+                value={xUrlInput}
+                onChange={(e) => setXUrlInput(e.target.value)}
+                placeholder="https://x.com/AnthropicAI/status/..."
+                className="h-9 w-full rounded-lg border border-line-strong bg-surface px-3 text-sm text-ink"
+              />
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowFetchUrlModal(false)}
+                  className="h-9 rounded-lg border border-line px-3.5 font-medium text-ink-2"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={fetchingXUrl}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 font-semibold text-white disabled:opacity-50"
+                >
+                  {fetchingXUrl ? <LoaderCircle size={14} className="animate-spin" /> : <Link2 size={14} />}
+                  {fetchingXUrl ? "抓取翻译中…" : "立即收录"}
                 </button>
               </div>
             </form>

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-import hashlib
+import time
 
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +10,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.provider import load_ai_config
+from app.cache import (
+    READONLY_POST_PATHS,
+    clear_all_caches,
+    compute_weak_etag,
+    get_cache_policy,
+    public_response_cache,
+)
 from app.config import settings
 from app.database import SessionLocal, engine, get_db, init_db
 from app.crawler.express_collector import get_fxtwitter_health, sync_raw_items_into_express
@@ -49,27 +56,6 @@ app = FastAPI(
     lifespan=lifespan,
     dependencies=[Depends(admin_auth.guest_access)],
 )
-
-origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=origins or ["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-_ETAG_CACHE_PATHS = frozenset({
-    "/api/events",
-    "/api/events/overview",
-    "/api/editions",
-    "/api/editions/intraday",
-    "/api/editions/weekly",
-    "/api/topics",
-    "/api/rankings",
-    "/api/rankings/heat",
-    "/api/digests/profiles",
-})
 
 
 def _normalize_etag_token(raw: str) -> str:
@@ -114,46 +100,126 @@ def _merge_vary_header(existing: str | None, additions: tuple[str, ...]) -> str:
 
 @app.middleware("http")
 async def conditional_etag_middleware(request: Request, call_next):
+    started = time.perf_counter()
+    path = request.url.path
+    method = request.method
+    has_auth = bool(request.headers.get("cookie") or request.headers.get("authorization"))
+
+    # Invalidate in-process caches whenever a mutating API call succeeds
+    if method in ("POST", "PUT", "PATCH", "DELETE"):
+        response = await call_next(request)
+        if response.status_code < 400 and path not in READONLY_POST_PATHS:
+            clear_all_caches()
+        dur_ms = (time.perf_counter() - started) * 1000.0
+        response.headers["Server-Timing"] = f"app;dur={dur_ms:.1f}"
+        return response
+
+    policy = get_cache_policy(path) if method in ("GET", "HEAD") else None
+    can_use_server_cache = bool(
+        policy is not None
+        and settings.response_cache_enabled
+        and settings.aihot_public_mode
+        and not has_auth
+    )
+    cache_key = f"{path}?{request.url.query}" if request.url.query else path
+
+    # Fast path: serve verified anonymous read-only JSON directly from in-process LRU+TTL cache
+    if can_use_server_cache:
+        hit = public_response_cache.get(cache_key)
+        if hit is not None:
+            dur_ms = (time.perf_counter() - started) * 1000.0
+            vary_val = "Cookie, Accept-Encoding"
+            if _if_none_match_matches(request.headers.get("if-none-match") or "", hit.etag):
+                return Response(
+                    status_code=304,
+                    headers={
+                        "etag": hit.etag,
+                        "cache-control": hit.cache_control,
+                        "vary": vary_val,
+                        "server-timing": f"app;dur={dur_ms:.1f};desc=cache-hit",
+                        "x-app-cache": "HIT",
+                    },
+                )
+            out_resp = Response(
+                content=b"" if method == "HEAD" else hit.body,
+                status_code=200,
+                media_type=hit.content_type,
+                headers={
+                    "etag": hit.etag,
+                    "cache-control": hit.cache_control,
+                    "vary": vary_val,
+                    "server-timing": f"app;dur={dur_ms:.1f};desc=cache-hit",
+                    "x-app-cache": "HIT",
+                },
+            )
+            out_resp.headers["content-length"] = str(len(hit.body))
+            return out_resp
+
     response = await call_next(request)
+    dur_ms = (time.perf_counter() - started) * 1000.0
+
     if (
-        request.method not in ("GET", "HEAD")
+        method not in ("GET", "HEAD")
         or response.status_code != 200
-        or request.url.path not in _ETAG_CACHE_PATHS
+        or policy is None
         or "etag" in response.headers
     ):
+        response.headers["Server-Timing"] = f"app;dur={dur_ms:.1f}"
         return response
     ctype = (response.headers.get("content-type") or "").lower()
     if "application/json" not in ctype:
+        response.headers["Server-Timing"] = f"app;dur={dur_ms:.1f}"
         return response
 
+    server_ttl, browser_max_age = policy
     chunks = [chunk async for chunk in response.body_iterator]
     body = b"".join(chunks)
-    etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+    etag = compute_weak_etag(body)
 
     out_headers = MutableHeaders(raw=list(response.headers.raw))
     out_headers["etag"] = etag
     # Never cache transient syncing/unavailable ranking payloads
-    is_transient_ranking = request.url.path == "/api/rankings" and (
+    is_transient_ranking = path == "/api/rankings" and (
         b'"state":"syncing"' in body or b'"state": "syncing"' in body or b'"state":"unavailable"' in body
     )
     if is_transient_ranking:
-        out_headers["cache-control"] = "no-store"
+        cache_control = "no-store"
+        out_headers["cache-control"] = cache_control
     elif "cache-control" not in out_headers:
-        out_headers["cache-control"] = "private, max-age=20"
+        if settings.aihot_public_mode and not has_auth:
+            cache_control = f"public, max-age={browser_max_age}, stale-while-revalidate={browser_max_age * 3}"
+        else:
+            cache_control = f"private, max-age={browser_max_age}"
+        out_headers["cache-control"] = cache_control
+    else:
+        cache_control = out_headers["cache-control"]
+
     out_headers["vary"] = _merge_vary_header(out_headers.get("vary"), ("Cookie", "Accept-Encoding"))
+    out_headers["server-timing"] = f"app;dur={dur_ms:.1f}"
+    out_headers["x-app-cache"] = "MISS" if can_use_server_cache else "BYPASS"
     if "content-length" in out_headers:
         del out_headers["content-length"]
 
+    if can_use_server_cache and not is_transient_ranking:
+        public_response_cache.put(
+            cache_key,
+            body=body,
+            etag=etag,
+            content_type="application/json",
+            cache_control=cache_control,
+            ttl_seconds=server_ttl,
+        )
+
     if _if_none_match_matches(request.headers.get("if-none-match") or "", etag):
         not_modified = Response(status_code=304)
-        for keep in ("etag", "cache-control", "vary", "expires", "date"):
+        for keep in ("etag", "cache-control", "vary", "expires", "date", "server-timing", "x-app-cache"):
             val = out_headers.get(keep)
             if val is not None:
                 not_modified.headers[keep] = val
         return not_modified
 
     out_resp = Response(
-        content=b"" if request.method == "HEAD" else body,
+        content=b"" if method == "HEAD" else body,
         status_code=response.status_code,
         media_type="application/json",
     )
@@ -163,6 +229,19 @@ async def conditional_etag_middleware(request: Request, call_next):
         if k.lower() != b"content-length"
     ] + [(b"content-length", str(len(body)).encode("ascii"))]
     return out_resp
+
+
+# Register CORSMiddleware AFTER conditional_etag_middleware so CORS is outermost
+# and always runs on both cache HITs and cache MISSes (preserving Vary: Origin).
+origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins or ["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 
 def _enable_head_on_router(router_obj) -> None:
     """Enable HTTP HEAD on read-only GET endpoints so RSS/SEO/uptime probes work cleanly."""

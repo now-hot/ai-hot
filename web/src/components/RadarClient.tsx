@@ -9,6 +9,8 @@ import {
   ChevronDown,
   ChevronUp,
   Clock3,
+  EyeOff,
+  Keyboard,
   SlidersHorizontal,
   Maximize2,
   Minimize2,
@@ -25,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import { ADMIN_BASE, apiFetch, CATEGORY_LABELS, CREDIBILITY_META, PUBLIC_SITE, formatRelativeTime } from "@/lib/api";
+import { clearClientCache, fetchJsonCached, getCachedJson, prefetchJson, seedCachedJson } from "@/lib/clientCache";
 import { saveReadingState, useReadingState } from "@/lib/reading";
 import type { EventCard, EventDetail } from "@/lib/types";
 import { EventReaderPane } from "@/components/EventReaderPane";
@@ -40,7 +43,15 @@ const ordering = [
   ["heat", "热度", Flame], ["recent", "最新", Clock3], ["importance", "重要", Gauge],
 ] as const;
 
-export function RadarClient({ initialEvents, initialTime }: { initialEvents: EventCard[] | null; initialTime: number }) {
+export function RadarClient({
+  initialEvents,
+  initialDetail = null,
+  initialTime,
+}: {
+  initialEvents: EventCard[] | null;
+  initialDetail?: EventDetail | null;
+  initialTime: number;
+}) {
   const [displayTime, setDisplayTime] = useState(initialTime);
   useEffect(() => {
     const timer = window.setInterval(() => setDisplayTime(Date.now()), 60_000);
@@ -50,11 +61,17 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
   const appliedQuery = useRef("");
   const [feed, setEvents] = useState<EventCard[]>(initialEvents?.slice(0, PAGE_SIZE) ?? []);
   const [selectedId, setSelectedId] = useState<string | null>(initialEvents?.[0]?.id ?? null);
-  const [selectedDetail, setSelectedDetail] = useState<EventDetail | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(!!selectedId);
+  const [selectedDetail, setSelectedDetail] = useState<EventDetail | null>(
+    initialDetail && initialDetail.id === initialEvents?.[0]?.id ? initialDetail : null
+  );
+  const [loadingDetail, setLoadingDetail] = useState(
+    Boolean(initialEvents?.[0]?.id && (!initialDetail || initialDetail.id !== initialEvents[0].id))
+  );
   const [detailError, setDetailError] = useState(false);
   const [feedError, setFeedError] = useState(initialEvents === null);
   const [compact, setCompact] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [composing, setComposing] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -110,11 +127,16 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
     });
   }, [feed, reading, viewTab, localBookmarks, hours, query, entity, category, sort, firstPartyOnly]);
   const categoryOrder = useMemo(() => Object.keys(CATEGORY_LABELS), []);
+  const unreadCount = useMemo(() => baseEvents.filter((item) => !item.is_read).length, [baseEvents]);
+  const visibleBase = useMemo(
+    () => (unreadOnly ? baseEvents.filter((item) => !item.is_read || item.id === selectedId) : baseEvents),
+    [baseEvents, unreadOnly, selectedId]
+  );
   const events = useMemo(() => {
-    if (!grouped || viewTab === "featured") return baseEvents;
+    if (!grouped || viewTab === "featured") return visibleBase;
     const rank = (c: string) => { const i = categoryOrder.indexOf(c); return i < 0 ? 999 : i; };
-    return [...baseEvents].sort((a, b) => rank(a.category) - rank(b.category));
-  }, [baseEvents, grouped, viewTab, categoryOrder]);
+    return [...visibleBase].sort((a, b) => rank(a.category) - rank(b.category));
+  }, [visibleBase, grouped, viewTab, categoryOrder]);
   useEffect(() => {
     if (category || entity || query) return;
     const counts: Record<string, number> = {};
@@ -133,10 +155,18 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
     );
   }
 
-  const detailCacheRef = useRef(new Map<string, EventDetail>());
+  const detailCacheRef = useRef(
+    new Map<string, EventDetail>(initialDetail ? [[initialDetail.id, initialDetail]] : [])
+  );
   const detailRequest = useRef<AbortController | null>(null);
   const readerScrollRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef(selectedId);
+
+  function prefetchEventDetail(eventId: string) {
+    if (!eventId || detailCacheRef.current.has(eventId)) return;
+    if (typeof window !== "undefined" && !window.matchMedia("(min-width: 1024px)").matches) return;
+    prefetchJson(`/api/events/${encodeURIComponent(eventId)}`, 30_000);
+  }
 
   async function selectEvent(eventId: string | null) {
     detailRequest.current?.abort();
@@ -150,8 +180,10 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
       return;
     }
     readerScrollRef.current?.scrollTo({ top: 0 });
-    const cached = detailCacheRef.current.get(eventId);
+    const path = `/api/events/${encodeURIComponent(eventId)}`;
+    const cached = detailCacheRef.current.get(eventId) ?? getCachedJson<EventDetail>(path, 45_000);
     if (cached) {
+      detailCacheRef.current.set(eventId, cached);
       setLoadingDetail(false);
       setSelectedDetail(cached);
       return;
@@ -161,9 +193,7 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
     setLoadingDetail(true);
     setSelectedDetail(null);
     try {
-      const res = await apiFetch(`/api/events/${eventId}`, { cache: "no-store", signal: controller.signal });
-      if (!res.ok) throw new Error();
-      const detail: EventDetail = await res.json();
+      const detail = await fetchJsonCached<EventDetail>(path, { freshMs: 30_000, signal: controller.signal });
       if (controller.signal.aborted || selectedRef.current !== eventId) return;
       detailCacheRef.current.set(detail.id, detail);
       setSelectedDetail(detail);
@@ -175,6 +205,12 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
   }
 
   useEffect(() => {
+    if (initialEvents) {
+      seedCachedJson("/api/events?sort=heat&limit=46&compact=true&hours=48", initialEvents);
+    }
+    if (initialDetail) {
+      seedCachedJson(`/api/events/${encodeURIComponent(initialDetail.id)}`, initialDetail);
+    }
     try { setCompact(localStorage.getItem("aihot.compact") === "1"); } catch { /* optional preference */ }
     const saved = window.history.state?.aihotFeed;
     if (saved) {
@@ -194,7 +230,10 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
     }
     const desktop = window.matchMedia("(min-width: 1024px)");
     function loadReader() {
-      if (desktop.matches && selectedRef.current) void selectEvent(selectedRef.current);
+      if (desktop.matches && selectedRef.current) {
+        if (detailCacheRef.current.has(selectedRef.current) && selectedDetail?.id === selectedRef.current) return;
+        void selectEvent(selectedRef.current);
+      }
     }
     loadReader();
     desktop.addEventListener("change", loadReader);
@@ -204,6 +243,21 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
       feedRequest.current?.abort();
     };
   }, []);
+
+  // Quietly prefetch the next 2 articles on desktop so clicking or pressing J is 0ms instant
+  useEffect(() => {
+    if (!selectedId || !events.length) return;
+    if (typeof window === "undefined" || !window.matchMedia("(min-width: 1024px)").matches) return;
+    const idx = events.findIndex((item) => item.id === selectedId);
+    if (idx < 0) return;
+    const timer = window.setTimeout(() => {
+      const next1 = events[idx + 1]?.id;
+      const next2 = events[idx + 2]?.id;
+      if (next1) prefetchEventDetail(next1);
+      if (next2) prefetchEventDetail(next2);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [selectedId, events]);
 
   useEffect(() => {
     // The first effect can still see the server-rendered list while the saved filters are loading.
@@ -266,8 +320,8 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
     try {
       const nextCategory = overrides?.category ?? category;
       const params = new URLSearchParams(nextTab === "featured"
-        ? { featured: "true", limit: "30" }
-        : { sort: nextSort, limit: String(PAGE_SIZE + 1) });
+        ? { featured: "true", limit: "30", compact: "true" }
+        : { sort: nextSort, limit: String(PAGE_SIZE + 1), compact: "true" });
       if (nextPage > 0) params.set("offset", String(PAGE_SIZE * nextPage));
       if (nextCategory) params.set("category", nextCategory);
       if (nextHours !== null) params.set("hours", String(nextHours));
@@ -279,9 +333,12 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
       if (nextQ.trim()) params.set("q", nextQ.trim());
       if (nextEnt) params.set("entity", nextEnt);
 
-      const evRes = await apiFetch(`/api/events?${params}`, { cache: "no-store", signal: controller.signal });
-      if (!evRes.ok) throw new Error();
-      const result: EventCard[] = await evRes.json();
+      const url = `/api/events?${params}`;
+      const result = await fetchJsonCached<EventCard[]>(url, {
+        freshMs: 18_000,
+        force: preserveReader,
+        signal: controller.signal,
+      });
       if (!Array.isArray(result)) throw new Error();
       const list = result.slice(0, PAGE_SIZE);
       if (controller.signal.aborted) return false;
@@ -376,6 +433,7 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
       }
       const data = await res.json();
       detailCacheRef.current.clear();
+      clearClientCache("/api/events");
       setStatusBanner(`已更新：检查 ${data.sources_processed} 个信源，新增 ${data.new_items} 条内容。`);
       await reloadData();
     } catch {
@@ -426,16 +484,18 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
       let lastEvents: number | undefined;
       let checking = false;
       const controller = new AbortController();
+      setLiveConnected(true);
       async function checkUpdates() {
         if (document.hidden || checking || feedRequest.current) return;
         checking = true;
         try {
-          const res = await apiFetch("/api/stream/status", { cache: "no-store", signal: controller.signal });
+          const res = await apiFetch("/api/stream/status", { cache: "default", signal: controller.signal });
           if (!res.ok) throw new Error();
           const { raw_items, events } = await res.json();
           if (controller.signal.aborted) return;
           if (!Number.isFinite(raw_items)) throw new Error();
           if (last !== undefined && (last !== raw_items || lastEvents !== events)) {
+            clearClientCache("/api/events");
             if (!(await latestReload.current(undefined, true))) return;
           }
           last = raw_items;
@@ -447,10 +507,12 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
           checking = false;
         }
       }
-      void checkUpdates();
-      const timer = window.setInterval(checkUpdates, 30000);
+      // Defer initial check so hydration and initial page interactions never contend with status polling
+      const initTimer = window.setTimeout(checkUpdates, 20_000);
+      const timer = window.setInterval(checkUpdates, 35_000);
       document.addEventListener("visibilitychange", checkUpdates);
       return () => {
+        window.clearTimeout(initTimer);
         controller.abort();
         feedRequest.current?.abort();
         window.clearInterval(timer);
@@ -483,8 +545,20 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
         return;
       }
       const k = e.key.toLowerCase();
-      if (k === "escape" && focusMode) {
+      if (k === "escape" && shortcutsOpen) {
+        setShortcutsOpen(false);
+      } else if (k === "escape" && focusMode) {
         setFocusMode(false);
+      } else if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      } else if (k === "/") {
+        e.preventDefault();
+        setSearchOpen(true);
+        requestAnimationFrame(() => searchRef.current?.focus());
+      } else if (k === "f") {
+        e.preventDefault();
+        setFocusMode((v) => !v);
       } else if (k === "j" || k === "k") {
         if (events.length === 0) return;
         e.preventDefault();
@@ -650,12 +724,16 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
                   {label}{catCounts[value] ? <span className="tabular-nums opacity-75">{catCounts[value]}</span> : null}
                 </button>
               ))}
-            {viewTab !== "featured" && (
-              <button type="button" aria-pressed={grouped} onClick={() => setGrouped(!grouped)} title="按分类分组显示当前页"
-                className="ml-auto inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line px-2.5 text-xs font-medium text-ink-2 aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
-                <Layers3 size={13} />分组
+              <button type="button" aria-pressed={unreadOnly} onClick={() => setUnreadOnly((v) => !v)} title="只显示未读情报"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line px-2.5 text-xs font-medium text-ink-2 hover:text-accent-fg aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
+                <EyeOff size={12} />仅未读{unreadCount < baseEvents.length ? <span className="tabular-nums opacity-75">{unreadCount}</span> : null}
               </button>
-            )}
+              {viewTab !== "featured" && (
+                <button type="button" aria-pressed={grouped} onClick={() => setGrouped(!grouped)} title="按分类分组显示当前页"
+                  className="ml-auto inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line px-2.5 text-xs font-medium text-ink-2 aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
+                  <Layers3 size={13} />分组
+                </button>
+              )}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-1.5 bg-surface px-3 py-2.5 sm:px-4">
             {viewTab === "featured" ? <span className="pl-1.5 text-xs font-medium text-ink-2">编辑精选 · {events.length} 条</span> : (
@@ -786,6 +864,8 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
               const rank = index + 1 + page * PAGE_SIZE;
               return (
                 <Fragment key={ev.id}>{groupHeader(ev, index)}<article data-event-id={ev.id}
+                  onMouseEnter={() => prefetchEventDetail(ev.id)}
+                  onFocus={() => prefetchEventDetail(ev.id)}
                   className={`group relative px-4 transition-colors sm:px-5 ${compact ? "py-2.5" : "pb-1.5 pt-3.5"} ${selected ? "lg:bg-accent-soft" : "hover:bg-surface-hover"}`}>
                   {selected && <span className="absolute inset-y-0 left-0 hidden w-[3px] bg-accent lg:block" />}
                   <div className={`flex items-center gap-2 text-xs text-ink-3 ${compact ? "pr-[70px]" : ""}`}>
@@ -862,13 +942,33 @@ export function RadarClient({ initialEvents, initialTime }: { initialEvents: Eve
               <span className="ml-3 hidden items-center gap-1 border-l border-line pl-4 text-xs text-ink-3 xl:inline-flex">
                 <kbd className="kbd-key">J</kbd><kbd className="kbd-key">K</kbd> 切换
                 <kbd className="kbd-key ml-2">S</kbd> 收藏
+                <kbd className="kbd-key ml-2">F</kbd> 专注
               </span>
             </div>
-            <button type="button" aria-pressed={focusMode} className="inline-flex h-8 items-center gap-2 rounded-lg px-2.5 font-medium text-ink-2 hover:bg-subtle hover:text-accent-fg"
-              onClick={() => setFocusMode(!focusMode)}>
-              {focusMode ? <><Minimize2 size={15} />退出专注</> : <><Maximize2 size={15} />专注阅读</>}
-            </button>
+            <div className="flex items-center gap-1">
+              <button type="button" aria-expanded={shortcutsOpen} aria-label="快捷键指南" title="快捷键指南 (?)"
+                onClick={() => setShortcutsOpen((v) => !v)}
+                className={`tool-button h-8 w-8 ${shortcutsOpen ? "bg-accent-soft text-accent-fg" : ""}`}>
+                <Keyboard size={15} />
+              </button>
+              <button type="button" aria-pressed={focusMode} className="inline-flex h-8 items-center gap-2 rounded-lg px-2.5 font-medium text-ink-2 hover:bg-subtle hover:text-accent-fg"
+                onClick={() => setFocusMode(!focusMode)}>
+                {focusMode ? <><Minimize2 size={15} />退出专注</> : <><Maximize2 size={15} />专注阅读</>}
+              </button>
+            </div>
           </div>
+          {shortcutsOpen && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line bg-subtle/80 px-5 py-2 text-xs text-ink-2 xl:px-7">
+              <span><kbd className="kbd-key">J</kbd> / <kbd className="kbd-key">K</kbd> 下一篇 / 上一篇</span>
+              <span><kbd className="kbd-key">S</kbd> 收藏</span>
+              <span><kbd className="kbd-key">M</kbd> 标为已读</span>
+              <span><kbd className="kbd-key">O</kbd> 打开原文</span>
+              <span><kbd className="kbd-key">F</kbd> 专注模式</span>
+              <span><kbd className="kbd-key">/</kbd> 列表搜索</span>
+              <span><kbd className="kbd-key">Ctrl K</kbd> 全站搜索</span>
+              <button type="button" onClick={() => setShortcutsOpen(false)} className="ml-auto text-ink-3 hover:text-ink">关闭</button>
+            </div>
+          )}
           <div ref={readerScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-7 pb-10 pt-5 xl:px-10 xl:pt-6">
             <div className="mx-auto h-full max-w-[810px]">
           {feedError || (!events.length && !selectedId) ? (

@@ -6,11 +6,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, defer, load_only, selectinload
 
 from app.database import ensure_utc, utc_now
-from app.models import Event, EventItem, ExpressPost, RawItem
+from app.models import Event, EventItem, ExpressPost, RawItem, Source
 from app.pipeline.deep_article import build_zero_key_deep_article
 from app.pipeline.deep_reader import clean_summary_text
 from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS
@@ -336,26 +336,85 @@ def _momentum_pct(events: list[Event], *, now: datetime) -> tuple[int, int, int]
     return last_7d, prev_7d, pct
 
 
+def _fast_repo_event_ids(db: Session, event_ids: list[str]) -> set[str]:
+    """Identify which events are linked to GitHub repos in a single lightweight indexed join."""
+    if not event_ids:
+        return set()
+    rows = db.scalars(
+        select(EventItem.event_id)
+        .join(RawItem, RawItem.id == EventItem.raw_item_id)
+        .join(Source, Source.id == RawItem.source_id)
+        .where(
+            EventItem.event_id.in_(event_ids),
+            or_(
+                Source.source_type.in_(("github_release", "github_trending")),
+                RawItem.canonical_url.ilike("%github.com/%"),
+            ),
+        )
+        .distinct()
+    ).all()
+    return {str(eid) for eid in rows if eid}
+
+
+def _fast_article_event_ids(db: Session, event_ids: list[str]) -> set[str]:
+    """Check which events already have a persisted deep_article_json without TOAST-loading the JSON."""
+    if not event_ids:
+        return set()
+    rows = db.scalars(
+        select(Event.id).where(Event.id.in_(event_ids), Event.deep_article_json.is_not(None))
+    ).all()
+    return {str(eid) for eid in rows if eid}
+
+
 def list_curated_tracks_summary(
     db: Session,
     *,
     days: int = 30,
     now: datetime | None = None,
+    preloaded_events: list[Event] | None = None,
+    repo_event_ids: set[str] | None = None,
+    article_event_ids: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, int]]:
     """Compute live summary cards for all curated tracks plus per-entity express/insight counts."""
     ref_now = ensure_utc(now) or utc_now()
     cutoff = ref_now - timedelta(days=days)
 
-    events = db.scalars(
-        select(Event)
-        .where(Event.last_activity_at >= cutoff, Event.last_activity_at <= ref_now)
-        .options(selectinload(Event.item_links).selectinload(EventItem.raw_item))
-        .order_by(Event.last_activity_at.desc())
-        .limit(900)
-    ).all()
+    if preloaded_events is not None:
+        events = list(preloaded_events)
+    else:
+        events = list(
+            db.scalars(
+                select(Event)
+                .where(Event.last_activity_at >= cutoff, Event.last_activity_at <= ref_now)
+                .options(
+                    load_only(
+                        Event.id,
+                        Event.title,
+                        Event.title_zh,
+                        Event.summary,
+                        Event.summary_zh,
+                        Event.category,
+                        Event.content_kind,
+                        Event.credibility_status,
+                        Event.importance_score,
+                        Event.heat_score,
+                        Event.entities_json,
+                        Event.primary_url,
+                        Event.last_activity_at,
+                    )
+                )
+                .order_by(Event.last_activity_at.desc())
+                .limit(900)
+            ).all()
+        )
     clean_events = collapse_same_repo_releases(
         [ev for ev in events if not _LOW_SIGNAL_NOISE_RE.search(f"{ev.title} {ev.title_zh or ''}")]
     )
+    clean_ids = [ev.id for ev in clean_events]
+    if repo_event_ids is None:
+        repo_event_ids = _fast_repo_event_ids(db, clean_ids)
+    if article_event_ids is None:
+        article_event_ids = _fast_article_event_ids(db, clean_ids)
 
     express_posts = db.scalars(
         select(ExpressPost)
@@ -363,6 +422,18 @@ def list_curated_tracks_summary(
             ExpressPost.is_ai_relevant.is_(True),
             ExpressPost.published_at >= cutoff,
             ExpressPost.published_at <= ref_now + timedelta(minutes=5),
+        )
+        .options(
+            load_only(
+                ExpressPost.id,
+                ExpressPost.is_ai_relevant,
+                ExpressPost.express_category,
+                ExpressPost.entities_json,
+                ExpressPost.original_text,
+                ExpressPost.translated_text,
+                ExpressPost.author_org,
+                ExpressPost.published_at,
+            )
         )
         .order_by(ExpressPost.published_at.desc())
         .limit(900)
@@ -373,9 +444,17 @@ def list_curated_tracks_summary(
         for ent in set(str(e).strip() for e in (ep.entities_json or []) if e):
             entity_express_counts[ent] += 1
 
+    def _ev_has_insight(ev: Event) -> bool:
+        if ev.id in article_event_ids:
+            return True
+        from app.pipeline.deep_reader import is_low_quality_summary
+
+        title = ev.title_zh or ev.title or ""
+        return not is_low_quality_summary(title, ev.summary_zh or ev.summary or "")
+
     entity_insight_counts: Counter[str] = Counter()
     for ev in clean_events:
-        if ev.content_kind == "news" and (ev.deep_article_json or event_has_substantive_summary(ev)):
+        if ev.content_kind == "news" and _ev_has_insight(ev):
             for ent in set(str(e).strip() for e in (ev.entities_json or []) if e):
                 entity_insight_counts[ent] += 1
 
@@ -386,10 +465,10 @@ def list_curated_tracks_summary(
         t_express = [ep for ep in express_posts if matches_track_express(spec, ep)]
 
         verified_count = sum(1 for ev in t_news if ev.credibility_status in _VERIFIED_CREDIBILITY)
-        insight_count = sum(
-            1 for ev in t_news if (ev.deep_article_json or event_has_substantive_summary(ev))
+        insight_count = sum(1 for ev in t_news if _ev_has_insight(ev))
+        repo_count = sum(
+            1 for ev in t_events if ev.id in repo_event_ids or "github.com/" in (ev.primary_url or "").lower()
         )
-        repos = {r for ev in t_events if (r := _has_repo(ev))}
 
         ent_counter: Counter[str] = Counter()
         for ev in t_events:
@@ -425,7 +504,7 @@ def list_curated_tracks_summary(
                 "verified_count": verified_count,
                 "express_count": len(t_express),
                 "insight_count": insight_count,
-                "repo_count": len(repos),
+                "repo_count": repo_count,
                 "last_7d_events": last_7d,
                 "prev_7d_events": prev_7d,
                 "momentum_pct": momentum,
@@ -470,7 +549,10 @@ def build_topic_dossier(
     events = db.scalars(
         select(Event)
         .where(Event.last_activity_at >= cutoff, Event.last_activity_at <= ref_now)
-        .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
+        .options(
+            defer(Event.deep_article_json),
+            selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source),
+        )
         .order_by(Event.last_activity_at.desc())
         .limit(900)
     ).all()
@@ -563,11 +645,12 @@ def build_topic_dossier(
     milestones = studio_brief_items[:6]
 
     # Deep insights for this topic (only genuine substantive summaries or persisted articles)
-    substantive_news = [e for e in news_events if e.deep_article_json is not None or event_has_substantive_summary(e)]
+    article_ids = _fast_article_event_ids(db, [e.id for e in news_events])
+    substantive_news = [e for e in news_events if e.id in article_ids or event_has_substantive_summary(e)]
     insight_candidates = sorted(
         substantive_news or news_events[:3],
         key=lambda e: (
-            e.deep_article_json is not None,
+            e.id in article_ids,
             e.credibility_status in _VERIFIED_CREDIBILITY,
             float(e.importance_score or 0.0),
         ),
@@ -575,7 +658,15 @@ def build_topic_dossier(
     )[:8]
     insights_out: list[dict[str, Any]] = []
     for ev in insight_candidates:
-        art = ev.deep_article_json if isinstance(ev.deep_article_json, dict) else build_zero_key_deep_article(db, ev)
+        if ev.id in article_ids:
+            art = ev.deep_article_json if isinstance(ev.deep_article_json, dict) else build_zero_key_deep_article(db, ev, linked_express=[express_by_event[ev.id]] if ev.id in express_by_event else [], skip_discussions=True)
+        else:
+            art = build_zero_key_deep_article(
+                db,
+                ev,
+                linked_express=[express_by_event[ev.id]] if ev.id in express_by_event else [],
+                skip_discussions=True,
+            )
         insights_out.append(
             {
                 "event_id": ev.id,
@@ -659,7 +750,7 @@ def build_topic_dossier(
         "timeline_buckets": timeline_buckets,
         "milestones": milestones,
         "studio_brief_items": studio_brief_items,
-        "events": [_serialize_event_card(ev, guest=guest).model_dump() for ev in matched_events[:limit]],
+        "events": [_serialize_event_card(ev, guest=guest, compact=True).model_dump() for ev in matched_events[:limit]],
         "insights": insights_out,
         "express_posts": express_out,
         "repos": sorted(repos_map.values(), key=lambda r: (r["stars"], r["published_at"]), reverse=True)[:12],

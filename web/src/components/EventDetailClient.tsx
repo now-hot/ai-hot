@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowUpRight, BookOpen, History, PenLine, Sparkles } from "lucide-react";
-import { apiFetch } from "@/lib/api";
+import { fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import { writeStudioBundle } from "@/lib/eventDraftBundle";
 import type { EventDetail } from "@/lib/types";
 import { EventReaderPane } from "@/components/EventReaderPane";
@@ -44,19 +44,20 @@ export function EventDetailClient({ initialEvent }: { initialEvent: EventDetail 
     if (event.profile_view?.profile === nextProfile) return;
     setSwitching(true);
     try {
-      const res = await apiFetch(
+      const next = await fetchJsonCached<EventDetail>(
         `/api/events/${encodeURIComponent(event.id)}?profile=${encodeURIComponent(nextProfile)}`,
-        { cache: "no-store" }
+        { freshMs: 30_000 }
       );
-      if (res.ok) {
-        setEvent(await res.json());
-      }
+      setEvent(next);
+    } catch {
+      // keep existing event view on transient network failure
     } finally {
       setSwitching(false);
     }
   }
 
   useEffect(() => {
+    seedCachedJson(`/api/events/${encodeURIComponent(initialEvent.id)}?profile=news`, initialEvent);
     const saved = readSavedProfile();
     if (saved !== "news") {
       void loadProfile(saved);

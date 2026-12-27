@@ -15,7 +15,7 @@ export async function generateMetadata({
   const { name } = await params;
   const decodedName = decodeURIComponent(name);
   const dossier = await serverFetchJson<TopicDossierResponse>(
-    `/api/topics/${encodeURIComponent(decodedName)}?days=60&limit=10`
+    `/api/topics/${encodeURIComponent(decodedName)}?days=60&limit=60`
   );
   const title = dossier ? `${dossier.title} · 实体情报档案` : `${decodedName} · 实体情报档案`;
   const desc = dossier?.subtitle || `持续追踪 ${decodedName} 的近期 AI 事件、一手速递、深度解读与开源动态。`;

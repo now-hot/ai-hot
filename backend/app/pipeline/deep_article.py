@@ -92,6 +92,7 @@ def build_zero_key_deep_article(
     event: Event,
     *,
     linked_express: list[ExpressPost] | None = None,
+    skip_discussions: bool = False,
 ) -> dict[str, Any]:
     """Deterministically build a clean, non-hallucinated 5-section structured deep-read article from verified materials."""
     brief = event.deep_brief_json if isinstance(event.deep_brief_json, dict) else {}
@@ -238,7 +239,7 @@ def build_zero_key_deep_article(
         and not is_foreign_non_zh_en(str(op.get("quote_zh") or ""))
         and not is_low_quality_summary(title, str(op.get("quote_zh") or ""))
     ]
-    if not opinions:
+    if not opinions and not skip_discussions:
         related_disc = find_related_discussions(db, event, limit=4)
         for d in related_disc:
             txt = (d.excerpt_zh or d.excerpt or "").strip()

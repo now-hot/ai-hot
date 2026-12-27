@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
+from app.cache import internal_ttl_cache
 from app.config import settings
 from app.database import ensure_utc, utc_now
 from app.models import DailyBriefSnapshot, DailyEdition, Event, EventItem, ExpressPost, RawItem
@@ -123,32 +124,38 @@ def _next_round_label(now_cst: datetime, target_day: date) -> str:
 
 def get_brief_selected_event_ids(db: Session, target_day: date | None = None) -> set[str]:
     """Include today's live selections in badges. Explicit dates only read frozen editions."""
-    stmt_ed = select(DailyEdition.event_ids).order_by(DailyEdition.edition_date.desc()).limit(14)
-    stmt_sn = (
-        select(DailyBriefSnapshot.event_ids_json)
-        .where(DailyBriefSnapshot.round_slot != "weekly")
-        .order_by(DailyBriefSnapshot.created_at.desc())
-        .limit(21)
-    )
-    if target_day is not None:
-        stmt_ed = select(DailyEdition.event_ids).where(DailyEdition.edition_date == target_day)
-        stmt_sn = select(DailyBriefSnapshot.event_ids_json).where(
-            DailyBriefSnapshot.brief_date == target_day.isoformat(),
-            DailyBriefSnapshot.round_slot != "weekly",
+    def _compute() -> set[str]:
+        stmt_ed = select(DailyEdition.event_ids).order_by(DailyEdition.edition_date.desc()).limit(14)
+        stmt_sn = (
+            select(DailyBriefSnapshot.event_ids_json)
+            .where(DailyBriefSnapshot.round_slot != "weekly")
+            .order_by(DailyBriefSnapshot.created_at.desc())
+            .limit(21)
         )
-    ids: set[str] = set()
-    for arr in db.scalars(stmt_ed):
-        if isinstance(arr, list):
-            ids.update(str(x) for x in arr if x)
-    for arr in db.scalars(stmt_sn):
-        if isinstance(arr, list):
-            ids.update(str(x) for x in arr if x)
-    if target_day is None:
-        now = utc_now()
-        start, _ = _day_bounds_utc(now.astimezone(CST).date())
-        headlines, themes, groups = _round_selection(db, start, now, live=True, badges_only=True)
-        ids.update(e.id for events in (headlines, *themes.values(), *groups.values()) for e in events)
-    return ids
+        if target_day is not None:
+            stmt_ed = select(DailyEdition.event_ids).where(DailyEdition.edition_date == target_day)
+            stmt_sn = select(DailyBriefSnapshot.event_ids_json).where(
+                DailyBriefSnapshot.brief_date == target_day.isoformat(),
+                DailyBriefSnapshot.round_slot != "weekly",
+            )
+        ids: set[str] = set()
+        for arr in db.scalars(stmt_ed):
+            if isinstance(arr, list):
+                ids.update(str(x) for x in arr if x)
+        for arr in db.scalars(stmt_sn):
+            if isinstance(arr, list):
+                ids.update(str(x) for x in arr if x)
+        if target_day is None:
+            now = utc_now()
+            start, _ = _day_bounds_utc(now.astimezone(CST).date())
+            headlines, themes, groups = _round_selection(db, start, now, live=True, badges_only=True)
+            ids.update(e.id for events in (headlines, *themes.values(), *groups.values()) for e in events)
+        return ids
+
+    if not settings.response_cache_enabled:
+        return _compute()
+    cache_key = ("brief_selected_ids", id(db.get_bind()), target_day.isoformat() if target_day else "live")
+    return set(internal_ttl_cache.get_or_set(cache_key, 25.0, _compute))
 
 
 def _serialize_brief_event(

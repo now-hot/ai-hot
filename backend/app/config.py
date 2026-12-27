@@ -124,6 +124,10 @@ class Settings(BaseSettings):
     crawler_failure_backoff_max_minutes: int = 360
     # Server-Sent Events: how often the stream checks the database for newly ingested items
     stream_poll_seconds: float = 5.0
+    # In-process public read-only response cache and DB connection pool sizing
+    response_cache_enabled: bool = True
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
     cors_origins: str = "http://127.0.0.1:3002,http://localhost:3002,http://127.0.0.1:3000,http://localhost:3000"
 
     @field_validator("aihot_public_origin")

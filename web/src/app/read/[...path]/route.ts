@@ -2,16 +2,45 @@ import type { NextRequest } from "next/server";
 import { PUBLIC_SITE } from "@/lib/api";
 import { publicJson, serverBackendUrl, serverFetchJson } from "@/lib/serverApi";
 
-const CACHEABLE_READ_ENDPOINTS = new Set([
-  "events",
-  "events/overview",
-  "editions",
-  "editions/intraday",
-  "editions/weekly",
-  "topics",
-  "rankings/heat",
-  "digests/profiles",
-]);
+function cacheControlForEndpoint(endpoint: string): string | null {
+  if (endpoint === "rankings") return null; // Rankings can report transient syncing/unavailable states
+  if (endpoint === "stream/status") return "public, max-age=5, s-maxage=5, stale-while-revalidate=15";
+  if (endpoint === "digests/profiles" || endpoint === "studio/skills") {
+    return "public, max-age=120, s-maxage=300, stale-while-revalidate=600";
+  }
+  if (
+    endpoint === "editions" ||
+    endpoint === "editions/weekly" ||
+    endpoint === "rankings/heat" ||
+    endpoint === "muse" ||
+    endpoint === "express/accounts"
+  ) {
+    return "public, max-age=30, s-maxage=60, stale-while-revalidate=180";
+  }
+  if (
+    endpoint === "editions/intraday" ||
+    endpoint === "topics" ||
+    endpoint.startsWith("topics/") ||
+    endpoint === "insights" ||
+    endpoint.startsWith("insights/") ||
+    endpoint === "repos" ||
+    endpoint === "discourse" ||
+    endpoint === "graph" ||
+    endpoint.startsWith("events/entities/") ||
+    /^events\/[0-9a-f-]{36}$/i.test(endpoint)
+  ) {
+    return "public, max-age=20, s-maxage=30, stale-while-revalidate=90";
+  }
+  if (
+    endpoint === "events" ||
+    endpoint === "events/overview" ||
+    endpoint === "express" ||
+    endpoint === "search/command"
+  ) {
+    return "public, max-age=15, s-maxage=20, stale-while-revalidate=60";
+  }
+  return null;
+}
 
 async function weakEtag(body: string): Promise<string> {
   const bytes = new TextEncoder().encode(body);
@@ -36,6 +65,7 @@ function etagMatches(inm: string | null, current: string): boolean {
 export async function GET(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   if (!PUBLIC_SITE) return new Response(null, { status: 404 });
 
+  const started = performance.now();
   const { path } = await params;
   const endpoint = path.map(encodeURIComponent).join("/");
   // The guest JSON projection cannot decode RSS or a skill archive.
@@ -61,13 +91,17 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   }
   const data = await serverFetchJson(`/api/${endpoint}${request.nextUrl.search}`);
   if (data === null) return new Response(null, { status: 404 });
-  if (CACHEABLE_READ_ENDPOINTS.has(endpoint)) {
+
+  const durMs = (performance.now() - started).toFixed(1);
+  const cacheControl = cacheControlForEndpoint(endpoint);
+  if (cacheControl) {
     const body = JSON.stringify(data);
     const etag = await weakEtag(body);
     const headers: Record<string, string> = {
       ETag: etag,
-      "Cache-Control": "public, max-age=20",
+      "Cache-Control": cacheControl,
       Vary: "Accept-Encoding",
+      "Server-Timing": `read;dur=${durMs}`,
     };
     if (etagMatches(request.headers.get("if-none-match"), etag)) {
       return new Response(null, { status: 304, headers });
@@ -77,7 +111,12 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       headers: { ...headers, "Content-Type": "application/json; charset=utf-8" },
     });
   }
-  return Response.json(data);
+  return Response.json(data, {
+    headers: {
+      "Cache-Control": "no-store",
+      "Server-Timing": `read;dur=${durMs}`,
+    },
+  });
 }
 
 // Only these isolated actions can cross from the public site into the private API.

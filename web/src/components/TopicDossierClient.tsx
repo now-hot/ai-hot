@@ -19,7 +19,8 @@ import {
   TrendingUp,
   X,
 } from "lucide-react";
-import { ADMIN_BASE, apiFetch, CREDIBILITY_META, PUBLIC_SITE } from "@/lib/api";
+import { ADMIN_BASE, CREDIBILITY_META, PUBLIC_SITE } from "@/lib/api";
+import { fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import { saveReadingState, useReadingState } from "@/lib/reading";
 import { intradayMaterial, intradayStory } from "@/app/digest/issue";
 import type { EventCard, TopicDossierResponse } from "@/lib/types";
@@ -69,17 +70,19 @@ export function TopicDossierClient({ initialDossier }: { initialDossier: TopicDo
     }
   }
 
+  useEffect(() => {
+    seedCachedJson(`/api/topics/${encodeURIComponent(initialDossier.slug)}?days=${initialDossier.days || 60}&limit=80`, initialDossier);
+  }, [initialDossier]);
+
   async function changeDays(nextDays: number) {
     setDays(nextDays);
     setLoading(true);
     setNotice("");
     try {
-      const res = await apiFetch(
+      const json = await fetchJsonCached<TopicDossierResponse>(
         `/api/topics/${encodeURIComponent(dossier.slug)}?days=${nextDays}&limit=80`,
-        { cache: "no-store" }
+        { freshMs: 45_000 }
       );
-      if (!res.ok) throw new Error();
-      const json: TopicDossierResponse = await res.json();
       setDossier(json);
     } catch {
       setNotice("时间窗口更新失败，请稍后重试。");

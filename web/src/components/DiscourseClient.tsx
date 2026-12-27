@@ -6,7 +6,8 @@ import {
   ArrowRight, ArrowUpRight, ChevronDown, Languages, LoaderCircle, MessageSquare, PenLine,
   RefreshCw, Search, ThumbsUp,
 } from "lucide-react";
-import { apiFetch, CATEGORY_LABELS, CREDIBILITY_META, STANCE_META, formatRelativeTime } from "@/lib/api";
+import { CATEGORY_LABELS, CREDIBILITY_META, STANCE_META, formatRelativeTime } from "@/lib/api";
+import { fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import type { CommunityChannel, DiscoursePost, DiscourseResponse } from "@/lib/types";
 
 const channels = [["all", "全部"], ["x", "X 热榜"], ["forum", "论坛讨论"], ["social", "社交动态"], ["articles", "观点文章"]] as const;
@@ -177,6 +178,12 @@ export function DiscourseClient({ initialData, initialChannel = "all" }: {
   }, [watching]);
 
   useEffect(() => {
+    if (initialData) {
+      seedCachedJson(`/api/discourse?${loaded.current.query}`, initialData);
+    }
+  }, []);
+
+  useEffect(() => {
     if (loaded.current.query === query && loaded.current.revision === revision) {
       setLoading(false);
       setFailed(!data);
@@ -185,11 +192,14 @@ export function DiscourseClient({ initialData, initialChannel = "all" }: {
     const controller = new AbortController();
     setLoading(true);
     setFailed(false);
+    const isManualRefresh = loaded.current.query === query && loaded.current.revision !== revision;
     const timer = window.setTimeout(async () => {
       try {
-        const res = await apiFetch(`/api/discourse?${query}`, { cache: "no-store", signal: controller.signal });
-        if (!res.ok) throw new Error();
-        const next: DiscourseResponse = await res.json();
+        const next = await fetchJsonCached<DiscourseResponse>(`/api/discourse?${query}`, {
+          freshMs: 30_000,
+          force: isManualRefresh,
+          signal: controller.signal,
+        });
         if (controller.signal.aborted) return;
         if (loaded.current.query !== query) {
           setSelected(null);
@@ -202,7 +212,7 @@ export function DiscourseClient({ initialData, initialChannel = "all" }: {
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
-    }, query.includes("&q=") ? 260 : 0);
+    }, query.includes("&q=") ? 240 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [query, revision, data]);
 

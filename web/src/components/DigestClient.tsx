@@ -1,16 +1,26 @@
 "use client";
 
 import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
+import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BookMarked, CalendarRange, Check, Copy, Download, FileText, ArrowUpRight, ChevronLeft, ChevronRight, Ellipsis, Layers, Link2, Newspaper, PenLine, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { IntradayBriefPanel } from "@/components/IntradayBriefPanel";
-import { WeeklyBriefPanel } from "@/components/WeeklyBriefPanel";
 import { usePersonalAI } from "@/components/PersonalAI";
 import { WritingPreview } from "@/components/WritingPreview";
 import { briefMaterial, personalIssue, readIssue, sources, storyText, storyTitle, type Story } from "@/app/digest/issue";
 import s from "@/app/digest/digest.module.css";
 import { ADMIN_BASE, apiFetch, PUBLIC_SITE } from "@/lib/api";
+import { fetchJsonCached, prefetchJson } from "@/lib/clientCache";
 import type { DailyEdition, DigestRecord, EventCard, IntradayBriefResponse, WeeklyBriefResponse } from "@/lib/types";
+
+const WeeklyBriefPanel = dynamic(
+  () => import("@/components/WeeklyBriefPanel").then((m) => m.WeeklyBriefPanel),
+  {
+    loading: () => (
+      <div className="py-12 text-center text-sm text-ink-3">正在加载本周 AI 行业周报…</div>
+    ),
+  }
+);
 
 const LOCAL_DIGESTS = "aihot.digests.v1";
 
@@ -134,10 +144,12 @@ export function DigestClient({
     if (!showEditions || (editions !== null && !editionRequest)) return;
     const controller = new AbortController();
     setEditionFailed(false);
-    apiFetch("/api/editions", { signal: controller.signal, cache: "no-store" })
-      .then(async response => {
-        if (!response.ok) throw new Error();
-        const data: DailyEdition[] = await response.json();
+    fetchJsonCached<DailyEdition[]>("/api/editions", {
+      freshMs: 60_000,
+      force: editionRequest > 0,
+      signal: controller.signal,
+    })
+      .then((data) => {
         if (!controller.signal.aborted) setEditions(data);
       })
       .catch(() => {
@@ -388,6 +400,11 @@ export function DigestClient({
             ] as const).map(([key, label, Icon]) => (
               <button type="button" key={key} aria-pressed={viewMode === key}
                 disabled={locked}
+                onMouseEnter={() => {
+                  if (key === "weekly") prefetchJson(week ? `/api/editions/weekly?week=${encodeURIComponent(week)}` : "/api/editions/weekly", 60_000);
+                  else if (key === "edition") prefetchJson("/api/editions", 60_000);
+                  else if (key === "intraday") prefetchJson(date ? `/api/editions/intraday?date=${encodeURIComponent(date)}` : "/api/editions/intraday", 30_000);
+                }}
                 onClick={() => {
                   if (viewMode === key) return;
                   setViewMode(key);
@@ -395,6 +412,12 @@ export function DigestClient({
                   setChecked([]);
                   setNotice(null);
                   setSourceMode(false);
+                  try {
+                    const url = new URL(window.location.href);
+                    if (key === "intraday") url.searchParams.delete("view");
+                    else url.searchParams.set("view", key);
+                    window.history.replaceState(null, "", url);
+                  } catch { /* ignore */ }
                 }}
                 className="disabled:opacity-50">
                 <Icon size={15} />{label}

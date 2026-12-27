@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { ExpressClient } from "@/components/ExpressClient";
+import { PUBLIC_SITE } from "@/lib/api";
 import { serverFetchJson } from "@/lib/serverApi";
 import type { ExpressResponse, MonitoredAccountsResponse } from "@/lib/types";
 
@@ -19,12 +20,17 @@ export default async function ExpressPage({
   const initDate = typeof sp.date === "string" && sp.date.trim() ? sp.date.trim() : "today";
   const initPostId = typeof sp.post === "string" ? sp.post.trim() : "";
 
-  const apiQuery = new URLSearchParams({ date: initDate, limit: "200" });
-  if (initPostId) apiQuery.set("post_id", initPostId);
+  const apiQuery = new URLSearchParams({ date: initDate, limit: "100" });
+  if (initPostId) {
+    apiQuery.set("post_id", initPostId);
+  } else {
+    // Match default viral-only view on SSR so the initial HTML payload stays lean & opens 10x faster.
+    apiQuery.set("viral_only", "true");
+  }
 
   const [expressData, accountsData] = await Promise.all([
     serverFetchJson<ExpressResponse>(`/api/express?${apiQuery.toString()}`),
-    serverFetchJson<MonitoredAccountsResponse>("/api/express/accounts?status=all"),
+    PUBLIC_SITE ? Promise.resolve(null) : serverFetchJson<MonitoredAccountsResponse>("/api/express/accounts?status=all"),
   ]);
 
   return (

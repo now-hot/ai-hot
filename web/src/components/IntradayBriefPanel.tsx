@@ -4,8 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
 import {
   ArrowUpRight,
+  Check,
   CheckCheck,
   Clock,
+  Copy,
   Flame,
   History,
   Layers,
@@ -15,7 +17,8 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { ADMIN_BASE, CREDIBILITY_META, apiFetch, formatRelativeTime } from "@/lib/api";
+import { ADMIN_BASE, CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
+import { fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import type { IntradayBriefItem, IntradayBriefResponse } from "@/lib/types";
 import { intradayMaterial, intradayStory } from "@/app/digest/issue";
 
@@ -45,6 +48,7 @@ export function IntradayBriefPanel({
   const [onlyNew, setOnlyNew] = useState(false);
   const [activeGroup, setActiveGroup] = useState<string>("all");
   const [loading, setLoading] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const [error, setError] = useState("");
   const roundRequest = useRef<AbortController | null>(null);
   const [seenIds, setSeenIds] = useState<string[]>([]);
@@ -85,7 +89,7 @@ export function IntradayBriefPanel({
     }
   }
 
-  async function fetchRound(nextDate: string, nextSlot: string, nextProfile: BriefProfileId = profile) {
+  async function fetchRound(nextDate: string, nextSlot: string, nextProfile: BriefProfileId = profile, force = false) {
     roundRequest.current?.abort();
     const controller = new AbortController();
     roundRequest.current = controller;
@@ -94,11 +98,10 @@ export function IntradayBriefPanel({
     try {
       const params = new URLSearchParams({ round_slot: nextSlot, profile: nextProfile });
       if (nextDate) params.set("date", nextDate);
-      const res = await apiFetch(`/api/editions/intraday?${params.toString()}`, {
-        cache: "no-store", signal: controller.signal,
-      });
-      if (!res.ok) throw new Error();
-      const json: IntradayBriefResponse = await res.json();
+      const json = await fetchJsonCached<IntradayBriefResponse>(
+        `/api/editions/intraday?${params.toString()}`,
+        { freshMs: 30_000, force, signal: controller.signal }
+      );
       if (controller.signal.aborted) return;
       setData(json);
       setBriefDate(json.brief_date);
@@ -115,6 +118,34 @@ export function IntradayBriefPanel({
     }
   }
 
+  async function copyQuickBulletin() {
+    if (!brief) return;
+    const origin = window.location.origin;
+    const lines: string[] = [
+      `【AI HOT 每日速览 · ${brief.brief_date}（${brief.round_label}）】`,
+      "",
+      "一、今日头条",
+      ...brief.headlines.map(
+        (h, i) => `${i + 1}. ${h.title}${h.summary ? ` — ${h.summary.slice(0, 90)}` : ""}\n   ${origin}/events/${h.event_id}`
+      ),
+    ];
+    if (brief.storylines.length > 0) {
+      lines.push("", "二、行业主线");
+      for (const sl of brief.storylines.slice(0, 3)) {
+        lines.push(`· ${sl.title}（${sl.items.length} 条）：${sl.items.slice(0, 2).map((x) => x.title).join("；")}`);
+      }
+    }
+    lines.push("", `完整日报：${origin}/digest?date=${brief.brief_date}`);
+    const payload = lines.join("\n");
+    try {
+      await navigator.clipboard.writeText(payload);
+      setCopiedSummary(true);
+      window.setTimeout(() => setCopiedSummary(false), 2000);
+    } catch {
+      window.prompt("请手动复制速览", payload);
+    }
+  }
+
   function handleSelectProfile(nextProfile: BriefProfileId) {
     try {
       localStorage.setItem(PROFILE_STORAGE_KEY, nextProfile);
@@ -125,6 +156,11 @@ export function IntradayBriefPanel({
   }
 
   useEffect(() => {
+    if (initialIntraday) {
+      const params = new URLSearchParams({ round_slot: initialIntraday.active_slot, profile: "news" });
+      if (initialDate) params.set("date", initialDate);
+      seedCachedJson(`/api/editions/intraday?${params.toString()}`, initialIntraday);
+    }
     let saved: BriefProfileId = "news";
     try {
       const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
@@ -276,7 +312,7 @@ export function IntradayBriefPanel({
             <button
               type="button"
               disabled={loading}
-              onClick={() => void fetchRound(briefDate, slot)}
+              onClick={() => void fetchRound(briefDate, slot, profile, true)}
               className="tool-button h-8 w-8 border border-line bg-surface"
               title="刷新本轮日报"
             >
@@ -319,6 +355,15 @@ export function IntradayBriefPanel({
                 只看{hasSeenRecord ? "上次阅读后新增" : "较上轮新增"} ({unreadCount})
               </label>
             )}
+            <button
+              type="button"
+              onClick={() => void copyQuickBulletin()}
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
+              title="复制纯文本速览，可直接粘贴到飞书/微信群"
+            >
+              {copiedSummary ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+              {copiedSummary ? "已复制速览" : "复制速览"}
+            </button>
             <button
               type="button"
               onClick={markCurrentRead}

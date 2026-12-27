@@ -761,6 +761,7 @@ export interface ExpressResponse {
   as_of: string;
   date_label: string;
   fallback_window: boolean;
+  viral_only?: boolean;
   stats: {
     monitored_accounts: number;
     total_in_window: number;
@@ -768,6 +769,7 @@ export interface ExpressResponse {
     non_ai_count: number;
     repost_count: number;
     unique_filtered_count: number;
+    viral_filtered_count?: number;
     brief_selected_count: number;
   };
   role_counts: Record<string, { count: number; brief_selected: number }>;

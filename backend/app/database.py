@@ -33,7 +33,20 @@ def build_engine(database_url: str | None = None):
             settings.ensure_sqlite_dir()
         connect_args["check_same_thread"] = False
 
-    eng = create_engine(url, connect_args=connect_args, future=True, pool_pre_ping=True)
+    engine_kwargs: dict[str, object] = {
+        "connect_args": connect_args,
+        "future": True,
+        "pool_pre_ping": True,
+    }
+    if not url.startswith("sqlite"):
+        engine_kwargs.update(
+            pool_size=max(2, settings.db_pool_size),
+            max_overflow=max(4, settings.db_max_overflow),
+            pool_recycle=1800,
+            pool_timeout=15,
+        )
+
+    eng = create_engine(url, **engine_kwargs)
 
     if url.startswith("sqlite"):
         @event.listens_for(eng, "connect")
@@ -81,12 +94,35 @@ def _ensure_incremental_columns(target_engine) -> None:
                 conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}"))
 
 
+def _ensure_performance_indexes(target_engine) -> None:
+    """Idempotently add composite indexes for hot list, timeline, brief, and stream queries."""
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(target_engine)
+    existing_tables = set(inspector.get_table_names())
+    is_pg = target_engine.dialect.name == "postgresql"
+    index_specs: list[tuple[str, str, str]] = [
+        ("events", "ix_events_kind_activity", "content_kind, last_activity_at DESC" if is_pg else "content_kind, last_activity_at"),
+        ("events", "ix_events_kind_imp_act", "content_kind, importance_score DESC, last_activity_at DESC" if is_pg else "content_kind, importance_score, last_activity_at"),
+        ("events", "ix_events_act_heat", "last_activity_at DESC, heat_score DESC" if is_pg else "last_activity_at, heat_score"),
+        ("express_posts", "ix_express_ai_pub", "is_ai_relevant, published_at DESC" if is_pg else "is_ai_relevant, published_at"),
+        ("raw_items", "ix_raw_items_kind_pub", "content_kind, published_at DESC" if is_pg else "content_kind, published_at"),
+        ("fetch_runs", "ix_fetch_runs_finished_at", "finished_at DESC" if is_pg else "finished_at"),
+    ]
+    with target_engine.begin() as conn:
+        for table_name, idx_name, cols_sql in index_specs:
+            if table_name not in existing_tables:
+                continue
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name} ({cols_sql})"))
+
+
 def init_db(target_engine=None) -> None:
     from app import models  # noqa: F401
 
     eng = target_engine or engine
     Base.metadata.create_all(bind=eng)
     _ensure_incremental_columns(eng)
+    _ensure_performance_indexes(eng)
 
 
 def get_db() -> Generator[Session, None, None]:

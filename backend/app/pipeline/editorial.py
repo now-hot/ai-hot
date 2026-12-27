@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Literal, NamedTuple
 
 from sqlalchemy import String, cast, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, selectinload
 
 from app.database import ensure_utc
 from app.models import Event, EventItem, RawItem
@@ -120,7 +120,10 @@ def select_highlights(
     stmt = (
         select(Event)
         .where(Event.content_kind == "news", Event.id.in_(eligible), Event.importance_score >= 25)
-        .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
+        .options(
+            defer(Event.deep_article_json),
+            selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source),
+        )
         .order_by(Event.importance_score.desc(), Event.last_activity_at.desc(), Event.id)
     )
     if category:

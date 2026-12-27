@@ -5,7 +5,12 @@ const adminMode = process.env.NEXT_PUBLIC_ADMIN_MODE === "true";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  poweredByHeader: false,
+  compress: true,
   basePath: adminMode ? "/admin" : "",
+  experimental: {
+    optimizePackageImports: ["lucide-react"],
+  },
   async rewrites() {
     // The authenticated reverse proxy owns /admin/api and /admin/auth.
     if (adminMode) return [];

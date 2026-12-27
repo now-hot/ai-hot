@@ -315,7 +315,11 @@ def build_weekly_brief_payload(
     )[:6]
     deep_insights_out: list[dict[str, Any]] = []
     for ev in insight_candidates:
-        art = ev.deep_article_json if isinstance(ev.deep_article_json, dict) else build_zero_key_deep_article(db, ev)
+        if isinstance(ev.deep_article_json, dict):
+            art = ev.deep_article_json
+        else:
+            ev_express = [express_by_event[ev.id]] if ev.id in express_by_event else []
+            art = build_zero_key_deep_article(db, ev, linked_express=ev_express, skip_discussions=True)
         deep_insights_out.append(
             {
                 "event_id": ev.id,
@@ -421,6 +425,38 @@ def ensure_weekly_snapshot(
     if existing is not None and not is_in_progress and existing.total_count > 0:
         return existing.payload_json
 
+    # For the active week, reuse the snapshot when recently built and no newer event/express arrived,
+    # avoiding heavy recomputation and unnecessary DB writes on every GET request.
+    if (
+        existing is not None
+        and is_in_progress
+        and existing.total_count > 0
+        and isinstance(existing.payload_json, dict)
+        and existing.updated_at is not None
+    ):
+        snap_updated = ensure_utc(existing.updated_at)
+        if snap_updated is not None and (ref_now - snap_updated).total_seconds() < 180:
+            latest_ev_ts = ensure_utc(
+                db.scalar(select(func.max(Event.last_activity_at)).where(Event.content_kind == "news"))
+            )
+            latest_exp_ts = ensure_utc(
+                db.scalar(select(func.max(ExpressPost.published_at)).where(ExpressPost.is_ai_relevant.is_(True)))
+            )
+            ev_count_win = db.scalar(
+                select(func.count(Event.id)).where(
+                    Event.content_kind == "news",
+                    Event.last_activity_at >= _start,
+                    Event.last_activity_at <= _end,
+                )
+            ) or 0
+            snap_scanned = int((existing.payload_json.get("stats") or {}).get("scanned_events") or 0)
+            if (
+                ev_count_win == snap_scanned
+                and (latest_ev_ts is None or latest_ev_ts <= snap_updated)
+                and (latest_exp_ts is None or latest_exp_ts <= snap_updated)
+            ):
+                return existing.payload_json
+
     payload = build_weekly_brief_payload(db, week_key=resolved_key, now=ref_now)
     if existing is None:
         db.add(
@@ -451,35 +487,42 @@ def list_available_weeks(
     limit: int = 6,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """List recent ISO weeks with event counts for the Weekly Digest switcher."""
+    """List recent ISO weeks with event counts in a single SQL query for the Weekly Digest switcher."""
     ref_now = ensure_utc(now) or utc_now()
     today_cst = ref_now.astimezone(CST).date()
     current_monday = today_cst - timedelta(days=today_cst.weekday())
+    earliest_monday = current_monday - timedelta(weeks=max(0, limit - 1))
+    range_start_utc = datetime.combine(earliest_monday, time(0, 0), tzinfo=CST).astimezone(timezone.utc)
+    range_end_utc = ref_now + timedelta(minutes=5)
+
+    # Single lean timestamp scan instead of N separate COUNT queries
+    week_counts: Counter[str] = Counter()
+    for ts in db.scalars(
+        select(Event.last_activity_at).where(
+            Event.content_kind == "news",
+            Event.last_activity_at >= range_start_utc,
+            Event.last_activity_at <= range_end_utc,
+        )
+    ):
+        dt = ensure_utc(ts)
+        if dt is None:
+            continue
+        d_cst = dt.astimezone(CST).date()
+        mon = d_cst - timedelta(days=d_cst.weekday())
+        week_counts[_iso_week_key(mon)] += 1
 
     weeks_out: list[dict[str, Any]] = []
     for offset in range(limit):
         mon = current_monday - timedelta(weeks=offset)
         sun = mon + timedelta(days=6)
         wk = _iso_week_key(mon)
-        start_utc = datetime.combine(mon, time(0, 0), tzinfo=CST).astimezone(timezone.utc)
-        end_utc = datetime.combine(sun + timedelta(days=1), time(0, 0), tzinfo=CST).astimezone(timezone.utc)
-        cnt = (
-            db.scalar(
-                select(func.count(Event.id)).where(
-                    Event.content_kind == "news",
-                    Event.last_activity_at >= start_utc,
-                    Event.last_activity_at <= min(end_utc, ref_now + timedelta(minutes=5)),
-                )
-            )
-            or 0
-        )
         weeks_out.append(
             {
                 "week_key": wk,
                 "label": f"{'本周' if offset == 0 else wk} ({mon.strftime('%m.%d')}–{sun.strftime('%m.%d')})",
                 "date_range_label": f"{mon.strftime('%m.%d')} – {sun.strftime('%m.%d')}",
                 "is_current": offset == 0,
-                "event_count": int(cnt),
+                "event_count": int(week_counts.get(wk, 0)),
             }
         )
     return weeks_out

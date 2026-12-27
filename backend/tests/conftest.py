@@ -27,8 +27,12 @@ def db_session(tmp_path):
 
 @pytest.fixture()
 def client(db_session, monkeypatch):
+    from app.cache import clear_all_caches
+
+    clear_all_caches()
     monkeypatch.setattr(settings, "enable_embedded_scheduler", False)
     monkeypatch.setattr(settings, "aihot_mcp_token", "")
+    monkeypatch.setattr(settings, "response_cache_enabled", False)
 
     def _override_get_db():
         yield db_session
@@ -37,3 +41,4 @@ def client(db_session, monkeypatch):
     with TestClient(app) as tc:
         yield tc
     app.dependency_overrides.clear()
+    clear_all_caches()

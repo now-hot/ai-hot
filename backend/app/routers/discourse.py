@@ -6,12 +6,13 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import String, cast, func, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from app.crawler.x_rankings import BOARDS
 from app.database import ensure_utc, get_db, utc_now
 from app.models import Event, EventItem, RawItem, Source
-from app.pipeline.clustering import compute_event_similarity, x_engagement
+from app.pipeline.classifier import VENDOR_ENTITIES
+from app.pipeline.clustering import tokenize_text, x_engagement
 from app.routers.admin_auth import guest_access
 
 router = APIRouter(prefix="/api/discourse", tags=["discourse"])
@@ -153,16 +154,34 @@ def list_discourse_posts(
     else:
         selected = db.scalars(stmt.limit(limit)).all()
 
-    # Load recent news events once to attach top related news cards to each discussion post
+    # Load recent news events once with lean columns and pre-tokenize ONCE (O(N+M) instead of O(N*M))
     recent_news = (
         db.scalars(
             select(Event)
             .where(Event.content_kind == "news")
+            .options(
+                load_only(
+                    Event.id,
+                    Event.title,
+                    Event.title_zh,
+                    Event.summary,
+                    Event.category,
+                    Event.credibility_status,
+                    Event.entities_json,
+                    Event.last_activity_at,
+                )
+            )
             .order_by(Event.last_activity_at.desc())
             .limit(80)
         )
         .all()
     )
+    news_index = []
+    for ev in recent_news:
+        ev_ents = set(ev.entities_json or [])
+        t2 = frozenset(tokenize_text(ev.title))
+        b2 = t2 | frozenset(tokenize_text((ev.summary or "")[:240]))
+        news_index.append((ev, ev_ents, ev_ents & VENDOR_ENTITIES, t2, b2))
 
     posts_out = []
     for it in selected:
@@ -172,19 +191,28 @@ def list_discourse_posts(
         # Board-specific numbers and their own timestamps are returned separately.
         sampled = bool(metrics.get("activity_sampled_at")) and _fresh_sample(metrics, now)
         it_ents = list(it.entities_json or [])
+        it_ent_set = set(it_ents)
+        it_vendors = it_ent_set & VENDOR_ENTITIES
+        t1 = frozenset(tokenize_text(it.title))
+        b1 = t1 | frozenset(tokenize_text((it.excerpt or "")[:240]))
 
-        # Match up to 3 related news events
+        # Match up to 3 related news events using pre-tokenized sets
         scored_news = []
-        for ev in recent_news:
-            shared = set(it_ents) & set(ev.entities_json or [])
-            sim = compute_event_similarity(
-                item_title=it.title,
-                item_excerpt=it.excerpt or "",
-                item_entities=it_ents,
-                event_title=ev.title,
-                event_summary=ev.summary or "",
-                event_entities=list(ev.entities_json or []),
-            )
+        for ev, ev_ents, ev_vendors, t2, b2 in news_index:
+            if it_vendors and ev_vendors and not (it_vendors & ev_vendors):
+                sim = 0.0
+            elif not t1 or not t2:
+                sim = 0.0
+            else:
+                inter = len(t1 & t2)
+                union = len(t1) + len(t2) - inter
+                jacc = inter / union if union else 0.0
+                ov = inter / min(len(t1), len(t2))
+                b_cos = len(b1 & b2) / math.sqrt(max(len(b1) * len(b2), 1))
+                shared_e = it_ent_set & ev_ents
+                e_bonus = min(0.18, 0.09 * len(shared_e)) if shared_e else 0.0
+                sim = round(min(1.0, 0.45 * jacc + 0.25 * ov + 0.20 * b_cos + e_bonus), 4)
+            shared = it_ent_set & ev_ents
             if sim >= 0.18 or (shared and sim >= 0.10) or (len(shared) >= 2) or (shared and ev.category == it.category):
                 scored_news.append((sim + 0.12 * len(shared), ev))
         scored_news.sort(key=lambda pair: pair[0], reverse=True)

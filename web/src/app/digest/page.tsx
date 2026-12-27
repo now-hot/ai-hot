@@ -53,8 +53,8 @@ export default async function DigestPage({
   const weeklyUrl = week ? `/api/editions/weekly?week=${week}` : "/api/editions/weekly";
 
   const [editions, intraday, weekly, digests] = await Promise.all([
-    serverFetchJson<DailyEdition[]>("/api/editions"),
-    serverFetchJson<IntradayBriefResponse>(intradayUrl),
+    initialView === "edition" ? serverFetchJson<DailyEdition[]>("/api/editions") : Promise.resolve(null),
+    initialView === "intraday" ? serverFetchJson<IntradayBriefResponse>(intradayUrl) : Promise.resolve(null),
     initialView === "weekly" ? serverFetchJson<WeeklyBriefResponse>(weeklyUrl) : Promise.resolve(null),
     PUBLIC_SITE ? [] : serverFetchJson<DigestRecord[]>("/api/digests?limit=15"),
   ]);

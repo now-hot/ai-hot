@@ -180,7 +180,7 @@ def _serialize_insight_card(
 ) -> dict[str, Any]:
     article = ev.deep_article_json if isinstance(ev.deep_article_json, dict) else None
     if article is None:
-        article = build_zero_key_deep_article(db, ev)
+        article = build_zero_key_deep_article(db, ev, linked_express=[], skip_discussions=True)
 
     return {
         "event_id": ev.id,

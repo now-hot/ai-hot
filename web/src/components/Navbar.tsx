@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
 import { usePathname } from "next/navigation";
 import {
@@ -8,8 +9,12 @@ import {
   Orbit, Plug, Search, Settings2, Sparkles,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { CommandPalette } from "@/components/CommandPalette";
 import { PUBLIC_SITE } from "@/lib/api";
+
+const CommandPalette = dynamic(
+  () => import("@/components/CommandPalette").then((m) => m.CommandPalette),
+  { ssr: false }
+);
 
 const adminMode = process.env.NEXT_PUBLIC_ADMIN_MODE === "true";
 

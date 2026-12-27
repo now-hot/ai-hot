@@ -15,7 +15,8 @@ import {
   Sparkles,
   TrendingUp,
 } from "lucide-react";
-import { apiFetch, CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
+import { CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
+import { fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import type { CuratedTrackSummary, TopicSparklinePoint, TopicsDirectoryResponse } from "@/lib/types";
 
 const FOLLOWED_TOPICS_KEY = "aihot.topics.followed.v1";
@@ -94,9 +95,7 @@ export function TopicsClient({ initialData }: { initialData: TopicsDirectoryResp
     setLoading(true);
     setError("");
     try {
-      const res = await apiFetch(`/api/topics?days=${nextDays}`, { cache: "no-store" });
-      if (!res.ok) throw new Error();
-      const json: TopicsDirectoryResponse = await res.json();
+      const json = await fetchJsonCached<TopicsDirectoryResponse>(`/api/topics?days=${nextDays}`, { freshMs: 45_000 });
       setData(json);
     } catch {
       setError("专题数据加载失败，请稍后重试。");
@@ -106,7 +105,9 @@ export function TopicsClient({ initialData }: { initialData: TopicsDirectoryResp
   }
 
   useEffect(() => {
-    if (!initialData) {
+    if (initialData) {
+      seedCachedJson(`/api/topics?days=${initialData.window_days || 30}`, initialData);
+    } else {
       void switchWindow(30);
     }
   }, []);

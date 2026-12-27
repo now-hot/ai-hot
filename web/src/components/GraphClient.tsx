@@ -22,7 +22,8 @@ import {
   X,
 } from "lucide-react";
 import { PageLink as Link } from "@/components/PageNavigation";
-import { apiFetch, CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
+import { CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
+import { fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import type { KnowledgeGraphNode as Entity, KnowledgeGraphResponse } from "@/lib/types";
 import { logos } from "@/lib/entityLogos";
 
@@ -187,9 +188,11 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
     setTopicsError(false);
     async function loadTopics() {
       try {
-        const res = await apiFetch("/api/topics?days=30", { cache: "no-store", signal: controller.signal });
-        if (!res.ok) throw new Error();
-        const payload: TopicsResponse = await res.json();
+        const payload = await fetchJsonCached<TopicsResponse>("/api/topics?days=30", {
+          freshMs: 45_000,
+          force: topicsRetry > 0,
+          signal: controller.signal,
+        });
         if (!controller.signal.aborted) setTopicsData(payload);
       } catch {
         if (!controller.signal.aborted) setTopicsError(true);
@@ -262,6 +265,10 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
     inspector.current?.scrollTo({ top: 0 });
   }
 
+  useEffect(() => {
+    seedCachedJson(`/api/graph?hours=${initialData.summary.window_hours}&limit_nodes=26`, initialData);
+  }, []);
+
   async function changeWindow(hours: number) {
     request.current?.abort();
     const controller = new AbortController();
@@ -269,9 +276,10 @@ export function GraphClient({ initialData }: { initialData: KnowledgeGraphRespon
     setPending(hours);
     setFailed(null);
     try {
-      const response = await apiFetch(`/api/graph?hours=${hours}&limit_nodes=26`, { cache: "no-store", signal: controller.signal });
-      if (!response.ok) throw new Error();
-      const next: KnowledgeGraphResponse = await response.json();
+      const next = await fetchJsonCached<KnowledgeGraphResponse>(
+        `/api/graph?hours=${hours}&limit_nodes=26`,
+        { freshMs: 45_000, signal: controller.signal }
+      );
       if (controller.signal.aborted) return;
       setData(next);
       choose(id => next.nodes.some(n => n.id === id) ? id : next.nodes[0]?.id);

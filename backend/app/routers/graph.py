@@ -6,12 +6,17 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, load_only, selectinload
 
 from app.database import ensure_utc, get_db, utc_now
 from app.models import Event, EventItem, ExpressPost, RawItem
 from app.pipeline.classifier import VENDOR_ENTITIES
-from app.pipeline.topic_tracker import build_topic_dossier, list_curated_tracks_summary
+from app.pipeline.topic_tracker import (
+    _fast_article_event_ids,
+    _fast_repo_event_ids,
+    build_topic_dossier,
+    list_curated_tracks_summary,
+)
 from app.routers.admin_auth import guest_access
 
 router = APIRouter(prefix="/api", tags=["graph-repos-search"])
@@ -53,7 +58,20 @@ def get_knowledge_graph(
         db.scalars(
             select(Event)
             .where(Event.last_activity_at >= cutoff)
-            .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
+            .options(
+                load_only(
+                    Event.id,
+                    Event.title,
+                    Event.title_zh,
+                    Event.credibility_status,
+                    Event.content_kind,
+                    Event.heat_score,
+                    Event.importance_score,
+                    Event.entities_json,
+                    Event.primary_url,
+                    Event.last_activity_at,
+                )
+            )
             .order_by(Event.heat_score.desc(), Event.last_activity_at.desc())
             .limit(240)
         )
@@ -63,13 +81,27 @@ def get_knowledge_graph(
         events = (
             db.scalars(
                 select(Event)
-                .options(selectinload(Event.item_links).selectinload(EventItem.raw_item).selectinload(RawItem.source))
+                .options(
+                    load_only(
+                        Event.id,
+                        Event.title,
+                        Event.title_zh,
+                        Event.credibility_status,
+                        Event.content_kind,
+                        Event.heat_score,
+                        Event.importance_score,
+                        Event.entities_json,
+                        Event.primary_url,
+                        Event.last_activity_at,
+                    )
+                )
                 .order_by(Event.last_activity_at.desc())
                 .limit(120)
             )
             .all()
         )
 
+    repo_ids = _fast_repo_event_ids(db, [ev.id for ev in events])
     entity_events: dict[str, list[Event]] = defaultdict(list)
     entity_discourse: Counter[str] = Counter()
     entity_repos: Counter[str] = Counter()
@@ -77,10 +109,7 @@ def get_knowledge_graph(
 
     for ev in events:
         ents = [str(e) for e in (ev.entities_json or []) if e]
-        has_repo = bool((ev.deep_brief_json or {}).get("repo_intel")) or any(
-            (l.raw_item and isinstance(l.raw_item.raw_metrics_json, dict) and l.raw_item.raw_metrics_json.get("repo"))
-            for l in (ev.item_links or [])
-        )
+        has_repo = ev.id in repo_ids or "github.com/" in (ev.primary_url or "").lower()
         for ent in ents:
             entity_events[ent].append(ev)
             if ev.content_kind == "discourse":
@@ -164,16 +193,36 @@ def get_topics_directory(
     """Auto-computed Topic/Entity directory grouped by AI industry role within the last N days."""
     now = utc_now()
     cutoff = now - timedelta(days=days)
-    events = (
+    events = list(
         db.scalars(
             select(Event)
             .where(Event.last_activity_at.between(cutoff, now))
-            .options(selectinload(Event.item_links).selectinload(EventItem.raw_item))
+            .options(
+                load_only(
+                    Event.id,
+                    Event.title,
+                    Event.title_zh,
+                    Event.summary,
+                    Event.summary_zh,
+                    Event.category,
+                    Event.content_kind,
+                    Event.credibility_status,
+                    Event.importance_score,
+                    Event.heat_score,
+                    Event.entities_json,
+                    Event.primary_url,
+                    Event.last_activity_at,
+                )
+            )
             .order_by(Event.last_activity_at.desc())
-            .limit(1000)
+            .limit(900)
         )
         .all()
     )
+
+    event_ids = [ev.id for ev in events]
+    repo_event_ids = _fast_repo_event_ids(db, event_ids)
+    article_event_ids = _fast_article_event_ids(db, event_ids)
 
     entity_events: dict[str, list[Event]] = defaultdict(list)
     entity_news: Counter[str] = Counter()
@@ -193,10 +242,7 @@ def get_topics_directory(
         )
         if not ents:
             continue
-        has_repo = (isinstance(ev.deep_brief_json, dict) and bool(ev.deep_brief_json.get("repo_intel"))) or any(
-            (l.raw_item and isinstance(l.raw_item.raw_metrics_json, dict) and l.raw_item.raw_metrics_json.get("repo"))
-            for l in (ev.item_links or [])
-        )
+        has_repo = ev.id in repo_event_ids or "github.com/" in (ev.primary_url or "").lower()
         is_discourse = (ev.content_kind or "news") == "discourse"
         for ent in ents:
             entity_events[ent].append(ev)
@@ -211,6 +257,9 @@ def get_topics_directory(
         db,
         days=days,
         now=now,
+        preloaded_events=events,
+        repo_event_ids=repo_event_ids,
+        article_event_ids=article_event_ids,
     )
 
     grouped_items: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -295,7 +344,7 @@ def list_deep_github_repos(
             select(EventItem)
             .options(
                 selectinload(EventItem.raw_item).selectinload(RawItem.source),
-                selectinload(EventItem.event),
+                selectinload(EventItem.event).defer(Event.deep_article_json).defer(Event.ai_analysis_json),
             )
             .order_by(EventItem.added_at.desc())
             .limit(450)
@@ -308,7 +357,20 @@ def list_deep_github_repos(
         db.scalars(
             select(RawItem)
             .where(RawItem.content_kind == "discourse")
-            .options(selectinload(RawItem.source))
+            .options(
+                load_only(
+                    RawItem.id,
+                    RawItem.source_id,
+                    RawItem.title,
+                    RawItem.title_zh,
+                    RawItem.excerpt,
+                    RawItem.canonical_url,
+                    RawItem.discussion_url,
+                    RawItem.raw_metrics_json,
+                    RawItem.published_at,
+                ),
+                selectinload(RawItem.source),
+            )
             .order_by(RawItem.published_at.desc())
             .limit(100)
         )
@@ -425,7 +487,12 @@ def command_palette_search(
     needle = q.strip()
     if not needle:
         # Return top hot events & entities as default suggestions
-        top_evs = db.scalars(select(Event).order_by(Event.heat_score.desc()).limit(6)).all()
+        top_evs = db.scalars(
+            select(Event)
+            .options(load_only(Event.id, Event.title, Event.title_zh, Event.category, Event.credibility_status, Event.heat_score, Event.entities_json))
+            .order_by(Event.heat_score.desc())
+            .limit(6)
+        ).all()
         ent_counts: Counter[str] = Counter()
         for ev in top_evs:
             for e in ev.entities_json or []:
@@ -450,6 +517,7 @@ def command_palette_search(
     matched_events = (
         db.scalars(
             select(Event)
+            .options(load_only(Event.id, Event.title, Event.title_zh, Event.category, Event.credibility_status, Event.heat_score))
             .where(
                 or_(
                     Event.title.ilike(pat),
@@ -467,6 +535,10 @@ def command_palette_search(
     matched_discourse = (
         db.scalars(
             select(RawItem)
+            .options(
+                load_only(RawItem.id, RawItem.source_id, RawItem.title, RawItem.title_zh, RawItem.discussion_url, RawItem.canonical_url),
+                selectinload(RawItem.source),
+            )
             .where(
                 RawItem.content_kind == "discourse",
                 or_(
@@ -476,7 +548,6 @@ def command_palette_search(
                     RawItem.excerpt_zh.ilike(pat),
                 ),
             )
-            .options(selectinload(RawItem.source))
             .order_by(RawItem.published_at.desc())
             .limit(6)
         )
@@ -486,6 +557,7 @@ def command_palette_search(
     matched_express = (
         db.scalars(
             select(ExpressPost)
+            .options(load_only(ExpressPost.id, ExpressPost.author_name, ExpressPost.author_handle, ExpressPost.original_text, ExpressPost.translated_text, ExpressPost.canonical_url))
             .where(
                 ExpressPost.is_ai_relevant.is_(True),
                 or_(
@@ -502,10 +574,12 @@ def command_palette_search(
     )
 
     ent_counts: Counter[str] = Counter()
-    all_recent = db.scalars(select(Event).order_by(Event.last_activity_at.desc()).limit(150)).all()
+    all_recent = db.scalars(
+        select(Event.entities_json).order_by(Event.last_activity_at.desc()).limit(150)
+    ).all()
     nl = needle.lower()
-    for ev in all_recent:
-        for e in ev.entities_json or []:
+    for ent_list in all_recent:
+        for e in ent_list or []:
             if nl in str(e).lower():
                 ent_counts[str(e)] += 1
 

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, selectinload
 
 from app.ai.provider import (
     assert_ai_budget_available,
@@ -99,11 +99,19 @@ def _resolve_window_utc(date_param: str, now_utc: datetime) -> tuple[datetime, d
     return start, now_utc + timedelta(minutes=5), today_cst.isoformat()
 
 
+_BOOTSTRAPPED_BINDS: set[int] = set()
+
+
 def _ensure_express_bootstrapped(db: Session) -> None:
+    bind_id = id(db.get_bind())
+    if settings.response_cache_enabled and bind_id in _BOOTSTRAPPED_BINDS:
+        return
     if db.scalar(select(MonitoredAccount.id).limit(1)) is None:
         seed_monitored_accounts(db)
     if db.scalar(select(ExpressPost.id).limit(1)) is None:
         sync_raw_items_into_express(db, lookback_days=14, limit=400)
+    if settings.response_cache_enabled:
+        _BOOTSTRAPPED_BINDS.add(bind_id)
 
 
 def _matches_query(post: ExpressPost, needle: str) -> bool:
@@ -348,6 +356,7 @@ def list_express_posts(
     merge_reposts: bool = Query(default=True),
     brief_only: bool = Query(default=False),
     official_only: bool = Query(default=False),
+    viral_only: bool = Query(default=False),
     sort: str = Query(default="latest", pattern="^(latest|hot|rising)$"),
     post_id: str = Query(default="", max_length=64),
     limit: int = Query(default=150, ge=1, le=300),
@@ -392,7 +401,11 @@ def list_express_posts(
     linked_eids = [p.event_id for p in window_posts if p.event_id]
     events_by_id: dict[str, Event] = {}
     if linked_eids:
-        for ev in db.scalars(select(Event).where(Event.id.in_(linked_eids))).all():
+        for ev in db.scalars(
+            select(Event)
+            .where(Event.id.in_(linked_eids))
+            .options(defer(Event.deep_article_json))
+        ).all():
             events_by_id[ev.id] = ev
 
     window_posts = _filter_and_dedupe_express_window(
@@ -528,16 +541,40 @@ def list_express_posts(
     )[:5]
     official_first_posts = [p for p in window_posts if p.is_official and p.is_ai_relevant][:5]
 
-    # Serialize posts (merged vs unmerged propagation rows)
+    # Serialize posts (merged vs unmerged propagation rows), optionally pre-filtered to viral-only for fast SSR
+    def _is_post_viral(post_obj: ExpressPost) -> bool:
+        active_reposters = {
+            pr.account.handle.lower()
+            for pr in (post_obj.propagations or [])
+            if pr.account
+            and pr.account.status == "active"
+            and pr.action_type in ("repost", "quote")
+            and pr.account.handle.lower() != (post_obj.author_handle or "").lower()
+        }
+        v, _ = viral_verdict(
+            platform=post_obj.platform,
+            author_role=post_obj.author_role,
+            is_official=bool(post_obj.is_official),
+            express_category=post_obj.express_category,
+            metrics=dict(post_obj.metrics_json or {}),
+            repost_accounts_count=len(active_reposters),
+            published_at=post_obj.published_at,
+            now=now,
+        )
+        return v
+
+    viral_filtered_count = sum(1 for p in filtered if _is_post_viral(p))
+    effective_filtered = [p for p in filtered if _is_post_viral(p)] if (viral_only and not post_id.strip()) else filtered
+
     posts_out: list[dict[str, Any]] = []
     if merge_reposts:
-        for p in filtered[:limit]:
+        for p in effective_filtered[:limit]:
             posts_out.append(
                 _serialize_express_post(p, brief_event_ids=brief_event_ids, events_by_id=events_by_id)
             )
     else:
         expanded: list[tuple[datetime, ExpressPost, ExpressPropagation | None]] = []
-        for p in filtered:
+        for p in effective_filtered:
             props = [pr for pr in (p.propagations or []) if pr.account and pr.account.status == "active"]
             if len(props) <= 1:
                 expanded.append((ensure_utc(p.published_at) or now, p, None))
@@ -559,6 +596,7 @@ def list_express_posts(
         "as_of": now,
         "date_label": date_label,
         "fallback_window": fallback_window,
+        "viral_only": bool(viral_only and not post_id.strip()),
         "stats": {
             "monitored_accounts": monitored_total,
             "total_in_window": len(window_posts),
@@ -566,6 +604,7 @@ def list_express_posts(
             "non_ai_count": non_ai_count,
             "repost_count": total_repost_actions,
             "unique_filtered_count": len(filtered),
+            "viral_filtered_count": viral_filtered_count,
             "brief_selected_count": brief_selected_in_filtered,
         },
         "role_counts": role_counts,

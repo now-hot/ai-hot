@@ -6,7 +6,8 @@ import {
   ArrowRight, ArrowUpRight, Check, ChevronDown, Copy, GitFork, LoaderCircle, PenLine,
   RefreshCw, Search, Star, Tag, Terminal, TrendingUp,
 } from "lucide-react";
-import { apiFetch, formatCompactNumber, formatRelativeTime } from "@/lib/api";
+import { formatCompactNumber, formatRelativeTime } from "@/lib/api";
+import { fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import type { DeepRepoItem, DeepReposResponse } from "@/lib/types";
 
 const languages: Record<string, string> = {
@@ -106,6 +107,12 @@ export function ReposClient({ initialData }: { initialData: DeepReposResponse | 
   const loaded = useRef({ query, revision });
 
   useEffect(() => {
+    if (initialData) {
+      seedCachedJson(`/api/repos?${loaded.current.query}`, initialData);
+    }
+  }, []);
+
+  useEffect(() => {
     if (loaded.current.query === query && loaded.current.revision === revision) {
       setLoading(false);
       setFailed(!data);
@@ -114,11 +121,14 @@ export function ReposClient({ initialData }: { initialData: DeepReposResponse | 
     const controller = new AbortController();
     setLoading(true);
     setFailed(false);
+    const isManualRefresh = loaded.current.query === query && loaded.current.revision !== revision;
     const timer = window.setTimeout(async () => {
       try {
-        const res = await apiFetch(`/api/repos?${query}`, { cache: "no-store", signal: controller.signal });
-        if (!res.ok) throw new Error();
-        const next: DeepReposResponse = await res.json();
+        const next = await fetchJsonCached<DeepReposResponse>(`/api/repos?${query}`, {
+          freshMs: 45_000,
+          force: isManualRefresh,
+          signal: controller.signal,
+        });
         if (controller.signal.aborted) return;
         loaded.current = { query, revision };
         setData(next);
@@ -128,7 +138,7 @@ export function ReposClient({ initialData }: { initialData: DeepReposResponse | 
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
-    }, query.includes("&q=") ? 260 : 0);
+    }, query.includes("&q=") ? 240 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [query, revision, data]);
 

@@ -20,7 +20,8 @@ import {
   Sparkles,
   Zap,
 } from "lucide-react";
-import { ADMIN_BASE, apiFetch, CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
+import { ADMIN_BASE, CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
+import { fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import { intradayMaterial, intradayStory } from "@/app/digest/issue";
 import type { IntradayBriefItem, WeeklyBriefResponse } from "@/lib/types";
 
@@ -42,7 +43,7 @@ export function WeeklyBriefPanel({
   const [activeQuickGroup, setActiveQuickGroup] = useState<string>("all");
   const pendingRef = useRef<AbortController | null>(null);
 
-  async function loadWeek(nextWeek: string) {
+  async function loadWeek(nextWeek: string, force = false) {
     pendingRef.current?.abort();
     const controller = new AbortController();
     pendingRef.current = controller;
@@ -50,12 +51,11 @@ export function WeeklyBriefPanel({
     setError("");
     try {
       const qs = nextWeek && nextWeek !== "current" ? `?week=${encodeURIComponent(nextWeek)}` : "";
-      const res = await apiFetch(`/api/editions/weekly${qs}`, {
-        cache: "no-store",
+      const json = await fetchJsonCached<WeeklyBriefResponse>(`/api/editions/weekly${qs}`, {
+        freshMs: 60_000,
+        force,
         signal: controller.signal,
       });
-      if (!res.ok) throw new Error();
-      const json: WeeklyBriefResponse = await res.json();
       if (controller.signal.aborted) return;
       setData(json);
       setWeekKey(json.active_week);
@@ -70,7 +70,10 @@ export function WeeklyBriefPanel({
   }
 
   useEffect(() => {
-    if (!initialWeekly) {
+    if (initialWeekly) {
+      const qs = initialWeek && initialWeek !== "current" ? `?week=${encodeURIComponent(initialWeek)}` : "";
+      seedCachedJson(`/api/editions/weekly${qs}`, initialWeekly);
+    } else {
       void loadWeek(initialWeek || "current");
     }
     return () => pendingRef.current?.abort();
@@ -204,7 +207,7 @@ export function WeeklyBriefPanel({
             <button
               type="button"
               disabled={loading}
-              onClick={() => void loadWeek(weekly.week_key)}
+              onClick={() => void loadWeek(weekly.week_key, true)}
               title="刷新本周周报"
               className="tool-button h-8 w-8 border border-line bg-surface"
             >

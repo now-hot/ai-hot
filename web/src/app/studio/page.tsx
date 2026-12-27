@@ -14,7 +14,7 @@ export default async function StudioPage({
   const [skills, posts, events, aiSettings] = await Promise.all([
     serverFetchJson<ContentSkill[]>("/api/studio/skills"),
     PUBLIC_SITE ? [] : serverFetchJson<GeneratedPost[]>("/api/studio/posts?limit=50"),
-    serverFetchJson<EventCard[]>("/api/events?sort=importance&hours=168&limit=60&content_kind=news"),
+    serverFetchJson<EventCard[]>("/api/events?sort=importance&hours=168&limit=40&content_kind=news"),
     PUBLIC_SITE ? null : serverFetchJson<AiSettings>("/api/settings/ai"),
   ]);
 
