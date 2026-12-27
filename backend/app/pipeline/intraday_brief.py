@@ -5,7 +5,7 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect as sa_inspect, select
 from sqlalchemy.orm import Session, load_only, selectinload
 
 from app.cache import internal_ttl_cache
@@ -22,9 +22,21 @@ from app.pipeline.quota import balance_events, load_editorial_quota
 _REPO_TITLE_PREFIX_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s+")
 
 
+def _unloaded_attrs(obj: Any) -> set[str] | frozenset[str]:
+    try:
+        return sa_inspect(obj).unloaded
+    except Exception:
+        return frozenset()
+
+
 def _event_repo_key(ev: Event) -> str:
     """Return canonical lowercase repo slug when an Event is a GitHub release/build update."""
-    brief = ev.deep_brief_json if isinstance(ev.deep_brief_json, dict) else {}
+    unloaded = _unloaded_attrs(ev)
+    brief = (
+        ev.deep_brief_json
+        if "deep_brief_json" not in unloaded and isinstance(ev.deep_brief_json, dict)
+        else {}
+    )
     repo_intel = brief.get("repo_intel") if isinstance(brief.get("repo_intel"), dict) else {}
     if repo_intel.get("repo"):
         return str(repo_intel["repo"]).strip().lower()
@@ -53,12 +65,21 @@ def collapse_same_repo_releases(events: list[Event]) -> list[Event]:
 
 
 def event_has_substantive_summary(ev: Event) -> bool:
+    unloaded = _unloaded_attrs(ev)
     title = ev.title_zh or ev.title or ""
-    brief = ev.deep_brief_json if isinstance(ev.deep_brief_json, dict) else {}
+    brief = (
+        ev.deep_brief_json
+        if "deep_brief_json" not in unloaded and isinstance(ev.deep_brief_json, dict)
+        else {}
+    )
     paras = [p for p in (brief.get("detailed_paragraphs_zh") or []) if isinstance(p, str) and not is_low_quality_summary(title, p)]
     if paras:
         return True
-    ai = ev.ai_analysis_json if isinstance(ev.ai_analysis_json, dict) else {}
+    ai = (
+        ev.ai_analysis_json
+        if "ai_analysis_json" not in unloaded and isinstance(ev.ai_analysis_json, dict)
+        else {}
+    )
     if not is_low_quality_summary(title, str(ai.get("one_liner_zh") or "")):
         return True
     return not is_low_quality_summary(title, ev.summary_zh or ev.summary or "")
