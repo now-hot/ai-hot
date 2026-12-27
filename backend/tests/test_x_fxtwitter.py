@@ -325,3 +325,27 @@ def test_dual_platform_bsky_not_starved_by_fxtwitter(db_session, monkeypatch):
     asyncio.run(ec.run_express_collection_cycle(db_session, poll_remote=True, translate=False))
     assert any("bsky.app" in u for u in seen_hosts), "Bluesky must not be starved by frequent fxtwitter polls"
     assert any("api.fxtwitter.com" in u for u in seen_hosts)
+
+
+def test_broken_accounts_do_not_stop_the_round_and_back_off(db_session, monkeypatch):
+    healthy = _acct(db_session, handle="HealthyOne", priority=100)
+    n_bad = ec._FX_CIRCUIT_BREAKER_THRESHOLD + 5
+    bad = [_acct(db_session, handle=f"Broken{i}", priority=99 - i) for i in range(n_bad)]
+    calls: list[str] = []
+
+    def handler(url: str):
+        calls.append(url)
+        if "healthyone" in url:
+            return _Resp(200, {"code": 200, "results": [_post("2137000000000000099", handle="HealthyOne")]})
+        return _Resp(500, {"code": 500, "results": []})
+
+    _mock(monkeypatch, handler)
+    first = asyncio.run(ec.fetch_x_fxtwitter_accounts(db_session, [healthy, *bad]))
+    # A success earlier in the round keeps it going past the plain threshold.
+    assert first == {"accounts_polled": 1 + n_bad, "new_posts": 1, "failed": n_bad}
+
+    # Broken timelines are skipped on the next cycle instead of being requested again.
+    calls.clear()
+    second = asyncio.run(ec.fetch_x_fxtwitter_accounts(db_session, [healthy, *bad]))
+    assert second == {"accounts_polled": 0, "new_posts": 0, "failed": 0}
+    assert calls == []

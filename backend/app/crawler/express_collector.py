@@ -850,6 +850,7 @@ async def fetch_x_fxtwitter_accounts(
     new_posts = 0
     failed = 0
     consecutive_upstream_errors = 0
+    succeeded = 0
     active_base_idx = 0
     circuit_broke = False
 
@@ -950,8 +951,25 @@ async def fetch_x_fxtwitter_accounts(
                     else:
                         consecutive_upstream_errors += 1
                 else:
+                    if effective_code != 429 and succeeded > 0:
+                        # Other accounts answered this cycle, so upstream is up and this timeline
+                        # is broken on its own. Skip it for 10-30 minutes instead of retrying it
+                        # every cycle or tripping the whole round.
+                        prev_streak, _ = _get_acct_fx_backoff(acct, fx_key)
+                        streak = prev_streak + 1
+                        until = now + timedelta(minutes=min(10 * streak, 30))
+                        _fx_fail_streak[fx_key] = streak
+                        _fx_backoff_until[fx_key] = until
+                        _set_acct_connector_state(
+                            acct, "fx", {"fail_streak": streak, "backoff_until": until}
+                        )
                     consecutive_upstream_errors += 1
-                if effective_code == 429 or consecutive_upstream_errors >= _FX_CIRCUIT_BREAKER_THRESHOLD:
+                # Trip on 429, or on a long error run. While some accounts still succeed, only
+                # a much longer run (2x threshold) counts as an outage.
+                if effective_code == 429 or (
+                    consecutive_upstream_errors >= _FX_CIRCUIT_BREAKER_THRESHOLD
+                    and (succeeded == 0 or consecutive_upstream_errors >= 2 * _FX_CIRCUIT_BREAKER_THRESHOLD)
+                ):
                     circuit_broke = True
                     logger.warning(
                         "fxtwitter circuit breaker tripped after %d/%d accounts (status=%s)",
@@ -963,6 +981,7 @@ async def fetch_x_fxtwitter_accounts(
                 continue
 
             consecutive_upstream_errors = 0
+            succeeded += 1
             _fx_fail_streak.pop(fx_key, None)
             _fx_backoff_until.pop(fx_key, None)
             _fx_last_polled_at[fx_key] = now
