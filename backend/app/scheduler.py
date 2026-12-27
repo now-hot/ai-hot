@@ -26,7 +26,12 @@ from app.pipeline.intraday_brief import ensure_intraday_snapshots
 from app.pipeline.weekly_brief import ensure_weekly_snapshot
 
 logger = logging.getLogger("aihot.scheduler")
-scheduler = AsyncIOScheduler(timezone="UTC")
+# APScheduler's default misfire_grace_time is 1s. Jobs that share a tick (fast lane, enrich,
+# express) are routinely a couple of seconds late, and every late run was silently skipped.
+scheduler = AsyncIOScheduler(
+    timezone="UTC",
+    job_defaults={"misfire_grace_time": 90, "coalesce": True, "max_instances": 1},
+)
 
 _CORE_SOURCES_HEALTH_KEY = "connector_health:core_sources"
 _WEBHOOK_DAILY_STATE_KEY = "webhook_daily_state"

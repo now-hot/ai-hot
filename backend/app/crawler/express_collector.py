@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import asyncio
 import logging
@@ -49,7 +49,7 @@ _fx_runtime_stats: dict[str, Any] = {
 }
 
 _FX_PERMANENT_STATUS = frozenset({400, 404, 410})
-_FX_CIRCUIT_BREAKER_THRESHOLD = 5
+_FX_CIRCUIT_BREAKER_THRESHOLD = 15
 _FX_MAX_POST_AGE_DAYS = 7
 _FX_STALE_MINUTES = 8
 

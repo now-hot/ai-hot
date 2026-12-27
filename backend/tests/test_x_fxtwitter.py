@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import asyncio
 import time
@@ -238,7 +238,7 @@ def test_404_account_backoff_and_429_circuit_breaker(db_session, monkeypatch):
     assert len(calls) == 1
 
     # Circuit breaker also trips after threshold consecutive 503s
-    more = [_acct(db_session, handle=f"Outage{i}", priority=99 - i) for i in range(8)]
+    more = [_acct(db_session, handle=f"Outage{i}", priority=99 - i) for i in range(ec._FX_CIRCUIT_BREAKER_THRESHOLD + 3)]
     calls.clear()
     _mock(monkeypatch, lambda url: (calls.append(url), _Resp(503, {}))[1])
     outage = asyncio.run(ec.fetch_x_fxtwitter_accounts(db_session, more))
