@@ -386,45 +386,87 @@ export function DigestClient({
   }
 
   const locked = viewMode === "personal" && (!!generating || archiving);
+  const switchDigestMode = (key: "intraday" | "weekly" | "edition" | "personal") => {
+    if (viewMode === key || locked) return;
+    setViewMode(key);
+    setCopied("");
+    setChecked([]);
+    setNotice(null);
+    setSourceMode(false);
+    try {
+      const url = new URL(window.location.href);
+      if (key === "intraday") url.searchParams.delete("view");
+      else url.searchParams.set("view", key);
+      window.history.replaceState(null, "", url);
+    } catch { /* ignore */ }
+  };
+
   return (
     <div className={"page-panel mobile-sheet " + s.paper}>
       <header className={s.header}>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:w-full max-sm:justify-between max-[360px]:gap-x-1">
-          <h1 className="section-title">日报周报</h1>
-          <div role="group" aria-label="简报类型" className="section-tabs max-sm:[&>button]:px-2 max-sm:[&_svg]:hidden">
-            {([
-              ["intraday", "今日日报", Layers],
-              ["weekly", "本周周报", CalendarRange],
-              ["edition", "08:00 定版", Newspaper],
-              ["personal", "我的简报", FileText],
-            ] as const).map(([key, label, Icon]) => (
-              <button type="button" key={key} aria-pressed={viewMode === key}
-                disabled={locked}
-                onMouseEnter={() => {
-                  if (key === "weekly") prefetchJson(week ? `/api/editions/weekly?week=${encodeURIComponent(week)}` : "/api/editions/weekly", 60_000);
-                  else if (key === "edition") prefetchJson("/api/editions", 60_000);
-                  else if (key === "intraday") prefetchJson(date ? `/api/editions/intraday?date=${encodeURIComponent(date)}` : "/api/editions/intraday", 30_000);
-                }}
-                onClick={() => {
-                  if (viewMode === key) return;
-                  setViewMode(key);
-                  setCopied("");
-                  setChecked([]);
-                  setNotice(null);
-                  setSourceMode(false);
-                  try {
-                    const url = new URL(window.location.href);
-                    if (key === "intraday") url.searchParams.delete("view");
-                    else url.searchParams.set("view", key);
-                    window.history.replaceState(null, "", url);
-                  } catch { /* ignore */ }
-                }}
-                className="disabled:opacity-50">
-                <Icon size={15} />{label}
-              </button>
-            ))}
+        <div className="flex w-full flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="section-title">日报周报</h1>
+            <div role="group" aria-label="简报周期" className="section-tabs">
+              {([
+                ["intraday", "今日日报", Layers],
+                ["weekly", "本周周报", CalendarRange],
+              ] as const).map(([key, label, Icon]) => (
+                <button
+                  type="button"
+                  key={key}
+                  aria-pressed={viewMode === key}
+                  disabled={locked}
+                  onMouseEnter={() => {
+                    if (key === "weekly") prefetchJson(week ? `/api/editions/weekly?week=${encodeURIComponent(week)}` : "/api/editions/weekly", 60_000);
+                    else prefetchJson(date ? `/api/editions/intraday?date=${encodeURIComponent(date)}` : "/api/editions/intraday", 30_000);
+                  }}
+                  onClick={() => switchDigestMode(key)}
+                  className="disabled:opacity-50"
+                >
+                  <Icon size={15} />
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
-          {viewMode === "personal" && PUBLIC_SITE && <span className="text-xs text-ink-3">仅保存在此浏览器</span>}
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              aria-pressed={viewMode === "edition"}
+              disabled={locked}
+              onMouseEnter={() => prefetchJson("/api/editions", 60_000)}
+              onClick={() => switchDigestMode(viewMode === "edition" ? "intraday" : "edition")}
+              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 font-medium transition ${
+                viewMode === "edition"
+                  ? "border-accent bg-accent-soft font-semibold text-accent-fg"
+                  : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink"
+              }`}
+              title="查看每日北京时间 08:00 归档的定版日报"
+            >
+              <Newspaper size={13} />
+              定版归档
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "personal"}
+              disabled={locked}
+              onClick={() => switchDigestMode(viewMode === "personal" ? "intraday" : "personal")}
+              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 font-medium transition ${
+                viewMode === "personal"
+                  ? "border-accent bg-accent-soft font-semibold text-accent-fg"
+                  : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink"
+              }`}
+              title="按 4h / 24h / 7d 自定义生成或调用个人 AI 解读"
+            >
+              <FileText size={13} />
+              自定义简报
+            </button>
+            {viewMode === "personal" && PUBLIC_SITE && (
+              <span className="ml-1 text-ink-3">仅保存在此浏览器</span>
+            )}
+          </div>
         </div>
         {!showIntraday && !showWeekly && activeDigest && (
           <div className={s.history}>

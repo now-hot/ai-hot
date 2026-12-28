@@ -5,11 +5,9 @@ import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation
 import {
   ArrowUpRight,
   BookmarkPlus,
-  BookOpen,
   Check,
   ChevronDown,
   Copy,
-  ExternalLink,
   Eye,
   Flame,
   Heart,
@@ -19,14 +17,13 @@ import {
   LoaderCircle,
   MessageCircle,
   Newspaper,
-  PenLine,
   Plug,
   Plus,
   RefreshCw,
   Repeat2,
   Search,
-  Send,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Upload,
@@ -129,27 +126,23 @@ function matchesPostQuery(post: ExpressPostItem, needle: string): boolean {
 
 function ExpressCard({
   post,
+  displayTime,
   followed,
   inBasket,
   onToggleFollow,
   onFilterAuthor,
   onFilterCategory,
   onQuickRemix,
-  onSendStudio,
   onToggleBasket,
 }: {
   post: ExpressPostItem;
+  displayTime: number;
   followed: boolean;
   inBasket: boolean;
   onToggleFollow: (handle: string) => void;
   onFilterAuthor: (handle: string) => void;
   onFilterCategory: (cat: string) => void;
   onQuickRemix: (posts: ExpressPostItem[], platform?: RemixPlatformKey) => void;
-  onSendStudio: (
-    posts: ExpressPostItem[],
-    skillSlug: string,
-    extras?: { reflection?: string; instruction?: string }
-  ) => void;
   onToggleBasket: (post: ExpressPostItem) => void;
 }) {
   const [showOriginal, setShowOriginal] = useState(false);
@@ -209,7 +202,7 @@ function ExpressCard({
           <Repeat2 size={13} className="text-accent-fg" />
           <span>
             {post.forced_reposter.account_name} (@{post.forced_reposter.account_handle}) 转发于{" "}
-            {formatRelativeTime(post.forced_reposter.acted_at)}
+            {formatRelativeTime(post.forced_reposter.acted_at, displayTime)}
           </span>
         </div>
       )}
@@ -231,7 +224,7 @@ function ExpressCard({
               </span>
               <span className="text-ink-3">
                 {pr.action_type === "repost" ? "转发" : pr.action_type === "quote" ? "引用点评" : "原始发布"} ·{" "}
-                {formatRelativeTime(pr.acted_at)}
+                {formatRelativeTime(pr.acted_at, displayTime)}
               </span>
               {pr.comment_text_zh && (
                 <span className="basis-full border-l-2 border-accent pl-2 text-ink-2">{pr.comment_text_zh}</span>
@@ -280,7 +273,9 @@ function ExpressCard({
                   官方
                 </span>
               )}
-              <span className="text-xs text-ink-3">· {formatRelativeTime(post.published_at)}</span>
+              <span suppressHydrationWarning className="text-xs text-ink-3">
+                · {formatRelativeTime(post.published_at, displayTime)}
+              </span>
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-ink-3">
               <button
@@ -500,57 +495,24 @@ function ExpressCard({
             {post.platform === "x" ? "看原推" : "看原帖"}
             <ArrowUpRight size={13} />
           </a>
-          <button
-            type="button"
-            onClick={() => void copyDispatch()}
-            className="inline-flex items-center gap-1 font-medium text-ink-2 hover:text-accent-fg"
-            title="复制中文速递与原帖链接"
-          >
-            {copiedCard ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
-            {copiedCard ? "已复制" : "复制"}
-          </button>
         </div>
 
-        {/* Direct Creation Buttons -> Quick Remix Drawer + Studio */}
+        {/* Streamlined 3-Action Creation Footer: Copy · Topic Basket · 1-Click Remix */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => onQuickRemix([post], "x_thread")}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-accent/50 bg-accent-soft px-2.5 text-xs font-semibold text-accent-fg transition hover:bg-accent hover:text-white"
-            title="不离开当前页，一键复制完整二创提示词、站内 AI 直出或带入工坊"
+            onClick={() => void copyDispatch()}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2 text-xs font-medium text-ink-2 transition hover:border-line-strong hover:text-ink"
+            title="复制中文速递与原帖链接"
           >
-            <Wand2 size={12} />
-            一键二创
-          </button>
-          <button
-            type="button"
-            onClick={() => onSendStudio([post], "x-single-post")}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-subtle px-2 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
-          >
-            <Send size={12} />
-            写推文
-          </button>
-          <button
-            type="button"
-            onClick={() => onSendStudio([post], "x-hot-thread")}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-subtle px-2 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
-          >
-            <Layers3 size={12} />
-            写串帖
-          </button>
-          <button
-            type="button"
-            onClick={() => onSendStudio([post], "wechat-deep-article")}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-subtle px-2 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
-          >
-            <PenLine size={12} />
-            写文章
+            {copiedCard ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+            {copiedCard ? "已复制" : "复制"}
           </button>
           <button
             type="button"
             onClick={() => onToggleBasket(post)}
             aria-pressed={inBasket}
-            title="加入个人选题库，支持多条速递合并成文"
+            title="加入个人选题库，支持多条速递合并二创"
             className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition ${
               inBasket
                 ? "border-accent bg-accent-soft text-accent-fg"
@@ -558,7 +520,16 @@ function ExpressCard({
             }`}
           >
             {inBasket ? <Check size={12} /> : <BookmarkPlus size={12} />}
-            {inBasket ? "已入选题" : "选题库"}
+            {inBasket ? "已入选题" : "+ 选题"}
+          </button>
+          <button
+            type="button"
+            onClick={() => onQuickRemix([post], "x_thread")}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-accent/50 bg-accent-soft px-2.5 text-xs font-semibold text-accent-fg transition hover:bg-accent hover:text-white"
+            title="选择平台（X 串帖 / 单帖 / 小红书 / 公众号），一键复制二创提示词、AI 直出或带入工坊"
+          >
+            <Wand2 size={12} />
+            一键二创
           </button>
         </div>
       </div>
@@ -575,6 +546,7 @@ export function ExpressClient({
   initialQuery = "",
   initialHandle = "",
   initialPostId = "",
+  initialTime,
 }: {
   initialData: ExpressResponse | null;
   initialAccounts: MonitoredAccountsResponse | null;
@@ -584,9 +556,18 @@ export function ExpressClient({
   initialQuery?: string;
   initialHandle?: string;
   initialPostId?: string;
+  initialTime?: number;
 }) {
   const { push } = usePageNavigation();
   const personalAI = usePersonalAI();
+
+  const [displayTime, setDisplayTime] = useState(
+    () => initialTime ?? ((initialData?.as_of ? Date.parse(initialData.as_of) : 0) || Date.now())
+  );
+  useEffect(() => {
+    const timer = window.setInterval(() => setDisplayTime(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const [data, setData] = useState<ExpressResponse | null>(initialData);
   const [accountsData, setAccountsData] = useState<MonitoredAccountsResponse | null>(initialAccounts);
@@ -600,12 +581,16 @@ export function ExpressClient({
   const [category, setCategory] = useState<string>(initialCategory);
   const [authorFilter, setAuthorFilter] = useState<string>(initialHandle);
   const [inputValue, setInputValue] = useState<string>(initialQuery);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(
+    Boolean(initialCategory || /^\d{4}-\d{2}-\d{2}$/.test(initialDate))
+  );
 
   const [aiOnly, setAiOnly] = useState(true);
   const [mergeReposts, setMergeReposts] = useState(true);
   const [briefOnly, setBriefOnly] = useState(false);
   const [officialOnly, setOfficialOnly] = useState(false);
-  const [viralOnly, setViralOnly] = useState(true);
+  const [viralOnly, setViralOnly] = useState(!initialPostId);
   const [watching, setWatching] = useState(true);
   const [groupMode, setGroupMode] = useState<"time" | "category" | "none">("time");
 
@@ -630,7 +615,7 @@ export function ExpressClient({
   const askAbortRef = useRef<AbortController | null>(null);
 
   // Right sidebar tab & account recommendation / admin modals
-  const [sideTab, setSideTab] = useState<"active" | "impact" | "repost" | "directory">("active");
+  const [sideTab, setSideTab] = useState<"repost" | "active" | "directory">("repost");
   const [showRecommendModal, setShowRecommendModal] = useState(false);
   const [recHandle, setRecHandle] = useState("");
   const [recName, setRecName] = useState("");
@@ -1132,7 +1117,7 @@ export function ExpressClient({
     groupMode === "category" ? [...finalPosts].sort((a, b) => catRank(a.express_category) - catRank(b.express_category)) : finalPosts;
   const visiblePosts = displayPosts.slice(0, visibleCount);
   function timeBucket(iso: string): [string, string] {
-    const hrs = (Date.now() - Date.parse(iso)) / 3600000;
+    const hrs = (displayTime - Date.parse(iso)) / 3600000;
     if (hrs < 1) return ["h0", "最近 1 小时"];
     if (hrs < 3) return ["h1", "1–3 小时前"];
     if (hrs < 6) return ["h3", "3–6 小时前"];
@@ -1171,66 +1156,119 @@ export function ExpressClient({
     [accountsData]
   );
 
+  const activeCategoryLabel = useMemo(
+    () => EXPRESS_CATEGORIES.find((c) => c.key === category)?.label || "",
+    [category]
+  );
+
+  const activeAdvancedFilterCount =
+    (category ? 1 : 0) +
+    (customDate ? 1 : 0) +
+    (groupMode !== "time" ? 1 : 0) +
+    (officialOnly ? 1 : 0) +
+    (briefOnly ? 1 : 0) +
+    (!aiOnly ? 1 : 0) +
+    (!mergeReposts ? 1 : 0);
+
+  const hasAnyResettableFilter =
+    Boolean(category || customDate || authorFilter || inputValue || onlyFollowed || role !== "all") ||
+    officialOnly ||
+    briefOnly ||
+    groupMode !== "time" ||
+    !aiOnly ||
+    !mergeReposts;
+
+  function resetAllFilters() {
+    setCategory("");
+    setRole("all");
+    setOnlyFollowed(false);
+    setAuthorFilter("");
+    setInputValue("");
+    if (customDate) {
+      setCustomDate("");
+      setDateMode("today");
+    }
+    setGroupMode("time");
+    setBriefOnly(false);
+    setOfficialOnly(false);
+    setAiOnly(true);
+    setMergeReposts(true);
+  }
+
   return (
     <div className="space-y-4">
-      {/* Header & Stats Summary */}
-      <header className="page-panel p-4 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="section-title">
-                <Zap className="h-5 w-5 text-accent-fg" />
-                AI 速递
-              </h1>
-              <span className="rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-xs font-semibold text-accent-fg">
-                {data?.stats.monitored_accounts ?? accountsData?.total_active ?? 0} 个监测账号 · 实时中文流
-              </span>
-              {data?.fallback_window && (
-                <span className="text-xs text-ink-3">（展示最近 48 小时活跃快照）</span>
+      {/* Compact Header, Search & Streamlined Controls */}
+      <header className="page-panel p-4 sm:p-5">
+        {/* Row 1: Title + Concise Summary + Utility Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+            <h1 className="section-title">
+              <Zap className="h-5 w-5 text-accent-fg" />
+              AI 速递
+            </h1>
+            <span className="text-xs text-ink-2">
+              {data?.stats.monitored_accounts ?? accountsData?.total_active ?? 0} 个一手账号 · 当前{" "}
+              <strong className="font-semibold text-ink">{finalPosts.length}</strong> 条
+              {liveBriefCount > 0 && (
+                <>
+                  {" "}
+                  · 入选日报{" "}
+                  <strong className="font-semibold text-amber-700 dark:text-amber-300">{liveBriefCount}</strong>
+                </>
               )}
-            </div>
-            <p className="mt-1 text-xs leading-5 text-ink-2 sm:text-[13px]">
-              第一时间追踪全球 AI 公司、创始人、研究员与核心开发者动态 · 当前匹配{" "}
-              <strong className="font-semibold text-ink">{finalPosts.length}</strong> 条速递 · 入选日报{" "}
-              <strong className="font-semibold text-amber-700 dark:text-amber-300">{liveBriefCount}</strong> 条
-              {data?.stats.repost_count ? ` · 已合并 ${data.stats.repost_count} 次跨账号传播` : ""}
-            </p>
+              {data?.fallback_window && <span className="text-ink-3">（48h 快照）</span>}
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-expanded={showAgentBar}
+              onClick={() => setShowAgentBar((v) => !v)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+                showAgentBar
+                  ? "border-accent bg-accent-soft font-semibold text-accent-fg"
+                  : "border-line bg-surface text-ink-2 hover:border-accent hover:text-accent-fg"
+              }`}
+              title="免 Key 让 Claude Code / Cursor / OpenClaw 读取爆款速递并二创"
+            >
+              <Plug size={13} />
+              Agent 接入
+            </button>
             <button
               type="button"
               onClick={() => setShowRecommendModal(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
             >
-              <UserPlus size={14} />
-              推荐监测账号
+              <UserPlus size={13} />
+              <span className="hidden sm:inline">推荐账号</span>
+              <span className="sm:hidden">推荐</span>
             </button>
             {!PUBLIC_SITE && (
               <>
                 <button
                   type="button"
                   onClick={() => setShowFetchUrlModal(true)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
                 >
-                  <Link2 size={14} />
+                  <Link2 size={13} />
                   收录推文
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowBatchModal(true)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink-2 transition hover:border-line-strong hover:text-ink"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink-2 transition hover:border-line-strong hover:text-ink"
                 >
-                  <Upload size={14} />
+                  <Upload size={13} />
                   批量导入
                 </button>
                 <button
                   type="button"
                   disabled={syncingAdmin}
                   onClick={() => void handleAdminFetch()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-white transition hover:brightness-95 disabled:opacity-50"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-xs font-semibold text-white transition hover:brightness-95 disabled:opacity-50"
                 >
-                  <RefreshCw size={14} className={syncingAdmin ? "animate-spin" : ""} />
+                  <RefreshCw size={13} className={syncingAdmin ? "animate-spin" : ""} />
                   {syncingAdmin ? "采集中…" : "采集同步"}
                 </button>
               </>
@@ -1239,62 +1277,35 @@ export function ExpressClient({
               type="button"
               aria-pressed={watching}
               onClick={() => setWatching((v) => !v)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-subtle px-2.5 text-xs font-medium text-ink-2"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-subtle px-2.5 text-xs font-medium text-ink-2"
               title="前台每分钟自动检查新速递"
             >
               <span className={`h-2 w-2 rounded-full ${watching ? "bg-emerald-500" : "bg-line-strong"}`} />
-              {watching ? "自动刷新" : "已暂停"}
+              <span className="hidden sm:inline">{watching ? "自动刷新" : "已暂停"}</span>
             </button>
             <button
               type="button"
               disabled={loading}
               onClick={() => setRevision((v) => v + 1)}
-              className="tool-button border border-line"
+              className="tool-button h-8 w-8 border border-line"
               aria-label="刷新速递"
               title="刷新速递"
             >
-              {loading ? <LoaderCircle size={15} className="animate-spin" /> : <RefreshCw size={15} />}
+              {loading ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
             </button>
           </div>
         </div>
 
         {adminMessage && (
-          <p role="status" className="mt-3 rounded-lg bg-subtle px-3 py-2 text-xs text-ink-2">
+          <p role="status" className="mt-2.5 rounded-lg bg-subtle px-3 py-2 text-xs text-ink-2">
             {adminMessage}
           </p>
         )}
 
-        {/* Contextual Agent Onboarding Strip (bridging Express -> Agent / Remix) */}
-        <div className="mt-3.5 rounded-xl border border-line bg-subtle/50 px-3.5 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-ink-2">
-              <Plug size={14} className="shrink-0 text-accent-fg" />
-              <span>
-                <strong className="font-semibold text-ink">AI Agent 快捷接入</strong>
-                <span className="hidden sm:inline"> · 免 Key 让 Claude Code / Cursor / OpenClaw 直接查今日爆款并二创</span>
-              </span>
-            </div>
+        {/* Collapsible Agent Onboarding Strip (only visible when toggled open) */}
+        {showAgentBar && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent-soft/35 px-3.5 py-2.5 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                aria-expanded={showAgentBar}
-                onClick={() => setShowAgentBar((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent-fg"
-              >
-                {showAgentBar ? "收起快捷指令" : "复制 Agent 二创指令"}
-                <ChevronDown size={13} className={`transition-transform ${showAgentBar ? "rotate-180" : ""}`} />
-              </button>
-              <Link
-                href="/agent?scene=express_remix"
-                className="inline-flex items-center gap-0.5 font-semibold text-accent-fg hover:underline"
-              >
-                Agent 接入台
-                <ArrowUpRight size={13} />
-              </Link>
-            </div>
-          </div>
-          {showAgentBar && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
               <button
                 type="button"
                 onClick={() => void copyAgentShortcut("prompt")}
@@ -1311,14 +1322,21 @@ export function ExpressClient({
                 {copiedAgentCmd === "url" ? <Check size={13} /> : <Link2 size={13} />}
                 {copiedAgentCmd === "url" ? "已复制接口地址" : "复制爆款速递 Markdown 接口"}
               </button>
-              <span className="text-[11px] text-ink-3">完全免费匿名只读，无需 API Key 或卡密。</span>
+              <span className="text-[11px] text-ink-3">免 Key 匿名只读 · 支持 Claude Code / Cursor / OpenClaw</span>
             </div>
-          )}
-        </div>
+            <Link
+              href="/agent?scene=express_remix"
+              className="inline-flex items-center gap-0.5 font-semibold text-accent-fg hover:underline"
+            >
+              完整 Agent 接入台
+              <ArrowUpRight size={13} />
+            </Link>
+          </div>
+        )}
 
         {/* Unified Search + Instant Filter + AI Q&A Bar */}
         <form
-          className="mt-4"
+          className="mt-3"
           onSubmit={(e) => {
             e.preventDefault();
             void handleAskQuestion();
@@ -1326,48 +1344,53 @@ export function ExpressClient({
         >
           <div className="flex flex-col gap-2 sm:flex-row">
             <div className="relative flex-1">
-              <Search size={16} className="pointer-events-none absolute left-3.5 top-3 text-ink-3" />
+              <Search size={15} className="pointer-events-none absolute left-3.5 top-2.5 text-ink-3" />
               <input
                 type="search"
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => window.setTimeout(() => setSearchFocused(false), 180)}
                 maxLength={160}
                 aria-label="搜索监测账号、关键词或向 AI 提问"
-                placeholder="输入人名、公司、关键词即时筛选；按回车向 AI 提问速递情报……"
-                className="h-10 w-full rounded-xl border border-line-strong bg-surface pl-10 pr-3 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-4 focus:ring-accent-soft"
+                placeholder="搜账号、公司、关键词即时过滤；按回车向 AI 提问速递情报……"
+                className="h-9 w-full rounded-xl border border-line-strong bg-surface pl-9 pr-3 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-4 focus:ring-accent-soft"
               />
             </div>
             <button
               type="submit"
               disabled={asking || inputValue.trim().length < 2}
-              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-white shadow-action transition hover:brightness-95 disabled:opacity-50"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent px-3.5 text-xs font-semibold text-white shadow-action transition hover:brightness-95 disabled:opacity-50"
             >
               {asking ? <LoaderCircle size={14} className="animate-spin" /> : <Sparkles size={14} />}
               问速递 AI
             </button>
           </div>
 
-          {/* Dynamic Quick Questions */}
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-ink-3">快捷提问：</span>
-            {dynamicQuickQuestions.map((qq) => (
-              <button
-                key={qq}
-                type="button"
-                onClick={() => {
-                  void handleAskQuestion(qq);
-                }}
-                className="rounded-full border border-line bg-subtle px-2.5 py-1 text-ink-2 transition hover:border-accent hover:bg-accent-soft hover:text-accent-fg"
-              >
-                {qq}
-              </button>
-            ))}
-          </div>
+          {/* Progressive Disclosure: Quick Questions appear when search is focused or Q&A is active */}
+          {(searchFocused || Boolean(askAnswer)) && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-ink-3">快捷提问：</span>
+              {dynamicQuickQuestions.map((qq) => (
+                <button
+                  key={qq}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    void handleAskQuestion(qq);
+                  }}
+                  className="rounded-full border border-line bg-subtle px-2.5 py-0.5 text-ink-2 transition hover:border-accent hover:bg-accent-soft hover:text-accent-fg"
+                >
+                  {qq}
+                </button>
+              ))}
+            </div>
+          )}
         </form>
 
         {/* AI Q&A Answer Drawer */}
         {askAnswer && (
-          <section className="mt-4 rounded-xl border border-accent/30 bg-accent-soft/35 p-4">
+          <section className="mt-3.5 rounded-xl border border-accent/30 bg-accent-soft/35 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
               <div className="flex items-center gap-2 text-sm font-bold text-ink">
                 <Sparkles size={15} className="text-accent-fg" />
@@ -1433,11 +1456,29 @@ export function ExpressClient({
           </section>
         )}
 
-        {/* Multi-Dimensional Filter Rows */}
-        <div className="mt-4 space-y-3 border-t border-line pt-4">
-          {/* Date Window + Sort */}
+        {/* Primary Control Bar: Scope (Viral vs All) + Date Window + Sort + Collapsible Filter Toggle */}
+        <div className="mt-3.5 space-y-2.5 border-t border-line pt-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <div role="group" aria-label="内容范围" className="section-tabs">
+                <button
+                  type="button"
+                  aria-pressed={viralOnly}
+                  onClick={() => setViralOnly(true)}
+                  title="高互动精选动态：英文账号约 500 赞或 5 万浏览，中文创作者约 100 赞；新帖门槛更低"
+                >
+                  <Flame size={13} />
+                  爆款精选
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!viralOnly}
+                  onClick={() => setViralOnly(false)}
+                >
+                  全部动态
+                </button>
+              </div>
+
               <div role="group" aria-label="时间范围" className="section-tabs">
                 {(
                   [
@@ -1459,72 +1500,52 @@ export function ExpressClient({
                   </button>
                 ))}
               </div>
-              <input
-                type="date"
-                aria-label="选择具体日期"
-                value={customDate}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setCustomDate(val);
-                  if (val) setDateMode(val);
-                  else setDateMode("today");
-                }}
-                className="h-9 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink-2"
-              />
             </div>
 
-            <div role="group" aria-label="排序方式" className="section-tabs">
-              {(
-                [
-                  ["latest", "最新"],
-                  ["hot", "热门"],
-                  ["rising", "飙升"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={sort === key}
-                  onClick={() => setSort(key)}
-                >
-                  {key === "rising" && <Flame size={13} />}
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div role="group" aria-label="排序方式" className="section-tabs">
+                {(
+                  [
+                    ["latest", "最新"],
+                    ["hot", "热门"],
+                    ["rising", "飙升"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={sort === key}
+                    onClick={() => setSort(key)}
+                  >
+                    {key === "rising" && <Flame size={13} />}
+                    {label}
+                  </button>
+                ))}
+              </div>
 
-          {/* Group mode */}
-          <div role="group" aria-label="分组方式" className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-ink-3">分组：</span>
-            {(
-              [
-                ["time", "按时间"],
-                ["category", "按分类"],
-                ["none", "不分组"],
-              ] as const
-            ).map(([key, label]) => (
               <button
-                key={key}
                 type="button"
-                aria-pressed={groupMode === key}
-                onClick={() => setGroupMode(key)}
-                className={`inline-flex h-7 items-center rounded-full border px-2.5 transition ${
-                  groupMode === key
+                aria-expanded={filtersOpen}
+                onClick={() => setFiltersOpen((v) => !v)}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+                  filtersOpen || activeAdvancedFilterCount > 0
                     ? "border-accent bg-accent-soft font-semibold text-accent-fg"
-                    : "border-line bg-surface text-ink-2 hover:text-ink"
+                    : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink"
                 }`}
               >
-                {label}
+                <SlidersHorizontal size={13} />
+                筛选
+                {activeAdvancedFilterCount > 0 && (
+                  <span className="rounded-full bg-accent px-1.5 py-0.2 font-mono-num text-[11px] text-white">
+                    {activeAdvancedFilterCount}
+                  </span>
+                )}
               </button>
-            ))}
-            {groupMode === "time" && sort !== "latest" && (
-              <span className="text-ink-3">（按时间分组仅在「最新」排序下生效）</span>
-            )}
+            </div>
           </div>
 
-          {/* Role Filter Bar */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Single-Row Horizontal Scrollable Role Strip */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
             {ROLE_TABS.map((rt) => {
               const active = !onlyFollowed && role === rt.key;
               const cnt = liveRoleCounts[rt.key] ?? 0;
@@ -1537,7 +1558,7 @@ export function ExpressClient({
                     setOnlyFollowed(false);
                     setRole(rt.key);
                   }}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+                  className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition ${
                     active
                       ? "border-accent bg-accent-soft font-semibold text-accent-fg"
                       : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink"
@@ -1552,134 +1573,231 @@ export function ExpressClient({
               type="button"
               aria-pressed={onlyFollowed}
               onClick={() => setOnlyFollowed((v) => !v)}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+              className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition ${
                 onlyFollowed
                   ? "border-accent bg-accent-soft font-semibold text-accent-fg"
                   : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink"
               }`}
             >
-              <Star size={12} className={onlyFollowed ? "fill-current" : ""} />
-              <span>我的关注</span>
+              <Star size={11} className={onlyFollowed ? "fill-current" : ""} />
+              <span>关注</span>
               <span className="font-mono-num text-[11px] opacity-75">{follows.length}</span>
             </button>
           </div>
 
-          {/* 10 Fine-Grained Category Pills */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              aria-pressed={category === ""}
-              onClick={() => setCategory("")}
-              className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition ${
-                category === ""
-                  ? "border-accent bg-accent text-white font-semibold"
-                  : "border-line bg-subtle text-ink-2 hover:text-ink"
-              }`}
-            >
-              全部分类 <span className="font-mono-num text-[11px] opacity-85">{roleFiltered.length}</span>
-            </button>
-            {EXPRESS_CATEGORIES.map((c) => {
-              const cnt = liveCategoryCounts[c.key] || 0;
-              const active = category === c.key;
-              return (
+          {/* Collapsible Filter Drawer: 10 Categories + Date Picker + Group Mode + Secondary Toggles */}
+          {filtersOpen && (
+            <div className="space-y-3 rounded-xl border border-line bg-subtle/55 p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
-                  key={c.key}
                   type="button"
-                  aria-pressed={active}
-                  onClick={() => setCategory(active ? "" : c.key)}
+                  aria-pressed={category === ""}
+                  onClick={() => setCategory("")}
                   className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition ${
-                    active
-                      ? "border-accent bg-accent text-white font-semibold"
-                      : "border-line bg-subtle text-ink-2 hover:border-line-strong hover:text-ink"
+                    category === ""
+                      ? "border-accent bg-accent font-semibold text-white"
+                      : "border-line bg-surface text-ink-2 hover:text-ink"
                   }`}
                 >
-                  <span>{c.label}</span>
-                  <span className="font-mono-num text-[11px] opacity-80">{cnt}</span>
+                  全部分类 <span className="font-mono-num text-[11px] opacity-85">{roleFiltered.length}</span>
                 </button>
-              );
-            })}
-          </div>
+                {EXPRESS_CATEGORIES.map((c) => {
+                  const cnt = liveCategoryCounts[c.key] || 0;
+                  const active = category === c.key;
+                  return (
+                    <button
+                      key={c.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setCategory(active ? "" : c.key)}
+                      className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition ${
+                        active
+                          ? "border-accent bg-accent font-semibold text-white"
+                          : "border-line bg-surface text-ink-2 hover:border-line-strong hover:text-ink"
+                      }`}
+                    >
+                      <span>{c.label}</span>
+                      <span className="font-mono-num text-[11px] opacity-80">{cnt}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
-          {/* Toggles & Active Author Chip */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-2">
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={aiOnly}
-                onChange={(e) => setAiOnly(e.target.checked)}
-                className="accent-accent"
-              />
-              只看 AI 相关
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={mergeReposts}
-                onChange={(e) => setMergeReposts(e.target.checked)}
-                className="accent-accent"
-              />
-              合并多账号转发
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={briefOnly}
-                onChange={(e) => setBriefOnly(e.target.checked)}
-                className="accent-accent"
-              />
-              只看日报精选 ({liveBriefCount})
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={officialOnly}
-                onChange={(e) => setOfficialOnly(e.target.checked)}
-                className="accent-accent"
-              />
-              只看官方账号
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5" title="高互动帖子：英文账号约 500 赞或 5 万浏览，中文创作者约 100 赞；新帖门槛更低">
-              <input
-                type="checkbox"
-                checked={viralOnly}
-                onChange={(e) => setViralOnly(e.target.checked)}
-                className="accent-accent"
-              />
-              只看爆款 ({data?.stats.viral_filtered_count ?? allLoadedPosts.filter((p) => p.is_viral).length} / {data?.stats.unique_filtered_count ?? allLoadedPosts.length})
-            </label>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-2.5">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 text-ink-2">
+                    <span className="text-ink-3">日期：</span>
+                    <input
+                      type="date"
+                      aria-label="选择具体日期"
+                      value={customDate}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomDate(val);
+                        if (val) setDateMode(val);
+                        else setDateMode("today");
+                      }}
+                      className="h-7 rounded-lg border border-line bg-surface px-2 text-xs text-ink-2"
+                    />
+                  </label>
 
-            {authorFilter && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-accent bg-accent-soft px-2.5 py-0.5 font-semibold text-accent-fg">
-                作者：@{authorFilter}
+                  <div role="group" aria-label="分组方式" className="flex flex-wrap items-center gap-1">
+                    <span className="text-ink-3">分组：</span>
+                    {(
+                      [
+                        ["time", "按时间"],
+                        ["category", "按分类"],
+                        ["none", "不分组"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-pressed={groupMode === key}
+                        onClick={() => setGroupMode(key)}
+                        className={`inline-flex h-6 items-center rounded-full border px-2 transition ${
+                          groupMode === key
+                            ? "border-accent bg-accent-soft font-semibold text-accent-fg"
+                            : "border-line bg-surface text-ink-2 hover:text-ink"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-ink-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={officialOnly}
+                      onChange={(e) => setOfficialOnly(e.target.checked)}
+                      className="accent-accent"
+                    />
+                    只看官方账号
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={briefOnly}
+                      onChange={(e) => setBriefOnly(e.target.checked)}
+                      className="accent-accent"
+                    />
+                    只看日报精选 ({liveBriefCount})
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={mergeReposts}
+                      onChange={(e) => setMergeReposts(e.target.checked)}
+                      className="accent-accent"
+                    />
+                    合并多账号转发
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={aiOnly}
+                      onChange={(e) => setAiOnly(e.target.checked)}
+                      className="accent-accent"
+                    />
+                    只看 AI 相关
+                  </label>
+                  {hasAnyResettableFilter && (
+                    <button
+                      type="button"
+                      onClick={resetAllFilters}
+                      className="font-semibold text-accent-fg hover:underline"
+                    >
+                      重置筛选
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Compact Dismissible Active Filter Chips (shown whenauthorFilter is set or drawer is collapsed with active filters) */}
+          {(Boolean(authorFilter) || (!filtersOpen && (activeAdvancedFilterCount > 0 || hasAnyResettableFilter))) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {authorFilter && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-accent bg-accent-soft px-2.5 py-0.5 font-semibold text-accent-fg">
+                  作者：@{authorFilter}
+                  <button
+                    type="button"
+                    onClick={() => setAuthorFilter("")}
+                    aria-label="清除作者筛选"
+                    className="hover:opacity-75"
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              )}
+              {!filtersOpen && category && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-accent bg-accent-soft px-2.5 py-0.5 font-semibold text-accent-fg">
+                  #{activeCategoryLabel || category}
+                  <button
+                    type="button"
+                    onClick={() => setCategory("")}
+                    aria-label="清除分类筛选"
+                    className="hover:opacity-75"
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              )}
+              {!filtersOpen && customDate && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-subtle px-2.5 py-0.5 text-ink-2">
+                  日期：{customDate}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomDate("");
+                      setDateMode("today");
+                    }}
+                    aria-label="清除日期筛选"
+                    className="hover:text-ink"
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              )}
+              {!filtersOpen && officialOnly && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-subtle px-2.5 py-0.5 text-ink-2">
+                  只看官方
+                  <button type="button" onClick={() => setOfficialOnly(false)} aria-label="取消只看官方">
+                    <X size={12} />
+                  </button>
+                </span>
+              )}
+              {!filtersOpen && briefOnly && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-subtle px-2.5 py-0.5 text-ink-2">
+                  日报精选
+                  <button type="button" onClick={() => setBriefOnly(false)} aria-label="取消日报精选">
+                    <X size={12} />
+                  </button>
+                </span>
+              )}
+              {!filtersOpen && groupMode !== "time" && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-subtle px-2.5 py-0.5 text-ink-2">
+                  分组：{groupMode === "category" ? "按分类" : "不分组"}
+                  <button type="button" onClick={() => setGroupMode("time")} aria-label="恢复按时间分组">
+                    <X size={12} />
+                  </button>
+                </span>
+              )}
+              {hasAnyResettableFilter && (
                 <button
                   type="button"
-                  onClick={() => setAuthorFilter("")}
-                  aria-label="清除作者筛选"
-                  className="hover:opacity-75"
+                  onClick={resetAllFilters}
+                  className="ml-auto font-medium text-accent-fg hover:underline"
                 >
-                  <X size={13} />
+                  重置筛选
                 </button>
-              </span>
-            )}
-
-            {(category || role !== "all" || onlyFollowed || authorFilter || inputValue || briefOnly || officialOnly) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setCategory("");
-                  setRole("all");
-                  setOnlyFollowed(false);
-                  setAuthorFilter("");
-                  setInputValue("");
-                  setBriefOnly(false);
-                  setOfficialOnly(false);
-                }}
-                className="ml-auto font-medium text-accent-fg hover:underline"
-              >
-                重置全部筛选
-              </button>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
@@ -1714,15 +1832,7 @@ export function ExpressClient({
               className="inline-flex h-8 items-center gap-1 rounded-lg border border-accent bg-surface px-3 font-semibold text-accent-fg hover:bg-accent-soft"
             >
               <Layers3 size={13} />
-              合成 X 串帖
-            </button>
-            <button
-              type="button"
-              onClick={() => sendPostsToStudio(basket, "wechat-deep-article")}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-line-strong bg-surface px-3 font-medium text-ink hover:bg-subtle"
-            >
-              <PenLine size={13} />
-              合成深度文章
+              带入创作工坊
             </button>
             <button
               type="button"
@@ -1752,28 +1862,28 @@ export function ExpressClient({
                 ? "正在载入监测账号速递…"
                 : onlyFollowed && follows.length === 0
                   ? "你还没有关注任何监测账号。可在右侧「账号库」或任意速递卡片右上角点击「关注」。"
-                  : "当前筛选条件下暂无匹配的速递动态，可切换至「近 7 天」或放宽筛选条件。"}
+                  : "当前筛选条件下暂无匹配的速递动态，可切换至「全部动态」、「近 7 天」或放宽筛选条件。"}
             </div>
           ) : (
             <>
               {visiblePosts.map((post, idx) => (
                 <Fragment key={post.id}>
                   {renderGroupHeader(post, idx)}
-                <ExpressCard
-                  key={post.id}
-                  post={post}
-                  followed={followSet.has(post.author_handle.toLowerCase())}
-                  inBasket={basket.some((b) => b.post_id === post.post_id)}
-                  onToggleFollow={toggleFollow}
-                  onFilterAuthor={(h) => setAuthorFilter((cur) => (cur.toLowerCase() === h.toLowerCase() ? "" : h))}
-                  onFilterCategory={(cat) => setCategory((cur) => (cur === cat ? "" : cat))}
-                  onQuickRemix={(items, platform = "x_thread") => {
-                    setRemixPlatform(platform);
-                    setRemixPosts(items);
-                  }}
-                  onSendStudio={sendPostsToStudio}
-                  onToggleBasket={toggleBasket}
-                />
+                  <ExpressCard
+                    key={post.id}
+                    post={post}
+                    displayTime={displayTime}
+                    followed={followSet.has(post.author_handle.toLowerCase())}
+                    inBasket={basket.some((b) => b.post_id === post.post_id)}
+                    onToggleFollow={toggleFollow}
+                    onFilterAuthor={(h) => setAuthorFilter((cur) => (cur.toLowerCase() === h.toLowerCase() ? "" : h))}
+                    onFilterCategory={(cat) => setCategory((cur) => (cur === cat ? "" : cat))}
+                    onQuickRemix={(items, platform = "x_thread") => {
+                      setRemixPlatform(platform);
+                      setRemixPosts(items);
+                    }}
+                    onToggleBasket={toggleBasket}
+                  />
                 </Fragment>
               ))}
 
@@ -1841,9 +1951,8 @@ export function ExpressClient({
               <div className="flex gap-1 text-[11px]">
                 {(
                   [
-                    ["active", "最活跃"],
-                    ["impact", "影响力"],
-                    ["repost", "共转热帖"],
+                    ["repost", "热转风向"],
+                    ["active", "活跃账号"],
                     ["directory", "账号库"],
                   ] as const
                 ).map(([key, label]) => (
@@ -1863,82 +1972,6 @@ export function ExpressClient({
                 ))}
               </div>
             </div>
-
-            {sideTab === "active" && (
-              <div className="mt-3 space-y-2">
-                <p className="text-[11px] text-ink-3">今天谁说得最多 · 点击作者直接筛选时间线</p>
-                {(data?.leaderboards.most_active || []).map((item, idx) => (
-                  <div
-                    key={item.handle}
-                    className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition hover:bg-subtle"
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAuthorFilter((cur) =>
-                          cur.toLowerCase() === item.handle.toLowerCase() ? "" : item.handle
-                        )
-                      }
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                    >
-                      <span
-                        className={`w-4 font-mono-num font-bold ${
-                          idx < 3 ? "text-accent-fg" : "text-ink-3"
-                        }`}
-                      >
-                        {idx + 1}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <strong className="block truncate text-ink">{item.name}</strong>
-                        <span className="block truncate text-[11px] text-ink-3">
-                          @{item.handle} · {item.role_label}
-                        </span>
-                      </span>
-                    </button>
-                    <span className="shrink-0 rounded-md bg-subtle px-2 py-0.5 font-mono-num font-semibold text-ink-2">
-                      {item.count} 条
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {sideTab === "impact" && (
-              <div className="mt-3 space-y-2">
-                <p className="text-[11px] text-ink-3">按综合重要度与传播权重排序</p>
-                {(data?.leaderboards.highest_impact || []).map((item, idx) => (
-                  <div
-                    key={item.handle}
-                    className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition hover:bg-subtle"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setAuthorFilter(item.handle)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                    >
-                      <span className="w-4 font-mono-num font-bold text-accent-fg">{idx + 1}</span>
-                      <span className="min-w-0 flex-1">
-                        <strong className="block truncate text-ink">{item.name}</strong>
-                        <span className="block truncate text-[11px] text-ink-3">
-                          @{item.handle} · {item.role_label}
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => toggleFollow(item.handle)}
-                      className={`rounded border px-2 py-0.5 text-[11px] ${
-                        followSet.has(item.handle.toLowerCase())
-                          ? "border-accent bg-accent-soft text-accent-fg"
-                          : "border-line text-ink-3 hover:text-ink"
-                      }`}
-                    >
-                      {followSet.has(item.handle.toLowerCase()) ? "已关注" : "+ 关注"}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
 
             {sideTab === "repost" && (
               <div className="mt-3 space-y-2.5">
@@ -1965,6 +1998,60 @@ export function ExpressClient({
                     <p className="mt-1 line-clamp-2 text-ink-2">{p.text}</p>
                   </button>
                 ))}
+              </div>
+            )}
+
+            {sideTab === "active" && (
+              <div className="mt-3 space-y-2">
+                <p className="text-[11px] text-ink-3">近期活跃发声账号 · 点击筛选时间线或关注</p>
+                {(data?.leaderboards.most_active?.length
+                  ? data.leaderboards.most_active
+                  : data?.leaderboards.highest_impact || []
+                ).map((item, idx) => {
+                  const isFollowed = followSet.has(item.handle.toLowerCase());
+                  return (
+                    <div
+                      key={item.handle}
+                      className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs transition hover:bg-subtle"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAuthorFilter((cur) =>
+                            cur.toLowerCase() === item.handle.toLowerCase() ? "" : item.handle
+                          )
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <span
+                          className={`w-4 font-mono-num font-bold ${
+                            idx < 3 ? "text-accent-fg" : "text-ink-3"
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <strong className="block truncate text-ink">{item.name}</strong>
+                          <span className="block truncate text-[11px] text-ink-3">
+                            @{item.handle} · {item.role_label}
+                            {"count" in item && typeof item.count === "number" ? ` · ${item.count} 条` : ""}
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleFollow(item.handle)}
+                        className={`shrink-0 rounded border px-2 py-0.5 text-[11px] font-medium ${
+                          isFollowed
+                            ? "border-accent bg-accent-soft text-accent-fg"
+                            : "border-line text-ink-3 hover:border-accent hover:text-ink"
+                        }`}
+                      >
+                        {isFollowed ? "已关注" : "+ 关注"}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
 

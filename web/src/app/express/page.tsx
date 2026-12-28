@@ -43,6 +43,7 @@ export default async function ExpressPage({
       initialQuery={typeof sp.q === "string" ? sp.q : ""}
       initialHandle={typeof sp.handle === "string" ? sp.handle : ""}
       initialPostId={initPostId}
+      initialTime={Date.now()}
     />
   );
 }

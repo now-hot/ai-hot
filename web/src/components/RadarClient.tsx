@@ -32,12 +32,14 @@ import { saveReadingState, useReadingState } from "@/lib/reading";
 import type { EventCard, EventDetail } from "@/lib/types";
 import { EventReaderPane } from "@/components/EventReaderPane";
 
-type ViewTab = "all" | "featured" | "news" | "repos" | "discourse" | "bookmarked";
+type ViewTab = "all" | "featured" | "official" | "news" | "repos" | "discourse" | "bookmarked";
 
 const PAGE_SIZE = 45;
 const sections = [
-  ["all", "全部"], ["featured", "精选"], ["news", "新闻"],
-  ["repos", "开源"], ["discourse", "热议"], ["bookmarked", "收藏"],
+  ["featured", "精选"],
+  ["all", "全部"],
+  ["official", "官方与代码"],
+  ["bookmarked", "收藏"],
 ] as const;
 const ordering = [
   ["heat", "热度", Flame], ["recent", "最新", Clock3], ["importance", "重要", Gauge],
@@ -328,8 +330,8 @@ export function RadarClient({
       if (nextTab === "news") params.set("content_kind", "news");
       if (nextTab === "discourse") params.set("content_kind", "discourse");
       if (nextTab === "repos") params.set("credibility", "code_verified");
+      if (nextTab === "official" || nextFirstParty) params.set("first_party_only", "true");
       if (!PUBLIC_SITE && nextTab === "bookmarked") params.set("bookmarked_only", "true");
-      if (nextFirstParty) params.set("first_party_only", "true");
       if (nextQ.trim()) params.set("q", nextQ.trim());
       if (nextEnt) params.set("entity", nextEnt);
 
@@ -621,7 +623,8 @@ export function RadarClient({
   const refreshing = fetchingNow || loadingEvents;
   const position = events.findIndex(event => event.id === selectedId);
   const preview = events[position];
-  const hasFilters = !!(category || firstPartyOnly || entity);
+  const activeFilterCount = Number(Boolean(category)) + Number(Boolean(firstPartyOnly)) + Number(Boolean(entity)) + Number(Boolean(unreadOnly)) + Number(Boolean(grouped));
+  const hasFilters = activeFilterCount > 0;
   const filtered = !!(query || hasFilters || hours !== (viewTab === "bookmarked" ? null : 48));
   const dateLabel = new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai", month: "long", day: "numeric", weekday: "short",
@@ -637,6 +640,8 @@ export function RadarClient({
     setQuery("");
     setEntity("");
     setCategory("");
+    setUnreadOnly(false);
+    setGrouped(false);
     setFiltersOpen(false);
     setFirstPartyOnly(false);
     setHours(nextHours);
@@ -701,42 +706,16 @@ export function RadarClient({
           </div>
         )}
         <div className="shrink-0 border-b border-line">
-          <nav aria-label="情报频道" className="flex min-w-0 items-center justify-between gap-2 border-b border-line px-4 sm:px-5">
+          <nav aria-label="情报频道" className="flex min-w-0 items-center gap-5 border-b border-line px-4 sm:px-5">
             {sections.map(([key, label]) => (
               <button type="button" key={key} onClick={() => switchTab(key)} aria-pressed={viewTab === key}
-                className="-mb-px inline-flex h-11 shrink-0 items-center gap-1 border-b-2 border-transparent px-0.5 text-[14px] font-medium text-ink-2 transition-colors hover:text-accent-fg aria-pressed:border-accent aria-pressed:font-bold aria-pressed:text-accent-fg">
-                {key === "bookmarked" && <Bookmark size={14} className="max-[359px]:hidden" />}{label}
+                className="-mb-px inline-flex h-10 shrink-0 items-center gap-1 border-b-2 border-transparent px-0.5 text-[13.5px] font-medium text-ink-2 transition-colors hover:text-accent-fg aria-pressed:border-accent aria-pressed:font-bold aria-pressed:text-accent-fg">
+                {key === "bookmarked" && <Bookmark size={13} className="max-[359px]:hidden" />}{label}
               </button>
             ))}
           </nav>
-          <div role="group" aria-label="分类快速定位" className="flex items-center gap-1.5 overflow-x-auto border-b border-line px-3 py-2 sm:px-4 [scrollbar-width:none]">
-            <button type="button" aria-pressed={category === ""} onClick={() => { setCategory(""); void reloadData({ category: "" }); }}
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line px-2.5 text-xs font-medium text-ink-2 aria-pressed:border-accent aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-white">
-              全部
-            </button>
-            {Object.entries(CATEGORY_LABELS)
-              .filter(([value]) => (catCounts[value] || 0) > 0 || value === category)
-              .sort((a, b) => (catCounts[b[0]] || 0) - (catCounts[a[0]] || 0))
-              .map(([value, label]) => (
-                <button type="button" key={value} aria-pressed={category === value}
-                  onClick={() => { const next = category === value ? "" : value; setCategory(next); void reloadData({ category: next }); }}
-                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line px-2.5 text-xs font-medium text-ink-2 hover:text-accent-fg aria-pressed:border-accent aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-white">
-                  {label}{catCounts[value] ? <span className="tabular-nums opacity-75">{catCounts[value]}</span> : null}
-                </button>
-              ))}
-              <button type="button" aria-pressed={unreadOnly} onClick={() => setUnreadOnly((v) => !v)} title="只显示未读情报"
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line px-2.5 text-xs font-medium text-ink-2 hover:text-accent-fg aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
-                <EyeOff size={12} />仅未读{unreadCount < baseEvents.length ? <span className="tabular-nums opacity-75">{unreadCount}</span> : null}
-              </button>
-              {viewTab !== "featured" && (
-                <button type="button" aria-pressed={grouped} onClick={() => setGrouped(!grouped)} title="按分类分组显示当前页"
-                  className="ml-auto inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-line px-2.5 text-xs font-medium text-ink-2 aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
-                  <Layers3 size={13} />分组
-                </button>
-              )}
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-1.5 bg-surface px-3 py-2.5 sm:px-4">
-            {viewTab === "featured" ? <span className="pl-1.5 text-xs font-medium text-ink-2">编辑精选 · {events.length} 条</span> : (
+          <div className="flex flex-wrap items-center justify-between gap-1.5 bg-surface px-3 py-2 sm:px-4">
+            {viewTab === "featured" ? <span className="pl-1.5 text-xs font-medium text-ink-2">配额均衡重点 · {events.length} 条</span> : (
               <div role="tablist" aria-label="情报排序" className="flex items-center gap-0.5 rounded-[10px] bg-subtle p-[3px] ring-1 ring-inset ring-line/80">
                 {ordering.map(([key, label, Icon], index) => (
                   <button key={key} type="button" id={`sort-${key}`} role="tab" aria-selected={sort === key}
@@ -752,14 +731,14 @@ export function RadarClient({
                       document.getElementById(`sort-${key}`)?.focus();
                       changeSort(key);
                     }}
-                    className="inline-flex min-h-8 items-center gap-1 rounded-[7px] px-2 text-[13px] font-medium text-ink-2 transition-colors hover:text-accent-fg aria-selected:bg-surface aria-selected:font-bold aria-selected:text-accent-fg aria-selected:shadow-sm min-[440px]:px-3 lg:px-2 xl:px-3">
-                    <Icon size={14} className="max-[380px]:hidden" />{label}
+                    className="inline-flex min-h-7 items-center gap-1 rounded-[7px] px-2 text-xs font-medium text-ink-2 transition-colors hover:text-accent-fg aria-selected:bg-surface aria-selected:font-bold aria-selected:text-accent-fg aria-selected:shadow-sm min-[440px]:px-2.5">
+                    <Icon size={13} className="max-[380px]:hidden" />{label}
                   </button>
                 ))}
               </div>
             )}
             <div className="flex shrink-0 items-center gap-1">
-              <label className="relative text-[13px] font-medium text-ink-2">
+              <label className="relative text-xs font-medium text-ink-2">
                 <select value={hours === null ? "all" : String(hours)} aria-label="时间范围"
                   className="h-8 appearance-none rounded-md bg-transparent pl-1.5 pr-5 hover:bg-subtle" onChange={e => {
                     const val = e.target.value === "all" ? null : Number(e.target.value);
@@ -773,9 +752,15 @@ export function RadarClient({
                 </select>
                 <ChevronDown size={13} className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2" />
               </label>
-              <button type="button" aria-expanded={filtersOpen} title="分类与来源筛选" aria-label="分类与来源筛选" onClick={() => setFiltersOpen(!filtersOpen)}
-                className={`inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium hover:bg-subtle aria-expanded:text-accent-fg ${hasFilters ? "bg-accent-soft text-accent-fg" : "text-ink-2"}`}>
-                <SlidersHorizontal size={15} /><span className="hidden min-[430px]:inline lg:hidden min-[1260px]:inline">筛选</span>
+              <button type="button" aria-expanded={filtersOpen} title="分类与阅读筛选" aria-label="分类与阅读筛选" onClick={() => setFiltersOpen(!filtersOpen)}
+                className={`inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-subtle aria-expanded:text-accent-fg ${hasFilters ? "bg-accent-soft text-accent-fg" : "text-ink-2"}`}>
+                <SlidersHorizontal size={14} />
+                <span>筛选</span>
+                {activeFilterCount > 0 && (
+                  <span className="rounded-full bg-accent px-1.5 py-0.2 font-mono-num text-[10px] font-bold text-white">
+                    {activeFilterCount}
+                  </span>
+                )}
               </button>
             </div>
           </div>
@@ -790,39 +775,91 @@ export function RadarClient({
                   if (query) { setQuery(""); void reloadData({q: ""}); }
                 }}
                 aria-label="筛选情报" placeholder="搜索标题、摘要、模型或公司"
-                className="h-10 w-full rounded-lg border border-line bg-subtle pl-9 pr-10 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none" />
-              <button type="button" aria-label={query ? "清空搜索" : "关闭搜索"} className="tool-button absolute right-0.5 top-0.5" onClick={() => {
+                className="h-9 w-full rounded-lg border border-line bg-subtle pl-9 pr-10 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface focus:outline-none" />
+              <button type="button" aria-label={query ? "清空搜索" : "关闭搜索"} className="tool-button absolute right-0.5 top-0" onClick={() => {
                 if (!query) setSearchOpen(false);
                 else { setQuery(""); void reloadData({ q: "" }); searchRef.current?.focus(); }
               }}><X size={15} /></button>
             </form>
           )}
           {filtersOpen && (
-            <div className="flex items-center gap-2 px-4 pb-3 sm:px-5">
-              <select aria-label="情报分类" value={category} className="h-9 flex-1 rounded-lg border border-line bg-surface px-2 text-[13px]" onChange={e => {
-                setCategory(e.target.value);
-                void reloadData({category: e.target.value});
-              }}>
-                <option value="">全部分类</option>
-                {Object.entries(CATEGORY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-              <button type="button" aria-pressed={firstPartyOnly} onClick={() => {
-                setFirstPartyOnly(!firstPartyOnly);
-                void reloadData({ firstPartyOnly: !firstPartyOnly });
-              }} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line px-2.5 text-[13px] font-medium text-ink-2 aria-pressed:border-accent/30 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
-                <BadgeCheck size={15} />仅看官方
-              </button>
-              <button type="button" className="h-9 px-1 text-[13px] font-medium text-accent-fg" onClick={clearFilters}>重置</button>
+            <div className="space-y-2.5 border-t border-line bg-subtle/45 px-4 py-3 sm:px-5">
+              <div className="flex flex-wrap gap-1.5">
+                <button type="button" aria-pressed={category === ""} onClick={() => { setCategory(""); void reloadData({ category: "" }); }}
+                  className="inline-flex h-7 items-center gap-1 rounded-full border border-line bg-surface px-2.5 text-xs font-medium text-ink-2 aria-pressed:border-accent aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-white">
+                  全部分类
+                </button>
+                {Object.entries(CATEGORY_LABELS)
+                  .filter(([value]) => (catCounts[value] || 0) > 0 || value === category)
+                  .sort((a, b) => (catCounts[b[0]] || 0) - (catCounts[a[0]] || 0))
+                  .map(([value, label]) => (
+                    <button type="button" key={value} aria-pressed={category === value}
+                      onClick={() => { const next = category === value ? "" : value; setCategory(next); void reloadData({ category: next }); }}
+                      className="inline-flex h-7 items-center gap-1 rounded-full border border-line bg-surface px-2.5 text-xs font-medium text-ink-2 hover:text-accent-fg aria-pressed:border-accent aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-white">
+                      {label}{catCounts[value] ? <span className="tabular-nums opacity-75">{catCounts[value]}</span> : null}
+                    </button>
+                  ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
+                <button type="button" aria-pressed={unreadOnly} onClick={() => setUnreadOnly((v) => !v)}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 font-medium text-ink-2 aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
+                  <EyeOff size={12} />仅看未读{unreadCount < baseEvents.length ? ` (${unreadCount})` : ""}
+                </button>
+                {viewTab !== "featured" && (
+                  <button type="button" aria-pressed={grouped} onClick={() => setGrouped(!grouped)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 font-medium text-ink-2 aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
+                    <Layers3 size={12} />按分类分组
+                  </button>
+                )}
+                {viewTab !== "official" && (
+                  <button type="button" aria-pressed={firstPartyOnly} onClick={() => {
+                    setFirstPartyOnly(!firstPartyOnly);
+                    void reloadData({ firstPartyOnly: !firstPartyOnly });
+                  }} className="inline-flex h-7 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 font-medium text-ink-2 aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
+                    <BadgeCheck size={12} />仅官方确认
+                  </button>
+                )}
+                {hasFilters && (
+                  <button type="button" className="ml-auto font-medium text-accent-fg hover:underline" onClick={clearFilters}>
+                    重置全部
+                  </button>
+                )}
+              </div>
             </div>
           )}
-          {(entity || (hasFilters && !filtersOpen)) && (
-            <div className="flex flex-wrap items-center gap-2 px-4 pb-2.5 text-xs sm:px-5">
-              {entity && <button type="button" aria-label={`取消主题筛选 ${entity}`} onClick={() => applyEntity(entity)} className="inline-flex items-center gap-1 rounded-md bg-accent-soft px-2 py-1 text-accent-fg">
-                #{entity}<X size={13} />
-              </button>}
-              {!filtersOpen && category && <span>{CATEGORY_LABELS[category]}</span>}
-              {!filtersOpen && firstPartyOnly && <span>仅看官方</span>}
-              {!filtersOpen && <button type="button" onClick={clearFilters} className="ml-auto py-1 text-accent-fg">重置筛选</button>}
+          {hasFilters && !filtersOpen && (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-line/60 px-4 py-1.5 text-xs sm:px-5">
+              {entity && (
+                <button type="button" aria-label={`取消主题筛选 ${entity}`} onClick={() => applyEntity(entity)}
+                  className="inline-flex items-center gap-1 rounded-md bg-accent-soft px-2 py-0.5 font-medium text-accent-fg">
+                  #{entity}<X size={12} />
+                </button>
+              )}
+              {category && (
+                <button type="button" onClick={() => { setCategory(""); void reloadData({ category: "" }); }}
+                  className="inline-flex items-center gap-1 rounded-md bg-accent-soft px-2 py-0.5 font-medium text-accent-fg">
+                  {CATEGORY_LABELS[category]}<X size={12} />
+                </button>
+              )}
+              {firstPartyOnly && (
+                <button type="button" onClick={() => { setFirstPartyOnly(false); void reloadData({ firstPartyOnly: false }); }}
+                  className="inline-flex items-center gap-1 rounded-md bg-accent-soft px-2 py-0.5 font-medium text-accent-fg">
+                  仅官方<X size={12} />
+                </button>
+              )}
+              {unreadOnly && (
+                <button type="button" onClick={() => setUnreadOnly(false)}
+                  className="inline-flex items-center gap-1 rounded-md bg-accent-soft px-2 py-0.5 font-medium text-accent-fg">
+                  仅未读<X size={12} />
+                </button>
+              )}
+              {grouped && (
+                <button type="button" onClick={() => setGrouped(false)}
+                  className="inline-flex items-center gap-1 rounded-md bg-accent-soft px-2 py-0.5 font-medium text-accent-fg">
+                  已分组<X size={12} />
+                </button>
+              )}
+              <button type="button" onClick={clearFilters} className="ml-auto text-ink-3 hover:text-accent-fg">清空</button>
             </div>
           )}
         </div>

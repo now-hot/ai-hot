@@ -250,12 +250,12 @@ export function IntradayBriefPanel({
 
   return (
     <div className="space-y-6 pt-3">
-      {/* Multi-Round Bar & Funnel Stats */}
-      <div className="rounded-xl border border-line bg-subtle/65 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Clean Single-Box Round & Lens Toolbar */}
+      <div className="rounded-xl border border-line bg-subtle/55 p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 max-md:w-full">
             <div role="group" aria-label="日报更新轮次"
-              className="section-tabs max-w-full max-md:grid max-md:w-full max-md:grid-cols-2 max-md:[&>button]:min-w-0 max-md:[&>button]:flex-col max-md:[&>button]:gap-0 max-md:[&>button]:px-1 max-md:[&>button]:py-1.5 max-md:[&_span]:text-xs">
+              className="section-tabs max-w-full max-md:grid max-md:w-full max-md:grid-cols-2 max-md:[&>button]:min-w-0 max-md:[&>button]:px-1.5 max-md:[&>button]:py-1.5 max-md:[&_span]:text-xs">
               <button
                 type="button"
                 aria-pressed={slot === "live"}
@@ -288,7 +288,7 @@ export function IntradayBriefPanel({
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <div role="group" aria-label="简报档案视角" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
               {BRIEF_PROFILES.map((opt) => (
                 <button
@@ -301,14 +301,39 @@ export function IntradayBriefPanel({
                     profile === opt.id ? "bg-accent text-white" : "text-ink-3 hover:text-ink"
                   }`}
                 >
-                  {opt.label}
+                  {opt.label.replace(/版$/, "")}
                 </button>
               ))}
             </div>
-            <span className="inline-flex items-center gap-1 text-ink-3">
-              <Clock size={13} />
-              {brief.next_round_label}
-            </span>
+            {(hasSeenRecord || brief.has_baseline_round) && (
+              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 font-medium text-ink">
+                <input
+                  type="checkbox"
+                  checked={onlyNew}
+                  onChange={(e) => setOnlyNew(e.target.checked)}
+                  className="accent-accent"
+                />
+                只看新增 ({unreadCount})
+              </label>
+            )}
+            <button
+              type="button"
+              onClick={() => void copyQuickBulletin()}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
+              title="复制纯文本速览，可直接粘贴到飞书/微信群"
+            >
+              {copiedSummary ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+              {copiedSummary ? "已复制" : "复制速览"}
+            </button>
+            <button
+              type="button"
+              onClick={markCurrentRead}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2 font-medium text-ink-3 transition hover:border-accent hover:text-accent-fg"
+              title="标记当前已读，下次可直接只看新增"
+            >
+              <CheckCheck size={13} />
+              <span className="hidden xl:inline">标已读</span>
+            </button>
             <button
               type="button"
               disabled={loading}
@@ -320,60 +345,7 @@ export function IntradayBriefPanel({
             </button>
           </div>
         </div>
-
         {error && <p role="alert" className="mt-2 text-sm text-ink-2">{error}</p>}
-
-        {/* Funnel Telemetry & Diff Controls */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs text-ink-2">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
-            <span>
-              阅读线索 <strong className="text-ink">{brief.stats.clues_scanned}</strong> 条
-            </span>
-            <span>
-              精选保留 <strong className="text-ink">{brief.stats.retained_count}</strong> 条
-            </span>
-            <span>
-              头条 <strong className="text-accent-fg">{brief.stats.headline_count}</strong> 条
-            </span>
-            <span>
-              行业主线 <strong className="text-accent-fg">{brief.stats.storyline_count}</strong> 条
-            </span>
-            <span>
-              分类速查 <strong className="text-ink">{brief.stats.quick_scan_count}</strong> 条
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {(hasSeenRecord || brief.has_baseline_round) && (
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink">
-                <input
-                  type="checkbox"
-                  checked={onlyNew}
-                  onChange={(e) => setOnlyNew(e.target.checked)}
-                  className="accent-accent"
-                />
-                只看{hasSeenRecord ? "上次阅读后新增" : "较上轮新增"} ({unreadCount})
-              </label>
-            )}
-            <button
-              type="button"
-              onClick={() => void copyQuickBulletin()}
-              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
-              title="复制纯文本速览，可直接粘贴到飞书/微信群"
-            >
-              {copiedSummary ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
-              {copiedSummary ? "已复制速览" : "复制速览"}
-            </button>
-            <button
-              type="button"
-              onClick={markCurrentRead}
-              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink-2 transition hover:border-accent hover:text-accent-fg"
-            >
-              <CheckCheck size={13} />
-              标记当前已读
-            </button>
-          </div>
-        </div>
       </div>
 
       {/* LAYER 1: 今日头条 (Headlines) */}
@@ -411,7 +383,7 @@ export function IntradayBriefPanel({
                         {cred.label}
                       </span>
                       <span className="text-ink-3">{item.category_label}</span>
-                      <span className="ml-auto text-ink-3">{formatRelativeTime(item.published_at)}</span>
+                      <span suppressHydrationWarning className="ml-auto text-ink-3">{formatRelativeTime(item.published_at)}</span>
                     </div>
 
                     <h3 className="mt-2.5 text-[17px] font-bold leading-snug text-ink sm:text-[19px]">
@@ -437,19 +409,14 @@ export function IntradayBriefPanel({
                       </div>
                     )}
 
-                    <dl className="mt-3 space-y-1 rounded-lg bg-subtle/80 p-3 text-xs leading-5 text-ink-2">
-                      <div>
-                        <dt className="inline font-semibold text-ink">入选理由：</dt>
-                        <dd className="inline">{item.selection_reason}（{item.source_count} 个独立信源）</dd>
-                      </div>
-                      <div>
-                        <dt className="inline font-semibold text-ink">受影响人群：</dt>
-                        <dd className="inline inline-flex items-center gap-1">
-                          <Users size={11} className="text-ink-3" />
-                          {item.affected_audience}
-                        </dd>
-                      </div>
-                    </dl>
+                    <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-3">
+                      <span>{item.selection_reason}（{item.source_count} 个信源）</span>
+                      <span>·</span>
+                      <span className="inline-flex items-center gap-1">
+                        <Users size={11} />
+                        {item.affected_audience}
+                      </span>
+                    </p>
 
                     {profile === "creator" && item.profile_view?.topic_hook && (
                       <div className="mt-2.5 space-y-1 rounded-lg border border-accent/25 bg-accent-soft/45 p-3 text-xs leading-5 text-ink-2">
