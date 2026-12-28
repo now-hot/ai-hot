@@ -613,13 +613,14 @@ def test_media_fallback_preferred_mode_and_protected_account_skip(db_session, mo
 
     _mock(monkeypatch, handler)
     first = asyncio.run(ec.fetch_x_fxtwitter_accounts(db_session, [ms, priv]))
-    # Protected account is quietly quarantined for 24h without counting as an upstream failure
+    # Protected account is quietly quarantined for 24h without counting as an upstream failure;
+    # `/media` rescues the current cycle & caches rest_id without locking preferred_mode to media-only!
     assert first == {"accounts_polled": 2, "new_posts": 1, "failed": 0}
-    assert ms.connector_state_json["fx"]["preferred_mode"] == "media"
+    assert ms.connector_state_json["fx"].get("preferred_mode") is None
     assert ms.connector_state_json["fx"]["rest_id"] == "88522090"
     assert priv.connector_state_json["fx"]["account_state"] == "protected"
 
-    # Subsequent cycle hits /media directly in 1 request and skips protected account
+    # Subsequent cycle probes id:88522090/statuses first (so pure-text tweets are never missed) and falls back to /media
     calls.clear()
     past = utc_now() - timedelta(minutes=12)
     ms.last_fetched_at = past
@@ -628,8 +629,8 @@ def test_media_fallback_preferred_mode_and_protected_account_skip(db_session, mo
 
     second = asyncio.run(ec.fetch_x_fxtwitter_accounts(db_session, [ms, priv]))
     assert second == {"accounts_polled": 1, "new_posts": 0, "failed": 0}
-    assert len(calls) == 1
-    assert "/2/profile/id:88522090/media" in calls[0]
+    assert any("/2/profile/id:88522090/statuses" in c for c in calls)
+    assert any("/2/profile/id:88522090/media" in c for c in calls)
 
 
 def test_live_post_metric_refresh_monotonic_guard_and_deleted_retirement(db_session, monkeypatch):

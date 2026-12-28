@@ -1476,7 +1476,9 @@ async def fetch_x_fxtwitter_accounts(
                                     recent_events=recent_events,
                                 )
 
-            pref_to_save = used_mode if used_mode in ("with_replies", "media") else None
+            # Only persist `with_replies` as preferred_mode (it includes pure-text tweets).
+            # `/media` is a single-cycle rescue fallback only so pure-text posts (e.g. Tibo teasers) are never skipped on future polls.
+            pref_to_save = "with_replies" if used_mode == "with_replies" else None
             mode_ts_to_save = (
                 (mode_set_at or now)
                 if (pref_to_save and used_mode == preferred_mode and mode_set_at is not None)

@@ -62,12 +62,20 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           bsky_actor="anthropic.com", rss_url="https://claude.com/changelog/rss.xml", github_repo="anthropics/claude-code", entities=["Anthropic", "Claude", "Claude Code"], priority=100, is_official=True),
     _acct("claudeai", "Claude", "company", "Anthropic", ["Claude", "Claude Code"], "Claude 官方产品与编程助手更新",
           entities=["Anthropic", "Claude", "Claude Code"], priority=96, is_official=True),
+    _acct("ClaudeDevs", "Claude Developers", "company", "Anthropic", ["Claude API", "Claude Code", "MCP"], "Anthropic 官方开发者平台、Artifacts、MCP 与 Claude Code 更新",
+          entities=["Anthropic", "Claude", "Claude Code", "MCP"], priority=96, is_official=True),
     _acct("GoogleDeepMind", "Google DeepMind", "company", "Google DeepMind", ["Gemini", "Research"], "Google DeepMind 前沿模型与科学智能研究",
           rss_url="https://deepmind.google/blog/rss.xml", entities=["Google", "DeepMind", "Gemini"], priority=99, is_official=True),
     _acct("GoogleAI", "Google AI", "company", "Google", ["Gemini", "AI Studio"], "Google AI 产品、API 与生态动态",
           rss_url="https://blog.google/technology/ai/rss/", entities=["Google", "Gemini"], priority=96, is_official=True),
     _acct("GeminiApp", "Google Gemini", "company", "Google", ["Gemini", "Multimodal"], "Gemini 应用与多模态进展",
           rss_url="https://blog.google/products-and-platforms/products/gemini/rss/", entities=["Google", "Gemini"], priority=94, is_official=True),
+    _acct("GoogleAIStudio", "Google AI Studio", "company", "Google", ["AI Studio", "Gemini API", "Developer"], "Google AI Studio 实验模型上架、免费额度与开发者 API 首发更新",
+          entities=["Google", "Gemini"], priority=95, is_official=True),
+    _acct("GoogleLabs", "Google Labs", "company", "Google", ["Google Labs", "NotebookLM", "Agents"], "Google 官方 AI 创新实验室与最新实验工具首发",
+          entities=["Google", "Gemini"], priority=92, is_official=True),
+    _acct("antigravity", "Google Antigravity", "company", "Google DeepMind", ["Coding Agent", "IDE", "DeepMind"], "Google DeepMind 旗下 Agent 优先软件开发平台官方动态",
+          entities=["Google", "DeepMind", "Gemini"], priority=95, is_official=True),
     _acct("xai", "xAI", "company", "xAI", ["Grok", "Compute"], "xAI 与 Grok 官方发布",
           x_handle="grok", entities=["xAI", "Grok"], priority=96, is_official=True),
     _acct("AIatMeta", "Meta AI", "company", "Meta", ["Llama", "Open-Weight"], "Meta AI 与 Llama 开源模型官方动态",
@@ -118,6 +126,10 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           rss_url="https://blogs.microsoft.com/ai/feed/", entities=["Microsoft"], priority=90, is_official=True),
     _acct("CloudflareDev", "Cloudflare Developers", "company", "Cloudflare", ["Workers AI", "MCP", "Edge"], "Cloudflare Workers AI 与边缘 Agent 基础设施",
           rss_url="https://blog.cloudflare.com/tag/ai/rss/", entities=["Cloudflare"], priority=87, is_official=True),
+    _acct("thinkymachines", "Thinking Machines", "company", "Thinking Machines", ["Frontier Lab", "Tinker API"], "Mira Murati 创立的前沿 AI 实验室官方发布",
+          priority=94, is_official=True),
+    _acct("cognition", "Cognition (Devin)", "company", "Cognition", ["Devin", "Coding Agent"], "首个自主 AI 软件工程师 Devin 研发团队官方动态",
+          priority=92, is_official=True),
 
     # === 2. 创始人及核心高管 (founder) ===
     _acct("sama", "Sam Altman", "founder", "OpenAI", ["OpenAI", "GPT", "Strategy"], "OpenAI CEO，模型发布预告与战略思考",
@@ -160,6 +172,20 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           entities=["Microsoft"], priority=91),
     _acct("jackclarkSF", "Jack Clark", "founder", "Anthropic", ["Policy", "Import AI", "Anthropic"], "Anthropic 联合创始人，Import AI 深度周报作者",
           rss_url="https://importai.substack.com/feed", entities=["Anthropic"], priority=91),
+    _acct("miramurati", "Mira Murati", "founder", "Thinking Machines", ["Frontier Lab", "Product"], "Thinking Machines Lab 创始人、前 OpenAI CTO",
+          priority=95),
+    _acct("alexandr_wang", "Alexandr Wang", "founder", "Meta", ["Meta AI", "Superintelligence", "Data"], "Meta 首席 AI 官 (CAIO) 兼超智能实验室创始人、Scale AI 创始人",
+          entities=["Meta"], priority=95),
+    _acct("joshwoodward", "Josh Woodward", "founder", "Google", ["Google Labs", "Gemini App", "NotebookLM"], "Google Labs、Gemini App 与 Google AI Studio 副总裁，高频发布新品演示",
+          entities=["Google", "Gemini"], priority=95),
+    _acct("koraykv", "Koray Kavukcuoglu", "founder", "Google DeepMind", ["Gemini", "Architecture", "DeepMind"], "Google 首席 AI 架构师兼 Google DeepMind 高级副总裁",
+          entities=["Google", "DeepMind", "Gemini"], priority=93),
+    _acct("_mohansolo", "Varun Mohan", "founder", "Google DeepMind", ["Antigravity", "Coding Agent", "DeepMind"], "Google DeepMind Antigravity 核心负责人（前 Windsurf CEO）",
+          entities=["Google", "DeepMind", "Gemini"], priority=94),
+    _acct("ScottWu46", "Scott Wu", "founder", "Cognition", ["Devin", "Coding Agent"], "Cognition 联合创始人兼 CEO，Devin 自主编程 Agent 负责人",
+          priority=90),
+    _acct("AndrewYNg", "Andrew Ng (吴恩达)", "founder", "DeepLearning.AI", ["Agentic Workflow", "Education", "AI Fund"], "DeepLearning.AI 与 AI Fund 创始人、斯坦福教授",
+          priority=92),
 
     # === 3. AI 研究人员 (researcher) ===
     _acct("karpathy", "Andrej Karpathy", "researcher", "Eureka Labs", ["LLM", "Education", "AI Coding"], "前 OpenAI 联合创始人、Tesla AI 总监，LLM 与 Vibe Coding 风向标",
@@ -200,6 +226,28 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           entities=["Qwen", "Alibaba"], priority=94),
     _acct("BinyuanHui", "Binyuan Hui", "researcher", "Alibaba Qwen", ["Qwen Coder", "AI Coding"], "Qwen-Coder 代码大模型核心研究者",
           x_handle="huybery", entities=["Qwen", "Alibaba"], priority=90),
+    _acct("thsottiaux", "Tibo (Thibault Sottiaux)", "researcher", "OpenAI", ["Codex", "ChatGPT", "OpenAI"], "OpenAI Codex 与 ChatGPT 核心工程负责人，高频发布新模型与算力集群实时预告",
+          entities=["OpenAI", "GPT", "Codex"], priority=97),
+    _acct("markchen90", "Mark Chen", "researcher", "OpenAI", ["OpenAI", "Frontier Models", "Reasoning"], "OpenAI 首席研究官 (CRO)，主导新一代旗舰推理与多模态研发",
+          entities=["OpenAI", "GPT"], priority=95),
+    _acct("lilianweng", "Lilian Weng (翁荔)", "researcher", "OpenAI", ["OpenAI", "Safety", "Agent"], "OpenAI 核心研究成员、知名技术博客 Lil'Log 作者",
+          rss_url="https://lilianweng.github.io/index.xml", entities=["OpenAI"], priority=93),
+    _acct("BorisMPower", "Boris Power", "researcher", "OpenAI", ["Applied Research", "Enterprise Agent"], "OpenAI 应用研究负责人",
+          entities=["OpenAI"], priority=90),
+    _acct("tulseedoshi", "Tulsee Doshi", "researcher", "Google DeepMind", ["Gemini", "Model Product"], "Google DeepMind Gemini 模型产品高级总监",
+          entities=["Google", "DeepMind", "Gemini"], priority=91),
+    _acct("denny_zhou", "Denny Zhou (周登勇)", "researcher", "Meta TBD Lab", ["Reasoning", "Chain-of-Thought"], "Meta TBD Lab 核心研究员（前 Google DeepMind 推理团队创始人）",
+          entities=["Meta"], priority=91),
+    _acct("soumithchintala", "Soumith Chintala", "researcher", "Thinking Machines", ["PyTorch", "OpenSource", "Systems"], "Thinking Machines 核心成员、PyTorch 联合创始人",
+          priority=93),
+    _acct("cHHillee", "Horace He", "researcher", "Thinking Machines", ["GPU Kernels", "Inference", "PyTorch"], "Thinking Machines 研究员（前 PyTorch 性能与编译优化核心作者）",
+          priority=90),
+    _acct("fchollet", "François Chollet", "researcher", "ARC Prize / Ndea", ["ARC-AGI", "Keras", "Reasoning"], "Keras 与 ARC-AGI 基准创建者、Ndea 联合创始人",
+          priority=93),
+    _acct("_akhaliq", "AK", "researcher", "Hugging Face", ["Papers", "Open-Weight", "Demos"], "Hugging Face / Gradio ML 负责人，全网最快前沿论文与开源模型雷达",
+          entities=["Hugging Face"], priority=94),
+    _acct("scaling01", "Scaling01", "researcher", "Epoch AI", ["Benchmarks", "LisanBench", "Evals"], "Epoch AI 研究员，高频发布新模型第一手独立盲测与跑分",
+          priority=91),
 
     # === 4. 独立开发者及开源作者 (developer) ===
     _acct("simonw", "Simon Willison", "developer", "Datasette", ["LLM Tools", "AI Coding", "Eval"], "Django 联合创始人，全球最活跃的 LLM 工具一手实测与工程拆解者",
@@ -226,6 +274,34 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           priority=87),
     _acct("bcherny", "Boris Cherny", "developer", "Anthropic", ["Claude Code", "AI Coding"], "Claude Code 核心创建者与工程负责人",
           entities=["Anthropic", "Claude", "Claude Code"], priority=94),
+    _acct("addyosmani", "Addy Osmani", "developer", "Anthropic", ["Claude Code", "Agent Engineering", "DX"], "Anthropic Claude Code 核心成员（前 Google Chrome 工程总监），高频输出 Agent 工程方法论",
+          entities=["Anthropic", "Claude", "Claude Code"], priority=95),
+    _acct("dsp_", "David Soria Parra", "developer", "Anthropic", ["MCP", "Claude", "Tool Use"], "Anthropic 技术成员、MCP 模型上下文协议联合创建者",
+          entities=["Anthropic", "MCP"], priority=90),
+    _acct("romainhuet", "Romain Huet", "developer", "OpenAI", ["OpenAI API", "Agents SDK", "Demos"], "OpenAI 开发者体验负责人 (Head of DX)，每次 API 与工具更新均第一时间发实操演示",
+          entities=["OpenAI", "GPT", "Codex"], priority=95),
+    _acct("trq212", "Thariq", "developer", "OpenAI", ["AI Coding", "Prompting", "Agents"], "OpenAI 工程师（前 Anthropic Claude Code 核心开发），高频分享防垃圾代码提示词与实战",
+          entities=["OpenAI", "Claude Code"], priority=95),
+    _acct("_catwu", "Cat Wu", "developer", "OpenAI", ["AI Product", "Coding Agent"], "OpenAI 核心产品负责人（前 Anthropic Claude Code 产品经理）",
+          entities=["OpenAI", "Claude Code"], priority=93),
+    _acct("nickaturley", "Nick Turley", "developer", "OpenAI", ["ChatGPT", "Product Rollout"], "OpenAI ChatGPT 产品负责人，实时播报新功能上线动态",
+          entities=["OpenAI", "GPT"], priority=93),
+    _acct("embirico", "Alexander Embiricos", "developer", "OpenAI", ["Codex", "Coding Agent"], "OpenAI Codex 核心产品负责人",
+          entities=["OpenAI", "Codex"], priority=93),
+    _acct("stevenheidel", "Steven Heidel", "developer", "OpenAI", ["OpenAI API", "SDK"], "OpenAI API 平台技术负责人",
+          entities=["OpenAI"], priority=91),
+    _acct("DynamicWebPaige", "Paige Bailey", "developer", "Google DeepMind", ["Gemini API", "DevRel", "Code Demos"], "Google DeepMind AI 开发者关系工程负责人，日更代码示例与工具实测",
+          entities=["Google", "DeepMind", "Gemini"], priority=92),
+    _acct("rakyll", "Jaana Dogan", "developer", "Google", ["Distributed Systems", "Coding Agents"], "Google 首席工程师，高频分享大模型系统与 AI 编程工程实践复盘",
+          entities=["Google", "Gemini"], priority=91),
+    _acct("theo", "Theo - t3.gg", "developer", "t3.chat", ["AI Coding", "Benchmarks", "Web Dev"], "t3.chat CEO，高频发布新模型编程实战横评与开发者工具观察",
+          priority=92),
+    _acct("mitsuhiko", "Armin Ronacher", "developer", "Flask / Rye", ["Agent Coding", "Python", "Engineering"], "Flask 与 Jinja 作者，深度剖析 AI 编程工作流与工程边界",
+          rss_url="https://lucumr.pocoo.org/feed.atom", priority=90),
+    _acct("yetone", "yetone", "developer", "avante.nvim / Alma", ["OpenSource", "AI Client", "AI Coding"], "avante.nvim、openai-translator 与 Alma 开源作者",
+          github_repo="yetone/avante.nvim", priority=90),
+    _acct("HiTw93", "Tw93", "developer", "Pake / MiaoYan", ["OpenSource", "Mac Tools", "AI Workflow"], "Pake 与妙言开源作者，高频分享一线 AI 编程工具链实践",
+          priority=89),
 
     # === 5. AI 资讯与测评博主 (blogger) ===
     _acct("emollick", "Ethan Mollick", "blogger", "Wharton", ["Enterprise AI", "Agent", "Productivity"], "沃顿商学院教授，One Useful Thing 作者，新模型深度应用场景首测",
@@ -248,6 +324,10 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           rss_url="https://tldr.tech/api/rss/ai", priority=87),
     _acct("Scobleizer", "Robert Scoble", "blogger", "Tech Scout", ["X Lists", "Startups", "AI Demos"], "硅谷高活跃度 AI 产品与发布会追踪观察者",
           priority=83),
+    _acct("testingcatalog", "TestingCatalog", "blogger", "TestingCatalog", ["Feature Leaks", "ChatGPT", "Gemini", "Claude"], "第一时间挖掘并实测 ChatGPT、Claude、Gemini 前端灰度与未官宣新功能",
+          priority=92),
+    _acct("rowancheung", "Rowan Cheung", "blogger", "The Rundown AI", ["Breaking AI", "Product Demos"], "The Rundown AI 创始人，高频汇总全球 AI 新品发布与一手演示",
+          priority=90),
 
     # === 6. 投资人与行业分析师 (investor) ===
     _acct("eladgil", "Elad Gil", "investor", "Gil Capital", ["AI Market", "Funding", "Infra"], "硅谷顶级 AI 独立投资人（早期投资 Perplexity、Character、Harvey 等）",
@@ -278,6 +358,10 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           x_handle="", priority=90),
     _acct("sspai_com", "少数派 AI", "cn_creator", "少数派", ["Workflow", "Review", "Tools"], "面向效率工具用户的深度 AI 实测与工作流指南",
           rss_url="https://sspai.com/feed", priority=85),
+    _acct("Gorden_Sun", "Gorden Sun", "cn_creator", "AI 资讯日报", ["Daily AI", "Curation", "Insights"], "连续日更 3 年的高纯度中文 AI 资讯主理人，专注精选海外一手动态",
+          priority=93),
+    _acct("xiaohu", "小互 (xiaohu.ai)", "cn_creator", "xiaohu.ai", ["AI News", "Product Demos", "Overseas AI"], "中文区高活跃度海外 AI 新品首发播报与实测博主",
+          priority=93),
 ]
 
 
@@ -321,13 +405,32 @@ def seed_monitored_accounts(db: Session) -> int:
             if not acct.entity_aliases and spec.get("entity_aliases"):
                 acct.entity_aliases = spec["entity_aliases"]
                 updated = True
-            # Unlock accounts previously trapped in long 404/500 backoffs before schema_ver=2 multi-stage fallback
+            if not acct.bio and spec.get("bio"):
+                acct.bio = spec["bio"]
+                updated = True
+            if not acct.domain_tags and spec.get("domain_tags"):
+                acct.domain_tags = spec["domain_tags"]
+                updated = True
+            if acct.priority <= 75 and spec["priority"] > acct.priority:
+                acct.priority = spec["priority"]
+                acct.poll_interval_minutes = spec["poll_interval_minutes"]
+                if acct.display_name.lower() in (acct.handle.lower(), "tibo") and spec.get("display_name"):
+                    acct.display_name = spec["display_name"]
+                updated = True
+            # Unlock accounts previously trapped in long 404/500 backoffs or pinned to media-only mode
             if isinstance(acct.connector_state_json, dict) and isinstance(acct.connector_state_json.get("fx"), dict):
                 fx_sub = dict(acct.connector_state_json["fx"])
+                changed_fx = False
                 if fx_sub.get("schema_ver") != 2:
                     fx_sub.pop("backoff_until", None)
                     fx_sub.pop("fail_streak", None)
                     fx_sub["schema_ver"] = 2
+                    changed_fx = True
+                if fx_sub.get("preferred_mode") == "media":
+                    fx_sub.pop("preferred_mode", None)
+                    fx_sub.pop("mode_set_at", None)
+                    changed_fx = True
+                if changed_fx:
                     next_state = dict(acct.connector_state_json)
                     next_state["fx"] = fx_sub
                     acct.connector_state_json = next_state
