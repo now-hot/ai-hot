@@ -10,6 +10,7 @@ import { WritingPreview } from "@/components/WritingPreview";
 import { briefMaterial, personalIssue, readIssue, sources, storyText, storyTitle, type Story } from "@/app/digest/issue";
 import s from "@/app/digest/digest.module.css";
 import { ADMIN_BASE, apiFetch, PUBLIC_SITE } from "@/lib/api";
+import { saveStudioBriefSnapshot } from "@/lib/eventDraftBundle";
 import { fetchJsonCached, prefetchJson } from "@/lib/clientCache";
 import type { DailyEdition, DigestRecord, EventCard, IntradayBriefResponse, WeeklyBriefResponse } from "@/lib/types";
 
@@ -328,10 +329,12 @@ export function DigestClient({
     if (!activeDigest || !selected.length) return;
     const material = briefMaterial(selected, activeDigest.title, window.location.origin);
     try {
-      const key = crypto.randomUUID();
-      sessionStorage.setItem("aihot.studio.brief.v1." + key,
-        JSON.stringify({ ...material, createdAt: Date.now(), admin: Boolean(ADMIN_BASE) }));
-      push("/studio?brief=" + key);
+      const key = saveStudioBriefSnapshot({
+        ...material,
+        sourceLabel: "简报原文",
+        admin: Boolean(ADMIN_BASE),
+      });
+      push("/studio?brief=" + encodeURIComponent(key));
     } catch {
       setNotice({ type: "err", text: "此标签页无法暂存素材，请先复制正文，再到发帖工坊粘贴。" });
     }

@@ -104,10 +104,14 @@ def list_content_skills(
     # Old installations have blank sample fields. Supply catalog previews without
     # persisting anything over an administrator's saved writing preferences.
     examples = {spec["slug"]: spec["example_output"] for spec in BUILTIN_CONTENT_SKILLS}
+    rows_by_id = {row.id: row for row in rows}
     results = [ContentSkillOut.model_validate(row) for row in rows]
     for skill in results:
         if skill.is_builtin and not skill.example_output:
             skill.example_output = examples.get(skill.slug, "")
+        raw_row = rows_by_id.get(skill.id)
+        if raw_row is not None:
+            skill.editorial_guide = default_editor(raw_row)
     return results
 
 

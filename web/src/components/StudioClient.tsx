@@ -39,11 +39,15 @@ import {
   Save,
   Search,
   SlidersHorizontal,
+  Eye,
+  Heart,
+  LoaderCircle,
   Sparkles,
   Trash2,
   Upload,
   Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import { StudioDelivery } from "@/components/StudioDelivery";
 import { StudioVoice } from "@/components/StudioVoice";
@@ -54,12 +58,27 @@ import { SkillLibrary, recommendSkills, type SkillPreferences } from "@/componen
 import { downloadWritingSkill, importPersonalSkill, personalSkill, PERSONAL_SKILLS, readPersonalSkills, SKILL_PREFS } from "@/lib/personalSkills";
 import { WritingPreview } from "@/components/WritingPreview";
 import { ArticlePreview, articleBlocks, articleBody, articleText } from "@/components/ArticlePreview";
-import { XPostPreview, readParts } from "@/components/XPostPreview";
+import { XPostPreview, X_LIMIT, readParts, xPosts } from "@/components/XPostPreview";
 import { StudioArrangement } from "@/components/StudioArrangement";
 import { MAX_IMAGES, imageStore, mediaKey, placements, restoreImages, type ImagePlacement, type StudioImage } from "@/lib/studioMedia";
-import { apiFetch, CATEGORY_LABELS, CREDIBILITY_META, PUBLIC_SITE } from "@/lib/api";
-import { consumeStudioBundle, getOpinionQuoteKey, readLocalEventNote } from "@/lib/eventDraftBundle";
-import type { AiSettings, ContentSkill, EventCard, EventDetail, GeneratedPost, OpinionQuote } from "@/lib/types";
+import { apiFetch, CATEGORY_LABELS, CREDIBILITY_META, formatCompactNumber, PUBLIC_SITE } from "@/lib/api";
+import {
+  consumeStudioBundle,
+  getOpinionQuoteKey,
+  readLocalEventNote,
+  readStudioBriefSnapshot,
+  type StudioBriefGeneratedDraft,
+} from "@/lib/eventDraftBundle";
+import type {
+  AiSettings,
+  ContentSkill,
+  EventCard,
+  EventDetail,
+  ExpressPostItem,
+  ExpressResponse,
+  GeneratedPost,
+  OpinionQuote,
+} from "@/lib/types";
 
 const SocialIllustration = dynamic(() => import("@/components/SocialIllustration"), { ssr: false });
 
@@ -286,6 +305,20 @@ export function StudioClient({
   const [skills, setSkills] = useState<ContentSkill[]>(initialSkills);
   const [showLibrary, setShowLibrary] = useState(openLibrary);
   const [sourceView, setSourceView] = useState<"list" | "detail" | null>(null);
+  const [sourceTab, setSourceTab] = useState<"events" | "express">("events");
+  const [expressItems, setExpressItems] = useState<ExpressPostItem[]>([]);
+  const [expressLoaded, setExpressLoaded] = useState(false);
+  const [loadingExpress, setLoadingExpress] = useState(false);
+  const [expressFilter, setExpressFilter] = useState("");
+  const [selectedExpressIds, setSelectedExpressIds] = useState<string[]>([]);
+  const [readingExpressId, setReadingExpressId] = useState("");
+  const [briefRelatedEventIds, setBriefRelatedEventIds] = useState<string[]>([]);
+  const pendingImportedDraftRef = useRef<{
+    draft: StudioBriefGeneratedDraft;
+    sourceUrls: string[];
+    relatedEventIds: string[];
+    compareText: string;
+  } | null>(null);
   const sourceDialog = useRef<HTMLDialogElement>(null);
   const [deliveryOpen, setDeliveryOpen] = useState(false);
   const [materialUrls, setMaterialUrls] = useState<string[]>([]);
@@ -629,17 +662,120 @@ export function StudioClient({
   }
 
   useEffect(() => {
+    if (!sourceView || sourceTab !== "express" || expressLoaded || loadingExpress) return;
+    const controller = new AbortController();
+    setLoadingExpress(true);
+    apiFetch("/api/express?date=7d&viral_only=true&limit=60", { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error();
+        const data: ExpressResponse = await res.json();
+        if (controller.signal.aborted) return;
+        const items = Array.isArray(data?.posts) ? data.posts : [];
+        setExpressItems(items);
+        setExpressLoaded(true);
+        if (items[0]) setReadingExpressId((prev) => prev || items[0].post_id);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setExpressLoaded(true);
+          setNotice({ type: "err", text: "未能加载近期一手速递爆帖，请稍后重试。" });
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingExpress(false);
+      });
+    return () => controller.abort();
+  }, [sourceView, sourceTab, expressLoaded, loadingExpress]);
+
+  const filteredExpress = useMemo(() => {
+    const q = expressFilter.trim().toLowerCase();
+    if (!q) return expressItems;
+    return expressItems.filter((p) =>
+      [
+        p.author_name,
+        p.author_handle,
+        p.author_org,
+        p.translated_text,
+        p.original_text,
+        ...(p.entities || []),
+        ...(p.tags || []),
+      ].some((v) => v?.toLowerCase().includes(q))
+    );
+  }, [expressItems, expressFilter]);
+
+  const readingExpress = useMemo(
+    () => filteredExpress.find((p) => p.post_id === readingExpressId) || filteredExpress[0] || null,
+    [filteredExpress, readingExpressId]
+  );
+
+  function toggleExpressSelection(postId: string) {
+    setSelectedExpressIds((prev) => {
+      if (prev.includes(postId)) return prev.filter((id) => id !== postId);
+      if (singlePost) return [postId];
+      if (prev.length >= MAX_EVENTS) return prev;
+      return [...prev, postId];
+    });
+  }
+
+  function applySelectedExpressToComposer() {
+    const chosen = expressItems.filter((p) => selectedExpressIds.includes(p.post_id));
+    if (!chosen.length) {
+      setSourceView(null);
+      return;
+    }
+    const single = chosen.length === 1;
+    const title = single
+      ? `${chosen[0].author_name} (@${chosen[0].author_handle}) 一手速递`
+      : `AI 速递选题合集（${chosen.length} 条一手动态）`;
+    const body = chosen
+      .map((p, idx) => {
+        const header = single
+          ? `${p.author_name} (@${p.author_handle} · ${p.author_role_label})：`
+          : `${idx + 1}. ${p.author_name} (@${p.author_handle} · ${p.author_role_label})：`;
+        const zh = (p.translated_text || p.original_text || "").trim();
+        const quote = p.quoted_post
+          ? `\n引用 @${p.quoted_post.author_handle}：「${(p.quoted_post.text_zh || p.quoted_post.text).slice(0, 220)}」`
+          : "";
+        return `${header}\n${zh}${quote}`;
+      })
+      .join("\n\n");
+    const nextTopic = [title, body].filter(Boolean).join("\n\n");
+    if (customTopic.trim() && customTopic.trim() !== nextTopic && !confirm("用所选速递素材更新当前原稿输入框？")) {
+      return;
+    }
+    const urls = Array.from(
+      new Set([
+        ...materialUrls,
+        ...chosen.flatMap((p) => [p.canonical_url, p.quoted_post?.url || ""]).filter((u) => /^https?:\/\//i.test(u)),
+      ])
+    ).slice(0, 12);
+    const linkedEvents = Array.from(
+      new Set(chosen.map((p) => p.event_id).filter((id): id is string => Boolean(id)))
+    ).slice(0, MAX_EVENTS);
+    setCustomTopic(nextTopic);
+    setMaterialUrls(urls);
+    setMaterialFrom(`AI 速递一手素材 · ${chosen.length} 条`);
+    setHeadlinesOnlyDraft("");
+    if (linkedEvents.length) {
+      setBriefRelatedEventIds(linkedEvents);
+      if (mergedEvents.some((e) => e.id === linkedEvents[0])) {
+        setReadingId(linkedEvents[0]);
+      }
+    }
+    setSourceView(null);
+    setNotice({ type: "ok", text: `已带入 ${chosen.length} 条一手速递素材与原帖链接。` });
+  }
+
+  useEffect(() => {
     if (bundleConsumedRef.current) return;
     bundleConsumedRef.current = true;
     if (briefKey) {
       try {
-        if (!/^[\w-]{1,80}$/.test(briefKey)) throw new Error();
-        const raw = sessionStorage.getItem("aihot.studio.brief.v1." + briefKey);
-        const snapshot = JSON.parse(raw || "null");
-        if (!snapshot || snapshot.admin !== (process.env.NEXT_PUBLIC_ADMIN_MODE === "true") ||
-            typeof snapshot.text !== "string" || typeof snapshot.title !== "string" ||
-            !(snapshot.title.trim() || snapshot.text.trim()) ||
-            !Array.isArray(snapshot.urls) || !Number.isFinite(snapshot.createdAt) || Date.now() - snapshot.createdAt > 86400000) {
+        const snapshot = readStudioBriefSnapshot(
+          briefKey,
+          process.env.NEXT_PUBLIC_ADMIN_MODE === "true"
+        );
+        if (!snapshot) {
           throw new Error();
         }
         const title = snapshot.title.trim();
@@ -663,14 +799,34 @@ export function StudioClient({
         } else if (missing.length) {
           setNotice({ type: "err", text: "所选材料中第 " + missing.join("、") + " 条仅有标题。请核对来源，补充正文或移除对应条目。" });
         }
-        setMaterialUrls(snapshot.urls.filter((url: unknown) => typeof url === "string" && /^https?:\/\//i.test(url)));
+        const validUrls = snapshot.urls.filter(
+          (url: unknown): url is string => typeof url === "string" && /^https?:\/\//i.test(url)
+        );
+        setMaterialUrls(validUrls);
+        const relatedIds = Array.isArray(snapshot.relatedEventIds)
+          ? snapshot.relatedEventIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).slice(0, MAX_EVENTS)
+          : [];
+        if (relatedIds.length > 0) {
+          setBriefRelatedEventIds(relatedIds);
+          if (mergedEvents.some((e) => e.id === relatedIds[0])) {
+            setReadingId(relatedIds[0]);
+          }
+        }
         const snapRef = typeof snapshot.reflection === "string" ? snapshot.reflection.trim() : "";
         const snapInst = typeof snapshot.instruction === "string" ? snapshot.instruction.trim() : "";
         if (snapRef) setMyReflection(snapRef);
         if (snapInst) setExtraInstruction(snapInst);
         if (snapRef || snapInst) setShowOptions(true);
+        if (snapshot.generatedDraft && snapshot.generatedDraft.contentMd?.trim()) {
+          pendingImportedDraftRef.current = {
+            draft: snapshot.generatedDraft,
+            sourceUrls: validUrls,
+            relatedEventIds: relatedIds,
+            compareText: [input, snapRef].filter(Boolean).join("\n\n"),
+          };
+        }
       } catch {
-        setNotice({ type: "err", text: "未读到本期简报，请在原来的标签页从简报重新选材。" });
+        setNotice({ type: "err", text: "未读到本期简报或二创素材，请返回原页面重新选材。" });
       }
       return;
     }
@@ -722,7 +878,62 @@ export function StudioClient({
     } catch {
       setNotice({ type: "err", text: "未能读取技能偏好，本次使用初始设置。" });
     }
+    const imported = pendingImportedDraftRef.current;
     if (!PUBLIC_SITE) {
+      if (imported) {
+        pendingImportedDraftRef.current = null;
+        const matched =
+          available.find((s) => s.enabled && (s.slug === imported.draft.skillSlug || s.id === imported.draft.skillSlug)) ||
+          available.find((s) => s.enabled && s.platform === imported.draft.platform) ||
+          available[0];
+        if (matched) {
+          void (async () => {
+            try {
+              const createdRes = await apiFetch("/api/studio/posts", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ skill_id: matched.id }),
+              });
+              if (!createdRes.ok) throw new Error();
+              const blankPost: GeneratedPost = await createdRes.json();
+              const patchRes = await apiFetch(`/api/studio/posts/${blankPost.id}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  title: imported.draft.title,
+                  content_md: imported.draft.contentMd,
+                }),
+              });
+              const savedPost: GeneratedPost = patchRes.ok
+                ? await patchRes.json()
+                : { ...blankPost, title: imported.draft.title, content_md: imported.draft.contentMd };
+              const enriched: GeneratedPost = {
+                ...savedPost,
+                source_event_ids_json: savedPost.source_event_ids_json?.length
+                  ? savedPost.source_event_ids_json
+                  : imported.relatedEventIds,
+                metadata_json: {
+                  ...savedPost.metadata_json,
+                  ai_enhanced: Boolean(imported.draft.aiEnhanced),
+                  model_used: imported.draft.modelUsed || "",
+                  source_urls: imported.sourceUrls,
+                  word_count: imported.draft.contentMd.length,
+                },
+              };
+              setPosts((prev) => [enriched, ...prev.filter((p) => p.id !== enriched.id)]);
+              loadPostIntoEditor(enriched, false, undefined, available);
+              setCompareNotes(imported.compareText);
+              setNotice({
+                type: "ok",
+                text: "已带入二创成稿并存为草稿，可直接精修、添加配图或打包导出。",
+              });
+            } catch {
+              setNotice({ type: "err", text: "未能自动保存带入的成稿，原始素材已保留在选题区。" });
+            }
+          })();
+          return;
+        }
+      }
       if (preloadedPost) loadPictures(preloadedPost);
       else if (preselectedPostId) setNotice({ type: "err", text: "未找到指定稿件，可在「我的稿件」中查看最近保存的内容。" });
       return;
@@ -734,6 +945,45 @@ export function StudioClient({
       const local = stored.filter((p) => typeof p?.id === "string" && p.id && typeof p.title === "string" && typeof p.content_md === "string" && Array.isArray(p.source_event_ids_json));
       if (local.length === stored.length) localVersion.current = raw;
       setPosts(local);
+      if (imported) {
+        pendingImportedDraftRef.current = null;
+        const matched =
+          available.find((s) => s.enabled && (s.slug === imported.draft.skillSlug || s.id === imported.draft.skillSlug)) ||
+          available.find((s) => s.enabled && s.platform === imported.draft.platform) ||
+          available[0];
+        const now = new Date().toISOString();
+        const created: GeneratedPost = {
+          id: `personal-${Date.now()}`,
+          skill_id: matched?.id || "",
+          skill_name: matched?.name || "二创成稿",
+          platform: matched?.platform || imported.draft.platform || "x_thread",
+          source_event_ids_json: imported.relatedEventIds,
+          title: imported.draft.title,
+          content_md: imported.draft.contentMd,
+          metadata_json: {
+            ai_enhanced: Boolean(imported.draft.aiEnhanced),
+            model_used: imported.draft.modelUsed || "",
+            source_urls: imported.sourceUrls,
+            word_count: imported.draft.contentMd.length,
+          },
+          extra_instruction: "",
+          status: "draft",
+          created_at: now,
+          updated_at: now,
+        };
+        const nextLocal = [created, ...local];
+        const nextRaw = JSON.stringify(nextLocal);
+        localStorage.setItem(LOCAL_POSTS, nextRaw);
+        localVersion.current = nextRaw;
+        setPosts(nextLocal);
+        loadPostIntoEditor(created, false, undefined, available);
+        setCompareNotes(imported.compareText);
+        setNotice({
+          type: "ok",
+          text: "已带入二创成稿并保存在此浏览器，可直接添加配图或打包导出。",
+        });
+        return;
+      }
       if (preselectedPostId) {
         const target = local.find((p) => p.id === preselectedPostId);
         if (target) {
@@ -1023,12 +1273,14 @@ export function StudioClient({
     ].filter(Boolean).join("\n");
   }
 
-  async function handleGenerate(forceTemplate = false, copyOnly = false) {
-    const activeSkill = skills.find(s => s.enabled && s.id === selectedSkillId);
+  async function handleGenerate(forceTemplate = false, copyOnly = false, overrideSkillId?: string) {
+    const targetSkillId = overrideSkillId || selectedSkillId;
+    const activeSkill = skills.find(s => s.enabled && s.id === targetSkillId);
     if (!activeSkill) {
       setNotice({ type: "err", text: "请先选择一个写作 Skill。" });
       return;
     }
+    const isSingleX = activeSkill.platform === "x_post";
     const autoSelect = !forceTemplate && !copyOnly && canAutoSelect;
     if (generationIssue && !autoSelect) {
       setNotice({ type: "err", text: generationIssue });
@@ -1039,7 +1291,14 @@ export function StudioClient({
       else setNotice({ type: "err", text: "请先在设置中启用平台 AI。" });
       return;
     }
-    const inputEvents = autoSelect ? candidates : picked;
+    const effectiveEvents =
+      !isSingleX && singlePost
+        ? selectedEventIds
+            .slice(0, MAX_EVENTS)
+            .map((id) => mergedEvents.find((e) => e.id === id))
+            .filter((e): e is EventCard => !!e)
+        : picked;
+    const inputEvents = autoSelect ? candidates : effectiveEvents;
     if (!copyOnly && !canReplaceDraft()) return;
     setGenerating(true);
     setNotice(null);
@@ -1059,7 +1318,7 @@ export function StudioClient({
       if (copyOnly || (PUBLIC_SITE && (usePersonalAI || !activeSkill.is_builtin))) {
         const rules = activeSkill.rules_json;
         const detailedEvents = autoSelect ? inputEvents : await Promise.all(
-          picked.map(async (ev) => {
+          effectiveEvents.map(async (ev) => {
             try {
               const detailRes = await apiFetch(`/api/events/${ev.id}`, { cache: "no-store", signal: controller.signal });
               if (detailRes.ok) return (await detailRes.json()) as EventDetail;
@@ -1138,7 +1397,89 @@ export function StudioClient({
           "请用独立创作者的口吻写成原创稿件，保持事实与评论的边界，不编造未提供的细节和亲身经历。",
         ].join("\n");
         if (copyOnly) {
-          await copyText("writing-prompt", instruction + "\n\n写作素材\n" + JSON.stringify(materialPayload, null, 2));
+          const platformLabel = PLATFORM_META[activeSkill.platform]?.label || activeSkill.platform;
+          const promptSections: string[] = [
+            `请基于下方提供的 AI 行业一手素材，撰写一篇可直接发布的【${platformLabel} · ${activeSkill.name}】原创中文稿件。`,
+            "",
+            "## 写作定位与平台规范",
+            `- 目标平台：${platformLabel}`,
+            ...(activeSkill.target_audience ? [`- 目标读者：${activeSkill.target_audience}`] : []),
+            ...(activeSkill.tone ? [`- 语气风格：${activeSkill.tone}`] : []),
+            `- 建议篇幅：不超过 ${rules.max_length || 1500} 字（缺材料就写精炼短讯，严禁注水凑字数）`,
+            ...(rules.banned_words?.length ? [`- 禁用标题党词汇：${rules.banned_words.join("、")}`] : []),
+            ...(rules.hashtags?.length ? [`- 可选推荐标签：${rules.hashtags.join(" ")}`] : []),
+            "",
+            "## 核心写法与结构指南",
+            activeSkill.editorial_guide || activeSkill.system_prompt.trim(),
+            ...(PERSONAL_PLATFORM_PROMPTS[activeSkill.platform] ? [PERSONAL_PLATFORM_PROMPTS[activeSkill.platform]] : []),
+            ...(!activeSkill.editorial_guide && activeSkill.output_structure
+              ? ["参考构思顺序（仅供组织逻辑，切勿把提纲标签直接照抄为小标题）：\n" + activeSkill.output_structure]
+              : []),
+            "",
+            "## 事实边界与输出纪律",
+            "- 直接输出最终成品标题与正文（若为 X 串帖，各帖之间仅用独占一行的 --- 分隔，不标 1/5 序号；若为长文，首行用 # 写主标题），不要返回 JSON 代码块，也不要输出写作说明或自我点评。",
+            "- 严格忠于下方素材中的数字、单位、时间、否定词与适用条件，严禁编造未提供的参数或“我亲测/实测”等亲身经历。",
+            ...(activeSkill.platform.startsWith("x_") && rules.include_sources !== false
+              ? ["- 在末帖附上核心一手来源链接。"]
+              : []),
+          ];
+          if (extraInstruction.trim()) {
+            promptSections.push("", "## 本次重点写作要求（最高优先级）", extraInstruction.trim());
+          }
+          if (myReflectionPayload) {
+            promptSections.push("", "## 作者个人观点（须融入稿件判断）", myReflectionPayload);
+          }
+          if (writingStyle.trim()) {
+            promptSections.push("", "## 句式与表达节奏偏好（仅参考语感，不作事实依据）", writingStyle.trim());
+          }
+          if (customTopic.trim()) {
+            promptSections.push("", "## 一手原稿与主题材料", customTopic.trim());
+          }
+          if (eventPayloads.length > 0) {
+            const eventMd = eventPayloads
+              .map((ev, idx) => {
+                const lines: string[] = [`### 事件 ${idx + 1}：${ev.title}`];
+                if ("selected_facts" in ev && Array.isArray(ev.selected_facts) && ev.selected_facts.length) {
+                  lines.push(...ev.selected_facts.map((f) => `- 已选事实：${f}`));
+                } else {
+                  if ("core_change" in ev && ev.core_change) lines.push(`- 核心变化：${ev.core_change}`);
+                  if ("summary" in ev && ev.summary) lines.push(`- 报道摘要：${ev.summary}`);
+                  if ("hard_signals" in ev && Array.isArray(ev.hard_signals) && ev.hard_signals.length) {
+                    lines.push(`- 关键数据：${ev.hard_signals.join(" · ")}`);
+                  }
+                  if ("verified_facts" in ev && Array.isArray(ev.verified_facts) && ev.verified_facts.length) {
+                    lines.push(...ev.verified_facts.map((f) => `- 核实要点：${f}`));
+                  }
+                  if ("paragraphs" in ev && Array.isArray(ev.paragraphs) && ev.paragraphs.length) {
+                    lines.push(...ev.paragraphs.map((p) => `  ${p}`));
+                  }
+                  if ("omissions" in ev && Array.isArray(ev.omissions) && ev.omissions.length) {
+                    lines.push(`- 已知边界/待确认：${ev.omissions.join("；")}`);
+                  }
+                  if ("repo" in ev && ev.repo) {
+                    lines.push(`- 开源仓库：${ev.repo.repo}（Stars: ${ev.repo.stars ?? "-"}，语言: ${ev.repo.language || "-"}）`);
+                  }
+                }
+                if ("source_url" in ev && ev.source_url) lines.push(`- 原始出处：${ev.source_url}`);
+                return lines.join("\n");
+              })
+              .join("\n\n");
+            promptSections.push("", "## 关联情报事件事实", eventMd);
+          }
+          if (selectedQuotesPayload.length > 0) {
+            promptSections.push(
+              "",
+              "## 明确选用的社区与第三方评论（引用时须保留平台与作者署名）",
+              selectedQuotesPayload
+                .map((q) => `- ${q.platform || q.source || "社区"} @${q.author}：「${q.quote_zh || q.quote_en}」`)
+                .join("\n")
+            );
+          }
+          if (sourceUrls.length > 0 && rules.include_sources !== false) {
+            promptSections.push("", "## 参考来源链接", sourceUrls.join("\n"));
+          }
+          await copyText("writing-prompt", promptSections.join("\n"));
+          setNotice({ type: "ok", text: "已复制结构化二创提示词，可直接粘贴到 Claude / ChatGPT / DeepSeek 生成。" });
           return;
         }
 
@@ -1146,7 +1487,7 @@ export function StudioClient({
           || (picked[0] ? picked[0].title_zh || picked[0].title : "")
           || myReflectionPayload.split("\n")[0] || activeSkill.name;
         let parsed: ReturnType<typeof parsePersonalAIJsonPost>;
-        let usedEvents = picked;
+        let usedEvents = effectiveEvents;
         if (usePersonalAI) {
           const choice = autoSelect
             ? "\n请从候选情报中选一条最值得目标读者了解且证据充分的报道，只写这一条，不混入其他事件的事实和链接。JSON 顶层必须额外返回该事件的整数编号 source_index，编号从 1 开始。正文不写编号、选题说明或网址，系统单独附上来源。"
@@ -1171,7 +1512,7 @@ export function StudioClient({
           const blocks = Array.from(new Set([...notes, ...facts, ...quotes, myReflectionPayload].filter(Boolean)));
           const finalBlocks = blocks.length > 1 ? blocks.filter(t => t !== fallbackTitle) : blocks;
           parsed = { title: fallbackTitle.slice(0, 280), hooks: [], summary: "", hashtags: rules.hashtags || [], source_index: 0, cover_prompt: "",
-            content_md: finalBlocks.join(activeSkill.platform === "x_thread" ? "\n\n---\n\n" : singlePost ? "\n" : "\n\n") };
+            content_md: finalBlocks.join(activeSkill.platform === "x_thread" ? "\n\n---\n\n" : isSingleX ? "\n" : "\n\n") };
         }
         let finalContent = parsed.content_md;
         if (!finalContent.trim()) throw new Error("没有生成可用的正文，请检查素材和当前技能。");
@@ -1190,13 +1531,19 @@ export function StudioClient({
         if (rules.include_sources !== false && activeSkill.platform.startsWith("x_") && sourceUrls[0] && !finalContent.includes(sourceUrls[0])) {
           finalContent = `${finalContent}\n${sourceUrls[0]}`;
         }
+        if (!usePersonalAI && isSingleX && xPosts([finalContent])[0].length > X_LIMIT) {
+          throw new Error("这段内容加上来源超过 X 单帖的 280 加权字符。请精简选材或改用 X 串帖，原文未截断。");
+        }
         const now = new Date().toISOString();
+        const linkedEventIds = usedEvents.length
+          ? usedEvents.map((e) => e.id)
+          : briefRelatedEventIds;
         const created: GeneratedPost = {
           id: `personal-${Date.now()}`,
           skill_id: activeSkill.id,
           skill_name: activeSkill.name,
           platform: activeSkill.platform,
-          source_event_ids_json: usedEvents.map((e) => e.id),
+          source_event_ids_json: linkedEventIds,
           title: parsed.title,
           content_md: finalContent,
           metadata_json: {
@@ -1234,7 +1581,7 @@ export function StudioClient({
       }
 
       const bodyText = JSON.stringify({
-        skill_id: selectedSkillId,
+        skill_id: targetSkillId,
         ...(!PUBLIC_SITE ? { template_only: forceTemplate, require_ai: !forceTemplate, auto_select: autoSelect } : {}),
         event_ids: inputEvents.map(ev => ev.id),
         custom_topic: customTopic,
@@ -1905,6 +2252,8 @@ export function StudioClient({
     setHeadlinesOnlyDraft("");
     setSourceDraftId("");
     setMaterialUrls([]);
+    setBriefRelatedEventIds([]);
+    setSelectedExpressIds([]);
     topicField.current?.focus();
   }
 
@@ -2142,9 +2491,30 @@ export function StudioClient({
         </div>
       </header>}
       {notice && (workbench || arranging || notice.type === "err") && (
-        <div role="status" className={`mb-2 flex shrink-0 items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-[13px] ${notice.type === "ok" ? "bg-accent-soft text-accent-fg" : "bg-rose-500/10 text-rose-700 dark:text-rose-300"}`}>
+        <div role="status" className={`mb-2 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-[13px] ${notice.type === "ok" ? "bg-accent-soft text-accent-fg" : "bg-rose-500/10 text-rose-700 dark:text-rose-300"}`}>
           <span className="max-h-16 overflow-auto [overflow-wrap:anywhere]">{notice.text}</span>
-          <button type="button" aria-label="关闭通知" onClick={() => setNotice(null)} className="shrink-0 p-1"><X size={16} /></button>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {notice.type === "err" && notice.text.includes("280") && notice.text.includes("X 串帖") && (
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => {
+                  const threadSkill =
+                    enabledSkills.find((s) => s.platform === "x_thread" && s.id === prefs.defaults.x_thread) ||
+                    enabledSkills.find((s) => s.slug === "x-hot-thread") ||
+                    enabledSkills.find((s) => s.platform === "x_thread");
+                  if (!threadSkill) return;
+                  setSelectedSkillId(threadSkill.id);
+                  setSingleSelection(null);
+                  void handleGenerate(!effectiveAiReady, false, threadSkill.id);
+                }}
+                className="rounded-md border border-current px-2 py-0.5 text-xs font-semibold hover:bg-rose-500/10"
+              >
+                改用 X 串帖整理 →
+              </button>
+            )}
+            <button type="button" aria-label="关闭通知" onClick={() => setNotice(null)} className="shrink-0 p-1"><X size={16} /></button>
+          </div>
         </div>
       )}
       {illustration && <SocialIllustration
@@ -2232,10 +2602,40 @@ export function StudioClient({
         {sourceView && <div className={styles.pickBody}>
           <header className={styles.pickHeader}>
             {sourceView === "detail" && <button type="button" className="tool-button md:hidden" aria-label="返回素材列表" onClick={() => setSourceView("list")}><ChevronLeft size={18} /></button>}
-            <h2 className="font-bold">情报素材</h2>
-            <span className="mr-auto text-xs text-ink-3">已选 {picked.length} / {limit}</span>
-            <button type="button" className={styles.primary} onClick={() => setSourceView(null)}>完成选材<Check size={15} /></button>
+            <div className="section-tabs" role="tablist" aria-label="素材类型">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sourceTab === "events"}
+                aria-pressed={sourceTab === "events"}
+                onClick={() => { setSourceTab("events"); setSourceView("list"); }}
+              >
+                情报事件{picked.length > 0 ? ` (${picked.length})` : ""}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sourceTab === "express"}
+                aria-pressed={sourceTab === "express"}
+                onClick={() => { setSourceTab("express"); setSourceView("list"); }}
+              >
+                一手速递{selectedExpressIds.length > 0 ? ` (${selectedExpressIds.length})` : ""}
+              </button>
+            </div>
+            <span className="mr-auto text-xs text-ink-3 max-sm:hidden">
+              {sourceTab === "events"
+                ? `已选 ${picked.length} / ${limit}`
+                : `已勾 ${selectedExpressIds.length} / ${limit}`}
+            </span>
+            {sourceTab === "express" && selectedExpressIds.length > 0 ? (
+              <button type="button" className={styles.primary} onClick={applySelectedExpressToComposer}>
+                带入所选速递 ({selectedExpressIds.length})<Check size={15} />
+              </button>
+            ) : (
+              <button type="button" className={styles.primary} onClick={() => setSourceView(null)}>完成选材<Check size={15} /></button>
+            )}
           </header>
+          {sourceTab === "events" ? (
           <div className={styles.sourceGrid} data-view={sourceView}>
             <section aria-label="素材库" className={styles.sourceList}>
               <button type="button" onClick={() => { setSelectedOnly(!selectedOnly); setReadingId(""); }}
@@ -2313,6 +2713,185 @@ export function StudioClient({
             </section>
             {reader}
           </div>
+          ) : (
+          <div className={styles.sourceGrid} data-view={sourceView}>
+            <section aria-label="一手速递爆帖列表" className={styles.sourceList}>
+              <div className="shrink-0 space-y-2 p-3 md:px-4">
+                <div className="relative">
+                  <Search size={16} className="absolute left-3 top-2.5 text-ink-3" />
+                  <input
+                    type="search"
+                    value={expressFilter}
+                    onChange={(e) => setExpressFilter(e.target.value)}
+                    aria-label="搜索一手速递"
+                    placeholder="搜索大 V 账号、推文内容或实体"
+                    className="h-9 w-full rounded-lg border border-line bg-subtle pl-9 pr-2 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface"
+                  />
+                </div>
+                <div className="flex items-center justify-between text-xs text-ink-3">
+                  <span>近 7 天监测账号高热一手推文</span>
+                  <span className="tabular-nums">{filteredExpress.length} 条</span>
+                </div>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-line">
+                {loadingExpress && (
+                  <div className="flex items-center justify-center gap-2 py-12 text-xs text-ink-3">
+                    <LoaderCircle size={15} className="animate-spin" />
+                    正在加载高热一手速递…
+                  </div>
+                )}
+                {!loadingExpress &&
+                  filteredExpress.map((item) => {
+                    const checked = selectedExpressIds.includes(item.post_id);
+                    const current = readingExpress?.post_id === item.post_id;
+                    const expressAtLimit = !singlePost && selectedExpressIds.length >= MAX_EVENTS;
+                    const snippet = (item.translated_text || item.original_text || "").trim();
+                    return (
+                      <div
+                        key={item.post_id}
+                        className={`group flex items-stretch border-b border-l-[3px] border-b-line transition-colors ${
+                          current
+                            ? "border-l-accent bg-accent-soft"
+                            : checked
+                              ? "border-l-transparent bg-accent-soft/40"
+                              : "border-l-transparent hover:bg-subtle"
+                        }`}
+                      >
+                        <label className="flex w-10 shrink-0 cursor-pointer justify-center pt-3.5 has-[:disabled]:cursor-not-allowed">
+                          <input
+                            type="checkbox"
+                            aria-label={`选择 @${item.author_handle} 的速递`}
+                            checked={checked}
+                            disabled={generating || (!checked && expressAtLimit)}
+                            onChange={() => toggleExpressSelection(item.post_id)}
+                            className="h-4 w-4 cursor-[inherit] rounded accent-accent disabled:opacity-40"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReadingExpressId(item.post_id);
+                            setSourceView("detail");
+                          }}
+                          className="min-w-0 flex-1 py-2.5 pr-3 text-left"
+                        >
+                          <span className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span className="font-semibold text-ink">{item.author_name}</span>
+                            <span className="text-ink-3">@{item.author_handle}</span>
+                            <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-2">
+                              {item.author_role_label}
+                            </span>
+                          </span>
+                          <span className="mt-1 line-clamp-2 block text-[13px] leading-5 text-ink-2 [overflow-wrap:anywhere]">
+                            {snippet}
+                          </span>
+                          <span className="mt-1 flex items-center gap-3 text-[11px] text-ink-3">
+                            {item.metrics.likes ? (
+                              <span className="inline-flex items-center gap-0.5">
+                                <Heart size={11} />
+                                {formatCompactNumber(item.metrics.likes)}
+                              </span>
+                            ) : null}
+                            {item.metrics.views ? (
+                              <span className="inline-flex items-center gap-0.5">
+                                <Eye size={11} />
+                                {formatCompactNumber(item.metrics.views)}
+                              </span>
+                            ) : null}
+                            <span className="ml-auto tabular-nums">
+                              {item.published_at.slice(5, 10).replace("-", "/")}
+                            </span>
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                {!loadingExpress && !filteredExpress.length && (
+                  <p className="px-4 py-10 text-center text-xs text-ink-3">没有匹配的一手速递帖子。</p>
+                )}
+              </div>
+            </section>
+            <section aria-label="一手速递详情" className={styles.reader}>
+              {readingExpress ? (
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5 md:px-7">
+                  <div className="mx-auto max-w-[720px] space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-base font-bold text-ink">{readingExpress.author_name}</span>
+                          <span className="text-xs text-ink-3">@{readingExpress.author_handle}</span>
+                          <span className="rounded border border-line bg-subtle px-2 py-0.5 text-xs text-ink-2">
+                            {readingExpress.author_role_label}
+                            {readingExpress.author_org ? ` · ${readingExpress.author_org}` : ""}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-ink-3">
+                          <span>{readingExpress.published_at.slice(0, 16).replace("T", " ")}</span>
+                          {readingExpress.metrics.likes ? (
+                            <span>{formatCompactNumber(readingExpress.metrics.likes)} 赞</span>
+                          ) : null}
+                          {readingExpress.metrics.views ? (
+                            <span>{formatCompactNumber(readingExpress.metrics.views)} 浏览</span>
+                          ) : null}
+                          {readingExpress.canonical_url && (
+                            <a
+                              href={readingExpress.canonical_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-0.5 text-accent-fg hover:underline"
+                            >
+                              查看原帖 <ExternalLink size={12} />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleExpressSelection(readingExpress.post_id)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-white hover:brightness-95"
+                      >
+                        {selectedExpressIds.includes(readingExpress.post_id) ? (
+                          <>
+                            <Check size={14} />
+                            已勾选
+                          </>
+                        ) : (
+                          <>
+                            <Plus size={14} />
+                            勾选此帖
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <div className="whitespace-pre-line text-[15px] leading-8 text-ink">
+                      {(readingExpress.translated_text || readingExpress.original_text || "").trim()}
+                    </div>
+                    {readingExpress.quoted_post && (
+                      <div className="rounded-xl border border-line bg-subtle/60 p-3.5 text-xs leading-6 text-ink-2">
+                        <div className="font-semibold text-ink">
+                          引用 @{readingExpress.quoted_post.author_handle}：
+                        </div>
+                        <p className="mt-1 whitespace-pre-line">
+                          {readingExpress.quoted_post.text_zh || readingExpress.quoted_post.text}
+                        </p>
+                      </div>
+                    )}
+                    {readingExpress.has_distinct_original && (
+                      <details className="rounded-xl border border-line bg-subtle/35 p-3.5 text-xs leading-6 text-ink-2">
+                        <summary className="cursor-pointer font-semibold text-ink-2 hover:text-accent-fg">
+                          对照英文原帖
+                        </summary>
+                        <p className="mt-2 whitespace-pre-line">{readingExpress.original_text}</p>
+                      </details>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="p-6 text-sm text-ink-3">选择左侧任意一手速递查看全文。</p>
+              )}
+            </section>
+          </div>
+          )}
         </div>}
       </dialog>
       {tab === "compose" ? (
@@ -2392,8 +2971,11 @@ export function StudioClient({
                 {singlePost && selectedEventIds.length > 1 &&
                   <p className={styles.hint}>X 单帖只取 1 条情报，切回文章保留之前选中的 {selectedEventIds.length} 条。</p>}
                 <div className={styles.materialFoot}>
-                  <button type="button" className={styles.addSource} disabled={locked} onClick={() => setSourceView("list")}>
+                  <button type="button" className={styles.addSource} disabled={locked} onClick={() => { setSourceTab("events"); setSourceView("list"); }}>
                     <Plus size={16} />选情报{picked.length ? " · " + picked.length : ""}
+                  </button>
+                  <button type="button" className={styles.addSource} disabled={locked} onClick={() => { setSourceTab("express"); setSourceView("list"); }}>
+                    <Zap size={15} />选速递爆帖
                   </button>
                   {!!materialFrom && <span className="text-accent-fg">{materialFrom}</span>}
                   {customTopic.length > 0 && <span className="ml-auto tabular-nums">{customTopic.length} 字</span>}
@@ -2469,13 +3051,13 @@ export function StudioClient({
                     : <span className="text-accent-fg">{modelName}</span>)}
                 </div>
                 <div className={styles.submit}>
-                  {!generating && !blank && !effectiveAiReady && (
+                  {!generating && !blank && (
                     <button
                       type="button"
                       disabled={!canGenerate}
                       onClick={() => void handleGenerate(true, true)}
                       className={toolStyle}
-                      title="复制完整写作指令与一手素材，粘贴到任意外部 AI 即可生成"
+                      title="复制结构化写作指令与一手素材，粘贴到 Claude / ChatGPT / DeepSeek 即可生成"
                     >
                       {copiedKey === "writing-prompt" ? <><Check size={14} />已复制提示词</> : <><Copy size={14} />复制二创提示词</>}
                     </button>
@@ -2718,7 +3300,7 @@ export function StudioClient({
                         onKeyDown={e => {
                           if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
                             e.preventDefault();
-                            if (!locked && !unsavedEdits && polishSkill) e.currentTarget.form?.requestSubmit();
+                            if (!locked && !polishing && polishSkill && editContent.trim()) e.currentTarget.form?.requestSubmit();
                           }
                         }} />
                       {polishing ? <button key="cancel" type="button" onClick={event => {

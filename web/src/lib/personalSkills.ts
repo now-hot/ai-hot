@@ -63,9 +63,14 @@ export async function importPersonalSkill(markdown: string, references: {filenam
     .filter((v): v is string => typeof v === "string").map(v => v.trim()).filter(Boolean);
   const name = field("name") || body.match(/^#\s+(.+)$/m)?.[1] || "导入的写作技能";
   const platforms: Record<string, RegExp> = {
-    wechat: /wechat|公众号/i, toutiao: /toutiao|头条/i, xiaohongshu: /xiaohongshu|小红书/i,
-    short_video: /short.video|短视频|口播/i, x_thread: /thread|串帖|串推|x-growth-content-engine/i,
-    x_post: /x.post|tweet|twitter|\bX\s*平台|单帖|推文/i, newsletter: /newsletter|专栏|通讯/i, custom: /custom/i,
+    wechat: /wechat|公众号|微信长文/i,
+    toutiao: /toutiao|头条/i,
+    xiaohongshu: /xiaohongshu|小红书|图文笔记/i,
+    short_video: /short.video|短视频|口播/i,
+    x_post: /x[_-]post|x-single-post|single\s+tweet|单帖|单条推文|单推|280\s*(?:字符|加权)/i,
+    x_thread: /thread|串帖|串推|x-growth-content-engine|twitter|\bX\s*平台|推文|发推/i,
+    newsletter: /newsletter|专栏|通讯|知乎|github|开源|测评|论文/i,
+    custom: /custom/i,
   };
   const requested = field("platform").toLowerCase();
   const platform = requested === "x" ? "x_post" : Object.hasOwn(platforms, requested) ? requested
@@ -91,9 +96,14 @@ export async function downloadWritingSkill(skill: ContentSkill) {
     hashtags, include_sources, include_opinions, include_repo_metrics }, { lineWidth: 0 });
   const doc = ["---", header.trimEnd(), "---", "", "## System Prompt", skill.system_prompt,
     "", "## Output Structure", skill.output_structure, "", "## Example Output", skill.example_output].join("\n");
+  const cleanSlug =
+    (skill.slug || skill.name || "custom-skill")
+      .replace(/[^a-zA-Z0-9\u4e00-\u9fff_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "skill";
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([doc], { type: "text/markdown;charset=utf-8" }));
-  link.download = "SKILL.md";
+  link.download = `${cleanSlug}.SKILL.md`;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }

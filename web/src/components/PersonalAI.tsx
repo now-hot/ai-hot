@@ -1,39 +1,107 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Eraser, Eye, EyeOff, PlugZap, ShieldCheck, Settings2, X } from "lucide-react";
+import { Check, Cpu, Eraser, Eye, EyeOff, Globe, PlugZap, ShieldCheck, Settings2, X } from "lucide-react";
 
 import deepseek from "@lobehub/icons-static-svg/icons/deepseek-color.svg";
 import openai from "@lobehub/icons-static-svg/icons/openai.svg";
 import ollama from "@lobehub/icons-static-svg/icons/ollama.svg";
 
-const presets = [
+const SESSION_STORAGE_KEY = "aihot.personalAI.session.v1";
+const LOCAL_PERSIST_KEY = "aihot.personalAI.persist.v1";
+
+const presets: {
+  label: string;
+  icon: string;
+  kind?: "cloud" | "globe";
+  base: string;
+  model: string;
+  local?: boolean;
+  custom?: boolean;
+}[] = [
   { label: "DeepSeek", icon: deepseek.src, base: "https://api.deepseek.com", model: "deepseek-chat" },
   { label: "OpenAI", icon: openai.src, base: "https://api.openai.com/v1", model: "gpt-4o-mini" },
-  { label: "Ollama", icon: ollama.src, base: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
-  { label: "自定义", icon: "", base: "", model: "" },
+  { label: "硅基流动", icon: "", kind: "cloud", base: "https://api.siliconflow.cn/v1", model: "deepseek-ai/DeepSeek-V3" },
+  { label: "OpenRouter", icon: "", kind: "globe", base: "https://openrouter.ai/api/v1", model: "deepseek/deepseek-chat" },
+  { label: "Ollama", icon: ollama.src, base: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b", local: true },
+  { label: "自定义", icon: "", base: "", model: "", custom: true },
 ];
 
 function defaults(index = 0) {
-  const { base, model } = presets[index];
-  return { index, base, model, key: "", preference: "" };
+  const item = presets[index] || presets[0];
+  return { index, base: item.base, model: item.model, key: "", preference: "" };
 }
 
 type Config = ReturnType<typeof defaults>;
 type Session = { config: Config; controller: AbortController };
 const SessionContext = createContext<{
   session: Session | null;
-  replace: (config: Config | null) => void;
-}>({ session: null, replace: () => {} });
+  persisted: boolean;
+  replace: (config: Config | null, rememberInBrowser?: boolean) => void;
+}>({ session: null, persisted: false, replace: () => {} });
+
+function parseStoredConfig(raw: string | null): Config | null {
+  if (!raw) return null;
+  try {
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== "object") return null;
+    const index = typeof obj.index === "number" && obj.index >= 0 && obj.index < presets.length ? obj.index : 0;
+    const base = typeof obj.base === "string" ? obj.base : "";
+    const model = typeof obj.model === "string" ? obj.model : "";
+    const key = typeof obj.key === "string" ? obj.key : "";
+    const preference = typeof obj.preference === "string" ? obj.preference : "";
+    return validate({ index, base, model, key, preference });
+  } catch {
+    return null;
+  }
+}
 
 export function PersonalAIProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
+  const [persisted, setPersisted] = useState(false);
+
+  useEffect(() => {
+    try {
+      const savedLocal = parseStoredConfig(window.localStorage.getItem(LOCAL_PERSIST_KEY));
+      if (savedLocal) {
+        setSession({ config: savedLocal, controller: new AbortController() });
+        setPersisted(true);
+        return;
+      }
+      const savedSession = parseStoredConfig(window.sessionStorage.getItem(SESSION_STORAGE_KEY));
+      if (savedSession) {
+        setSession({ config: savedSession, controller: new AbortController() });
+      }
+    } catch {
+      // Ignore browser storage restrictions
+    }
+  }, []);
+
   useEffect(() => () => session?.controller.abort(), [session]);
-  function replace(config: Config | null) {
+
+  function replace(config: Config | null, rememberInBrowser = false) {
     session?.controller.abort();
     setSession(config ? { config, controller: new AbortController() } : null);
+    setPersisted(Boolean(config && rememberInBrowser));
+    try {
+      if (!config) {
+        window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+        window.localStorage.removeItem(LOCAL_PERSIST_KEY);
+        return;
+      }
+      const serialized = JSON.stringify(config);
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, serialized);
+      if (rememberInBrowser) {
+        window.localStorage.setItem(LOCAL_PERSIST_KEY, serialized);
+      } else {
+        window.localStorage.removeItem(LOCAL_PERSIST_KEY);
+      }
+    } catch {
+      // Ignore storage quota or private mode restrictions
+    }
   }
-  return <SessionContext.Provider value={{ session, replace }}>{children}</SessionContext.Provider>;
+
+  return <SessionContext.Provider value={{ session, persisted, replace }}>{children}</SessionContext.Provider>;
 }
 
 function validate(draft: Config): Config {
@@ -47,7 +115,7 @@ function validate(draft: Config): Config {
   if (url.protocol !== "https:" && !(local && url.protocol === "http:")) {
     throw new Error("仅本机服务可使用 HTTP，其他地址请使用 HTTPS。");
   }
-  if (url.username || url.password || /[?#]/.test(url.href) || url.origin === window.location.origin) {
+  if (typeof window !== "undefined" && (url.username || url.password || /[?#]/.test(url.href) || url.origin === window.location.origin)) {
     throw new Error("请使用独立的服务商地址，地址中不能包含凭据、查询参数或片段。");
   }
   const model = draft.model.trim();
@@ -60,6 +128,8 @@ function validate(draft: Config): Config {
 
 async function request(config: Config, instruction: string, material: string, signal: AbortSignal, format: "text" | "json" = "text") {
   const { model, base, key, preference } = config;
+  const presetMeta = presets[config.index];
+  const isCustomOrOpenRouter = Boolean(presetMeta?.custom || presetMeta?.label === "OpenRouter");
   const timeout = AbortSignal.timeout(60000);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (key) headers.Authorization = `Bearer ${key}`;
@@ -77,8 +147,8 @@ async function request(config: Config, instruction: string, material: string, si
       headers,
       body: JSON.stringify({
         model, messages, stream: false,
-        // A custom compatible endpoint may implement messages but lack JSON mode.
-        ...(format === "json" && config.index !== 3 ? { response_format: { type: "json_object" } } : {}),
+        // A custom or multi-router compatible endpoint may implement messages but lack strict json_object mode.
+        ...(format === "json" && !isCustomOrOpenRouter ? { response_format: { type: "json_object" } } : {}),
       }),
       credentials: "omit",
       referrerPolicy: "no-referrer",
@@ -118,15 +188,27 @@ export function usePersonalAI() {
 const field = "mt-2 block w-full min-w-0 rounded-lg border border-line-strong bg-surface px-3 py-2.5 text-sm font-normal leading-5 text-ink placeholder:text-ink-3 transition-colors hover:border-accent focus:border-accent focus:outline-none focus:ring-4 focus:ring-accent-soft disabled:opacity-60";
 
 export function PersonalAISettings() {
-  const { session, replace } = useContext(SessionContext);
+  const { session, persisted, replace } = useContext(SessionContext);
   const [draft, setDraft] = useState(() => session?.config ?? defaults());
+  const [rememberInBrowser, setRememberInBrowser] = useState(persisted);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [testing, setTesting] = useState(false);
   const [reveal, setReveal] = useState(false);
   const active = session?.config;
-  const changed = active && (Object.keys(draft) as (keyof Config)[]).some(key => active[key] !== draft[key]);
+  const changed = Boolean(
+    active &&
+      ((Object.keys(draft) as (keyof Config)[]).some((key) => active[key] !== draft[key]) ||
+        rememberInBrowser !== persisted)
+  );
   const test = useRef<AbortController | null>(null);
   useEffect(() => () => test.current?.abort(), []);
+
+  useEffect(() => {
+    if (session?.config) {
+      setDraft(session.config);
+      setRememberInBrowser(persisted);
+    }
+  }, [session?.config, persisted]);
 
   function update(changes: Partial<Config>) {
     setNotice(null);
@@ -139,9 +221,13 @@ export function PersonalAISettings() {
       const config = validate(draft);
       setReveal(false);
       if (!testOnly) {
-        replace(config);
+        replace(config, rememberInBrowser);
         setDraft(config);
-        setNotice({ text: "已应用到当前标签页。" });
+        setNotice({
+          text: rememberInBrowser
+            ? "已保存并应用到此浏览器（跨标签页自动生效）。"
+            : "已应用到当前标签页会话。",
+        });
         return;
       }
       setTesting(true);
@@ -157,6 +243,8 @@ export function PersonalAISettings() {
     }
   }
 
+  const activePreset = presets[draft.index];
+
   return (
     <div className="page-panel mobile-sheet mx-auto max-w-3xl px-4 pb-8 pt-3.5 max-sm:-my-3 max-sm:border-t-0 sm:px-8 sm:pt-6">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-5">
@@ -171,12 +259,20 @@ export function PersonalAISettings() {
         <fieldset disabled={testing} className="grid min-w-0 gap-5 text-sm font-medium text-ink-2 sm:grid-cols-2">
           <fieldset className="min-w-0 sm:col-span-2">
             <legend>服务商</legend>
-            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {presets.map(({ label, icon }, index) => (
-                <label key={label} className={`flex h-12 cursor-pointer items-center justify-center gap-2 rounded-lg border text-[13px] focus-within:ring-2 focus-within:ring-accent ${draft.index === index ? "border-accent bg-accent-soft text-accent-fg" : "border-line bg-surface text-ink hover:border-line-strong hover:bg-subtle"}`}>
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {presets.map(({ label, icon, kind }, index) => (
+                <label key={label} className={`flex h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border text-[13px] focus-within:ring-2 focus-within:ring-accent ${draft.index === index ? "border-accent bg-accent-soft text-accent-fg" : "border-line bg-surface text-ink hover:border-line-strong hover:bg-subtle"}`}>
                   <input type="radio" name="provider" className="sr-only" checked={draft.index === index}
                     onChange={() => { setReveal(false); update({ ...defaults(index), preference: draft.preference }); }} />
-                  {icon ? <img src={icon} width={22} height={22} alt="" className="rounded bg-white p-0.5" /> : <Settings2 size={18} />}
+                  {icon ? (
+                    <img src={icon} width={20} height={20} alt="" className="rounded bg-white p-0.5" />
+                  ) : kind === "cloud" ? (
+                    <Cpu size={16} />
+                  ) : kind === "globe" ? (
+                    <Globe size={16} />
+                  ) : (
+                    <Settings2 size={17} />
+                  )}
                   {label}
                 </label>
               ))}
@@ -189,10 +285,10 @@ export function PersonalAISettings() {
           <label className="min-w-0">
             API Base URL
             <input className={field} value={draft.base} type="url" placeholder="https://api.example.com/v1" spellCheck={false}
-              onChange={(e) => { setReveal(false); update({ base: e.target.value, key: "" }); }} />
+              onChange={(e) => { update({ base: e.target.value }); }} />
           </label>
           <div className="min-w-0 sm:col-span-2">
-            <label htmlFor="personal-key">API Key{draft.index === 2 || draft.index === 3 ? "（本机服务可留空）" : ""}</label>
+            <label htmlFor="personal-key">API Key{activePreset?.local || activePreset?.custom ? "（本机服务可留空）" : ""}</label>
             <div className="relative mt-2">
               <input id="personal-key" className={field + " !mt-0 pr-12"} type={reveal ? "text" : "password"}
                 placeholder="输入 API Key" autoComplete="off" spellCheck={false} value={draft.key}
@@ -207,13 +303,28 @@ export function PersonalAISettings() {
             <textarea className={field} rows={3} maxLength={2000} placeholder="例如：优先分析对开发者的影响，区分事实和推测。"
               value={draft.preference} onChange={(e) => update({ preference: e.target.value })} />
           </label>
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-[13px] font-normal text-ink sm:col-span-2">
+            <input
+              type="checkbox"
+              checked={rememberInBrowser}
+              onChange={(e) => {
+                setNotice(null);
+                setRememberInBrowser(e.target.checked);
+              }}
+              className="mt-1 h-4 w-4 shrink-0 accent-accent"
+            />
+            <span>
+              <strong className="font-semibold">在此浏览器记住配置</strong>
+              <span className="ml-1 text-ink-2">（勾选后新开标签页如发帖工坊自动就绪；不勾选则仅保留在当前标签页会话，关闭标签页即清除）</span>
+            </span>
+          </label>
           <p className="flex items-start gap-2.5 rounded-lg bg-subtle px-4 py-3 text-[13px] font-normal leading-6 sm:col-span-2">
             <ShieldCheck className="mt-1 h-4 w-4 shrink-0 text-accent-fg" />
-            配置仅存于当前标签页，刷新后清除。测试和生成由浏览器直连所选服务商，密钥及请求内容不经 AI HOT 服务器，费用由服务商收取。
+            所有测试和生成均由你的浏览器直连所选服务商，API Key 及请求内容绝不经过 AI HOT 服务器，可随时一键清除。
           </p>
           <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
             <button type="submit" className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-accent px-4 font-semibold text-white shadow-[0_5px_16px_rgba(37,99,235,0.2)] transition hover:brightness-105 disabled:opacity-50 sm:px-5">
-              <Check className="h-4 w-4" />应用到当前会话
+              <Check className="h-4 w-4" />{rememberInBrowser ? "保存并应用" : "应用到当前会话"}
             </button>
             <button type="button" onClick={() => void apply(true)} className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-line-strong bg-surface px-4 text-ink transition hover:border-accent hover:text-accent-fg disabled:opacity-50">
               <PlugZap className="h-4 w-4" />{testing ? "测试中..." : "测试连接"}
@@ -230,18 +341,20 @@ export function PersonalAISettings() {
               </button>
             ) : (
               <>
-                {changed && <button type="button" className="text-accent-fg" onClick={() => {
+                {changed && active && <button type="button" className="text-accent-fg" onClick={() => {
                   setDraft(active);
+                  setRememberInBrowser(persisted);
                   setReveal(false);
                   setNotice(null);
                 }}>撤销修改</button>}
                 {(active || draft.key || draft.preference || draft.index !== 0 || draft.base !== presets[0].base || draft.model !== presets[0].model) && (
                   <button type="button" className="flex items-center gap-1.5 text-ink-2 hover:text-red-600 dark:hover:text-red-400"
                     onClick={() => {
-                      replace(null);
+                      replace(null, false);
                       setDraft(defaults());
+                      setRememberInBrowser(false);
                       setReveal(false);
-                      setNotice({ text: "已清除当前会话的配置。" });
+                      setNotice({ text: "已清除此浏览器中的个人 AI 配置。" });
                     }}>
                     <Eraser size={14} />清除配置
                   </button>

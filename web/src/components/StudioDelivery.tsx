@@ -237,7 +237,7 @@ export function StudioDelivery({ post, title, content, images, reference, disabl
     }
   }
 
-  function row(name: string, value: string, detail?: string) {
+  function row(name: string, value: string, detail?: string, tweetable = false) {
     return value ? (
       <div key={name} className="flex items-start gap-1 py-1">
         <details className="group min-w-0 flex-1">
@@ -247,9 +247,30 @@ export function StudioDelivery({ post, title, content, images, reference, disabl
           </summary>
           <p className="max-h-48 select-text overflow-auto whitespace-pre-wrap pb-2 pl-5 text-[13px] leading-6 text-ink-2 [overflow-wrap:anywhere]">{value}</p>
         </details>
-        {name !== main && <button type="button" className={link} disabled={busy} aria-label={"复制" + name} onClick={() => void copy(name, value)}>
-          <Copy size={14} />复制
-        </button>}
+        {name !== main && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button type="button" className={link} disabled={busy} aria-label={"复制" + name} onClick={() => void copy(name, value)}>
+              <Copy size={14} />复制
+            </button>
+            {tweetable && (
+              <button
+                type="button"
+                className={link}
+                disabled={busy}
+                aria-label={name + " 在 X 起草"}
+                onClick={() =>
+                  window.open(
+                    "https://x.com/intent/tweet?" + new URLSearchParams({ text: value }),
+                    "_blank",
+                    "noopener,noreferrer"
+                  )
+                }
+              >
+                起草<ArrowUpRight size={13} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     ) : null;
   }
@@ -283,8 +304,10 @@ export function StudioDelivery({ post, title, content, images, reference, disabl
       </div>
       <div className="divide-y divide-line border-y border-line">
         {row("标题", fields.title, channel.target ? count(fields.title) + " 字 · 建议 " + channel.target + " 以内" : "")}
-        {x ? posts.map((p, i) => row("第 " + (i + 1) + " 帖", p.text, "估算 " + p.length + " / " + X_LIMIT)) :
+        {x ? posts.map((p, i) => row("第 " + (i + 1) + " 帖", p.text, "估算 " + p.length + " / " + X_LIMIT, Boolean(p.text && p.length <= X_LIMIT))) :
           row(rich ? "纯文本正文" : label, text)}
+        {!x && !video && text && fields.sources.length > 0 &&
+          row("正文（附参考来源）", `${text}\n\n参考来源：\n${fields.sources.join("\n")}`, `${fields.sources.length} 条链接`)}
         {video && fields.script !== text && row("完整脚本", fields.script)}
         {!x && !note && row(video ? "发布描述" : fields.aiSummary ? "AI 摘要" : "首段摘要", summary)}
         {row("建议话题", fields.tags.join(" "), fields.tags.length + " 个")}

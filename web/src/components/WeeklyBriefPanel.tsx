@@ -21,6 +21,7 @@ import {
   Zap,
 } from "lucide-react";
 import { ADMIN_BASE, CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
+import { saveStudioBriefSnapshot } from "@/lib/eventDraftBundle";
 import { fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import { intradayMaterial, intradayStory } from "@/app/digest/issue";
 import type { IntradayBriefItem, WeeklyBriefResponse } from "@/lib/types";
@@ -100,11 +101,12 @@ export function WeeklyBriefPanel({
     if (!stories.length || loading) return;
     const material = intradayMaterial(stories, title, window.location.origin);
     try {
-      const key = crypto.randomUUID();
-      sessionStorage.setItem(
-        "aihot.studio.brief.v1." + key,
-        JSON.stringify({ ...material, createdAt: Date.now(), admin: Boolean(ADMIN_BASE) })
-      );
+      const key = saveStudioBriefSnapshot({
+        ...material,
+        sourceLabel: "周报选题素材",
+        relatedEventIds: items.map((it) => it.event_id).filter(Boolean).slice(0, 6),
+        admin: Boolean(ADMIN_BASE),
+      });
       push(`/studio?brief=${encodeURIComponent(key)}&skill=${encodeURIComponent(skillSlug)}`);
     } catch {
       setError("此标签页无法暂存素材，请先复制 Markdown 到发帖工坊粘贴。");

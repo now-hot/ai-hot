@@ -492,6 +492,9 @@ def _clean_llm_content(platform: str, content_md: str, title: str) -> str:
     text = (content_md or "").replace("\r\n", "\n").strip()
     if not text:
         return ""
+    fence_match = re.fullmatch(r"```(?:markdown|md|text)[ \t]*\n([\s\S]*?)\n```", text, re.I)
+    if fence_match:
+        text = fence_match.group(1).strip()
     text = "\n".join(_LABEL.sub("", line) for line in text.splitlines()).strip()
     first_line, _, rest = text.partition("\n")
     stripped_first = re.sub(r"^#{1,2}\s+", "", first_line).strip()
@@ -696,7 +699,13 @@ def _parse_model_post(
     if _EXPERIENCE.search(unattributed) and not _EXPERIENCE.search(user_copy):
         raise ValueError("模型加入了材料未提供的亲身经历，原稿已保留。请核实材料后重试。")
     if platform == "x_post":
-        text = _x_single(text, sources[0] if sources else "")
+        src = sources[0] if sources else ""
+        trial = f"{text}\n{src}".strip() if (src and src not in _URL.findall(text)) else text
+        if _x_weight(trial) > 280:
+            trimmed_tags = re.sub(r"(?:[ \t\n]+#[\w\u4e00-\u9fff-]+)+\s*$", "", text).strip()
+            if trimmed_tags:
+                text = trimmed_tags
+        text = _x_single(text, src)
     elif platform == "x_thread":
         text = _x_thread(text.split("\n\n---\n\n"), sources)
 

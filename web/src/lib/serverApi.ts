@@ -25,9 +25,16 @@ const publicInFlight = new Map<string, Promise<unknown>>();
 function publicCacheTtlMs(pathname: string): number {
   if (pathname === "/api/rankings") return 0; // Rankings may report transient syncing/unavailable states
   if (pathname === "/api/health" || pathname === "/api/stream/status") return 5_000;
-  if (pathname === "/api/digests/profiles" || pathname === "/api/studio/public-skills") return 120_000;
+  if (
+    pathname === "/api/digests/profiles" ||
+    pathname === "/api/studio/public-skills" ||
+    pathname === "/api/studio/skills"
+  ) {
+    return 120_000;
+  }
   if (pathname.startsWith("/api/editions") || pathname.startsWith("/api/topics") || pathname === "/api/muse") return 25_000;
-  if (pathname.startsWith("/api/insights") || pathname === "/api/repos" || pathname === "/api/graph") return 25_000;
+  if (pathname.startsWith("/api/insights") || pathname === "/api/repos") return 25_000;
+  if (pathname === "/api/graph") return 25_000;
   if (pathname.startsWith("/api/rankings/heat")) return 45_000;
   return 12_000;
 }
@@ -63,8 +70,14 @@ async function _serverFetchJsonUncached(path: string): Promise<unknown> {
       url.searchParams.delete("unread_only");
       url.searchParams.delete("bookmarked_only");
       resolvedPath = url.pathname + url.search;
-      if (url.pathname === "/api/studio/skills") resolvedPath = "/api/studio/public-skills";
-      if (url.pathname === "/api/stream/status") resolvedPath = "/api/health";
+      if (url.pathname === "/api/studio/skills") {
+        resolvedPath = "/api/studio/public-skills";
+        pathname = "/api/studio/public-skills";
+      }
+      if (url.pathname === "/api/stream/status") {
+        resolvedPath = "/api/health";
+        pathname = "/api/health";
+      }
 
       const ttlMs = publicCacheTtlMs(pathname);
       if (ttlMs > 0) {

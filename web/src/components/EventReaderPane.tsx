@@ -34,8 +34,15 @@ import {
   Star,
   Terminal,
   Trash2,
+  Wand2,
 } from "lucide-react";
 import {
+  QuickRemixDrawer,
+  eventDetailToRemixPost,
+  type RemixPlatformKey,
+} from "@/components/QuickRemixDrawer";
+import {
+  ADMIN_BASE,
   CATEGORY_LABELS,
   CREDIBILITY_META,
   PUBLIC_SITE,
@@ -52,9 +59,10 @@ import {
   readLocalEventNote,
   readLocalPostsForEvent,
   saveLocalEventNote,
+  saveStudioBriefSnapshot,
   writeStudioBundle,
 } from "@/lib/eventDraftBundle";
-import type { EventDetail, EventNote, LinkedPostSummary, OpinionQuote } from "@/lib/types";
+import type { EventDetail, EventNote, ExpressPostItem, LinkedPostSummary, OpinionQuote } from "@/lib/types";
 import { saveReadingState, useReadingState } from "@/lib/reading";
 
 type ReaderTab = "facts" | "sources" | "opinions" | "reflections" | "network";
@@ -96,7 +104,9 @@ const FLAGSHIP_CHANNELS = [
 
 const EXTRA_SKILLS = [
   { slug: "xiaohongshu-card", label: "小红书笔记" },
+  { slug: "short-video-script", label: "短视频口播" },
   { slug: "github-repo-review", label: "开源项目测评" },
+  { slug: "daily-morning-brief", label: "社群情报速递" },
 ];
 
 const POST_STATUS_META: Record<string, { label: string; badgeClass: string }> = {
@@ -247,6 +257,7 @@ export function EventReaderPane({
   const [savingNote, setSavingNote] = useState(false);
   const [noteStatus, setNoteStatus] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [localLinkedPosts, setLocalLinkedPosts] = useState<LinkedPostSummary[]>([]);
+  const [remixOpen, setRemixOpen] = useState<RemixPlatformKey | null>(null);
   const selectionSaveTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(selectionSaveTimer.current), []);
 
@@ -929,6 +940,15 @@ export function EventReaderPane({
               </span>
             </div>
             <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setRemixOpen("x_thread")}
+                className="mr-1 inline-flex h-8 items-center gap-1 rounded-lg border border-accent/35 bg-accent-soft px-2.5 text-xs font-semibold text-accent-fg transition hover:bg-accent hover:text-white"
+                title="免配置一键复制二创提示词或站内直出多平台稿件"
+              >
+                <Wand2 className="h-3.5 w-3.5" />
+                <span>一键二创</span>
+              </button>
               <button
                 type="button"
                 className="tool-button h-8 w-8"
@@ -2064,8 +2084,18 @@ export function EventReaderPane({
             {/* Section B · 多平台分发状态与一键发帖 */}
             <section className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-ink">多平台分发状态与一键发帖</h2>
-                <span className="text-xs text-ink-3">自动携带已选事实、第三方评论与我的感悟</span>
+                <div>
+                  <h2 className="text-base font-semibold text-ink">多平台分发状态与一键发帖</h2>
+                  <span className="text-xs text-ink-3">自动携带已选事实、第三方评论与我的感悟</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRemixOpen("x_thread")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent-fg transition hover:bg-accent hover:text-white"
+                >
+                  <Wand2 className="h-3.5 w-3.5" />
+                  一键二创（免配置提示词 / 直出）
+                </button>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -2503,6 +2533,43 @@ export function EventReaderPane({
             </div>
           )}
         </aside>
+      )}
+      {remixOpen && (
+        <QuickRemixDrawer
+          posts={
+            [
+              eventDetailToRemixPost(event, {
+                selectedFacts: selectedFactsList,
+                selectedQuotes: selectedQuotesList,
+              }),
+            ] as ExpressPostItem[]
+          }
+          initialPlatform={remixOpen}
+          initialReflection={myReflection}
+          onClose={() => setRemixOpen(null)}
+          onOpenStudio={(selectedPosts, skillSlug, extras) => {
+            if (extras.generatedDraft) {
+              const key = saveStudioBriefSnapshot({
+                title,
+                text: selectedPosts[0]?.translated_text || summary || title,
+                urls: [event.primary_url].filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u))),
+                count: 1,
+                sourceLabel: "今日情报事件素材",
+                reflection: extras.reflection,
+                instruction: extras.instruction,
+                relatedEventIds: [event.id],
+                generatedDraft: extras.generatedDraft,
+                admin: Boolean(ADMIN_BASE),
+              });
+              push(`/studio?brief=${encodeURIComponent(key)}&skill=${encodeURIComponent(skillSlug)}`);
+              return;
+            }
+            if (extras.reflection && extras.reflection !== myReflection.trim()) {
+              setMyReflection(extras.reflection);
+            }
+            navigateToStudioWithBundle({ skill: skillSlug });
+          }}
+        />
       )}
     </article>
   );

@@ -16,10 +16,16 @@ import {
   RefreshCw,
   Sparkles,
   Users,
+  Wand2,
 } from "lucide-react";
+import {
+  QuickRemixDrawer,
+  intradayItemToRemixPost,
+} from "@/components/QuickRemixDrawer";
 import { ADMIN_BASE, CREDIBILITY_META, formatRelativeTime } from "@/lib/api";
 import { fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
-import type { IntradayBriefItem, IntradayBriefResponse } from "@/lib/types";
+import { saveStudioBriefSnapshot, type StudioBriefGeneratedDraft } from "@/lib/eventDraftBundle";
+import type { ExpressPostItem, IntradayBriefItem, IntradayBriefResponse } from "@/lib/types";
 import { intradayMaterial, intradayStory } from "@/app/digest/issue";
 
 const SEEN_BRIEF_KEY = "aihot.brief.seen.v1";
@@ -53,6 +59,7 @@ export function IntradayBriefPanel({
   const roundRequest = useRef<AbortController | null>(null);
   const [seenIds, setSeenIds] = useState<string[]>([]);
   const [hasSeenRecord, setHasSeenRecord] = useState(false);
+  const [remixPosts, setRemixPosts] = useState<ExpressPostItem[]>([]);
 
   const activeDateKey = data?.brief_date || briefDate || "today";
 
@@ -201,7 +208,16 @@ export function IntradayBriefPanel({
     return allItems.filter((it) => isItemUnreadOrNew(it)).length;
   }, [brief, hasSeenRecord, seenSet]);
 
-  function sendItemsToStudio(items: ReturnType<typeof intradayStory>[], title: string, skillSlug?: string) {
+  function sendItemsToStudio(
+    items: ReturnType<typeof intradayStory>[],
+    title: string,
+    skillSlug?: string,
+    extras?: {
+      reflection?: string;
+      instruction?: string;
+      generatedDraft?: StudioBriefGeneratedDraft;
+    }
+  ) {
     if (!items.length || loading) return;
     const effectiveSkill = skillSlug || (profile === "creator" ? "x-single-post" : "wechat-deep-article");
     const material = intradayMaterial(items, title, window.location.origin);
@@ -213,11 +229,15 @@ export function IntradayBriefPanel({
       ? { ...material, text: `${creatorNotes}\n\n${material.text}` }
       : material;
     try {
-      const key = crypto.randomUUID();
-      sessionStorage.setItem(
-        "aihot.studio.brief.v1." + key,
-        JSON.stringify({ ...enrichedMaterial, createdAt: Date.now(), admin: Boolean(ADMIN_BASE) })
-      );
+      const key = saveStudioBriefSnapshot({
+        ...enrichedMaterial,
+        sourceLabel: "每日日报选题",
+        reflection: (extras?.reflection || "").trim(),
+        instruction: (extras?.instruction || "").trim(),
+        relatedEventIds: items.map((it) => it.event_id).filter(Boolean).slice(0, 6),
+        generatedDraft: extras?.generatedDraft,
+        admin: Boolean(ADMIN_BASE),
+      });
       push(`/studio?brief=${encodeURIComponent(key)}&skill=${encodeURIComponent(effectiveSkill)}`);
     } catch {
       setError("此标签页无法暂存素材，请复制原文后到发帖工坊粘贴。");
@@ -495,15 +515,33 @@ export function IntradayBriefPanel({
                       {item.source_name} 原文 <ArrowUpRight size={13} />
                     </a>
 
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={() => sendItemsToStudio([item], item.title)}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-accent/35 bg-accent-soft px-2.5 font-semibold text-accent-fg hover:brightness-95"
-                    >
-                      <PenLine size={12} />
-                      写这条
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() =>
+                          setRemixPosts([
+                            intradayItemToRemixPost(
+                              item,
+                              typeof window !== "undefined" ? window.location.origin : ""
+                            ),
+                          ])
+                        }
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-line-strong bg-surface px-2.5 font-medium text-ink-2 hover:border-accent hover:text-accent-fg"
+                      >
+                        <Wand2 size={12} />
+                        一键二创
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => sendItemsToStudio([item], item.title)}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-accent/35 bg-accent-soft px-2.5 font-semibold text-accent-fg hover:brightness-95"
+                      >
+                        <PenLine size={12} />
+                        写这条
+                      </button>
+                    </div>
                   </footer>
                 </article>
               );
@@ -702,6 +740,23 @@ export function IntradayBriefPanel({
           </div>
         )}
       </section>
+
+      <QuickRemixDrawer
+        posts={remixPosts}
+        initialPlatform={profile === "creator" ? "x_thread" : "wechat"}
+        onClose={() => setRemixPosts([])}
+        onOpenStudio={(selected, skillSlug, extras) => {
+          const matched = headlines.filter((h) =>
+            selected.some((p) => p.event_id === h.event_id)
+          );
+          sendItemsToStudio(
+            matched.length ? matched : headlines.slice(0, 1),
+            selected[0]?.event_title || "日报头条二创",
+            skillSlug,
+            extras
+          );
+        }}
+      />
     </div>
   );
 }

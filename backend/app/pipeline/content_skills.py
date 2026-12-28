@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 
@@ -612,9 +613,23 @@ def _infer_platform(text: str) -> str:
     lower = text.lower()
     if any(k in lower for k in ("今日头条", "头条号", "toutiao")):
         return "toutiao"
-    if any(k in lower for k in ("x 单帖", "x 单推", "x_post", "x-single-post")):
+    if any(
+        k in lower
+        for k in (
+            "x 单帖",
+            "x 单推",
+            "单条推文",
+            "单推",
+            "single tweet",
+            "280 字符",
+            "280字符",
+            "280加权",
+            "x_post",
+            "x-single-post",
+        )
+    ):
         return "x_post"
-    if any(k in lower for k in ("x-growth", "x 平台", "twitter", "x_thread", "串推", "推文", "发推")):
+    if any(k in lower for k in ("x-growth", "x 平台", "twitter", "x_thread", "串推", "串帖", "推文", "发推")):
         return "x_thread"
     if any(k in lower for k in ("公众号", "wechat", "微信长文")):
         return "wechat"
@@ -622,7 +637,7 @@ def _infer_platform(text: str) -> str:
         return "xiaohongshu"
     if any(k in lower for k in ("短视频", "口播", "抖音", "视频号", "short_video", "reels", "shorts")):
         return "short_video"
-    if any(k in lower for k in ("知乎", "github", "开源", "测评", "专栏", "newsletter")):
+    if any(k in lower for k in ("知乎", "github", "开源", "测评", "专栏", "newsletter", "substack", "论文导读")):
         return "newsletter"
     return "custom"
 
@@ -735,16 +750,21 @@ def parse_skill_markdown(
     if raw_name and re.fullmatch(r"[a-z0-9\-_]+", raw_name) and h1_match:
         display_name = h1_match.group(1).strip()[:160]
 
-    raw_slug = str(meta.get("slug") or raw_name or display_name)
-    slug = re.sub(r"[^a-z0-9\-]+", "-", raw_slug.lower()).strip("-") or "custom-skill"
-
     desc = re.sub(r"\s+", " ", str(meta.get("description") or "")).strip()
     if not desc:
         desc = "通过标准 SKILL.md 导入的自定义内容创作技能"
 
     platform = str(meta.get("platform") or "").strip().lower()
+    if platform == "x":
+        platform = "x_post"
     if platform not in ("x_thread", "x_post", "wechat", "toutiao", "xiaohongshu", "short_video", "newsletter", "custom"):
         platform = _infer_platform(f"{raw_name} {display_name} {desc} {body[:600]}")
+
+    raw_slug = str(meta.get("slug") or raw_name or display_name)
+    slug = re.sub(r"[^a-z0-9\-]+", "-", raw_slug.lower()).strip("-")
+    if not slug:
+        digest = hashlib.sha1(f"{platform}:{display_name}".encode("utf-8")).hexdigest()[:6]
+        slug = f"{platform.replace('_', '-')}-skill-{digest}"
 
     try:
         max_len = int(meta.get("max_length") or 2200)

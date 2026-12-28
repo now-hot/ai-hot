@@ -45,6 +45,7 @@ import {
   sourceAvatarMeta,
 } from "@/lib/api";
 import { clearClientCache, fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
+import { saveStudioBriefSnapshot, type StudioBriefGeneratedDraft } from "@/lib/eventDraftBundle";
 import type {
   ExpressAskResponse,
   ExpressPostItem,
@@ -915,7 +916,11 @@ export function ExpressClient({
   function sendPostsToStudio(
     selectedPosts: ExpressPostItem[],
     skillSlug: string,
-    extras?: { reflection?: string; instruction?: string }
+    extras?: {
+      reflection?: string;
+      instruction?: string;
+      generatedDraft?: StudioBriefGeneratedDraft;
+    }
   ) {
     if (!selectedPosts.length) return;
     // Single post with linked event & single-event skill can also carry full rich Express text via brief snapshot so original quote is never lost!
@@ -942,24 +947,28 @@ export function ExpressClient({
           .filter((u) => /^https?:\/\//i.test(u))
       )
     ).slice(0, 12);
+    const relatedEventIds = Array.from(
+      new Set(
+        selectedPosts
+          .map((p) => p.event_id)
+          .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      )
+    ).slice(0, 6);
 
     try {
-      const key = crypto.randomUUID();
-      sessionStorage.setItem(
-        "aihot.studio.brief.v1." + key,
-        JSON.stringify({
-          title,
-          text,
-          urls,
-          missing: [],
-          count: selectedPosts.length,
-          sourceLabel: "AI 速递一手素材",
-          reflection: (extras?.reflection || "").trim(),
-          instruction: (extras?.instruction || "").trim(),
-          createdAt: Date.now(),
-          admin: Boolean(ADMIN_BASE),
-        })
-      );
+      const key = saveStudioBriefSnapshot({
+        title,
+        text,
+        urls,
+        missing: [],
+        count: selectedPosts.length,
+        sourceLabel: "AI 速递一手素材",
+        reflection: (extras?.reflection || "").trim(),
+        instruction: (extras?.instruction || "").trim(),
+        relatedEventIds,
+        generatedDraft: extras?.generatedDraft,
+        admin: Boolean(ADMIN_BASE),
+      });
       push(`/studio?brief=${encodeURIComponent(key)}&skill=${encodeURIComponent(skillSlug)}`);
     } catch {
       if (single && selectedPosts[0].event_id) {

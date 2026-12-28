@@ -554,3 +554,88 @@ def test_model_input_preserves_individual_event_scope_and_omits_unselected_comme
     user = calls[0][1]["content"]
     assert "不应泄漏" not in user and "限桌面版。" in user and two.summary in user
     assert [m["标题"] for m in json.loads(user)["事件"]] == [one.title, two.title]
+
+
+def test_admin_skills_include_editorial_guide_only_for_untouched_builtins(client, db_session):
+    seed_builtin_content_skills(db_session)
+    skills = client.get("/api/studio/skills").json()
+    wechat = next(s for s in skills if s["slug"] == "wechat-deep-article")
+    assert "读者" in wechat["editorial_guide"]
+
+    row = db_session.scalar(select(ContentSkill).where(ContentSkill.slug == "wechat-deep-article"))
+    row.system_prompt = "管理员私密定制提示词"
+    db_session.commit()
+
+    skills_after = client.get("/api/studio/skills").json()
+    wechat_after = next(s for s in skills_after if s["slug"] == "wechat-deep-article")
+    assert wechat_after["editorial_guide"] == ""
+
+
+def test_chinese_skill_markdown_generates_distinct_slug_and_infers_single_post():
+    md_single = """---
+name: 犀利单条推文快评
+description: 在 280 字符内用一句话讲清 AI 模型核心变化与硬数据
+---
+直接输出一条 100 字以内的单条推文，不加编号。
+"""
+    parsed_single = parse_skill_markdown(md_single)
+    assert parsed_single["platform"] == "x_post"
+    assert parsed_single["slug"].startswith("x-post-skill-")
+
+    md_zhihu = """---
+name: 知乎硬核开源项目拆解
+description: 面向工程师深度测评 GitHub 热门仓库架构
+---
+先给结论，再拆解架构与部署边界。
+"""
+    parsed_zhihu = parse_skill_markdown(md_zhihu)
+    assert parsed_zhihu["platform"] == "newsletter"
+    assert parsed_zhihu["slug"].startswith("newsletter-skill-")
+    assert parsed_zhihu["slug"] != parsed_single["slug"]
+
+
+def test_llm_markdown_fence_stripped_and_x_post_trailing_hashtags_trimmed(client, db_session, monkeypatch):
+    seed_builtin_content_skills(db_session)
+    ev = Event(
+        slug="x-tag-trim",
+        title="New Inference Engine",
+        title_zh="新一代推理引擎发布",
+        summary="新引擎将首字延迟降低 45%，支持单卡离线部署。",
+        primary_url="https://example.org/inference-engine",
+    )
+    db_session.add(ev)
+    db_session.commit()
+
+    config = SimpleNamespace(is_ready=True, provider_preset="test", model="mock")
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: config)
+    monkeypatch.setattr(content_studio, "assert_ai_budget_available", lambda db, cfg: None)
+    monkeypatch.setattr(content_studio, "record_ai_usage", lambda db, succeeded: None)
+
+    # 126 Chinese chars = 252 weight; + newline (1) + URL (23) = 276 <= 280,
+    # whereas adding trailing " #AI #推理引擎 #大模型" (+24 weight = 300 > 280) overflows without trailing-tag trim.
+    body_core = (
+        "新推理引擎把首字延迟压低了四成五，单张消费级显卡就能在本地跑满吞吐。对需要私有化部署的团队来说，"
+        "最直接的变化是省去了跨机通信配置与复杂的集群运维步骤，但目前官方仅开放了桌面端测试版本，"
+        "企业级高并发批处理的速率限额与多机扩展方案仍待后续文档进一步公布。"
+    )
+    fenced_md = f"```markdown\n{body_core} #AI #推理引擎 #大模型\n```"
+
+    async def fake_call(_cfg, _messages, **_kwargs):
+        return json.dumps(
+            {
+                "title": "新推理引擎简评",
+                "content_md": fenced_md,
+                "hashtags": ["#AI", "#推理引擎"],
+            },
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(content_studio, "chat_completion", fake_call)
+    res = client.post("/api/studio/generate", json={"skill_id": "x-single-post", "event_ids": [ev.id]})
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert "```" not in out["content_md"]
+    assert "#推理引擎" not in out["content_md"]
+    assert ev.primary_url in out["content_md"]
+    assert out["metadata_json"]["hashtags"] == ["#AI", "#推理引擎"]
+
