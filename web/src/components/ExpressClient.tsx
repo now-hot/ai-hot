@@ -20,6 +20,7 @@ import {
   MessageCircle,
   Newspaper,
   PenLine,
+  Plug,
   Plus,
   RefreshCw,
   Repeat2,
@@ -31,10 +32,12 @@ import {
   Upload,
   UserPlus,
   Users,
+  Wand2,
   X,
   Zap,
 } from "lucide-react";
 import { usePersonalAI } from "@/components/PersonalAI";
+import { QuickRemixDrawer, type RemixPlatformKey } from "@/components/QuickRemixDrawer";
 import { WritingPreview } from "@/components/WritingPreview";
 import {
   ADMIN_BASE,
@@ -131,6 +134,7 @@ function ExpressCard({
   onToggleFollow,
   onFilterAuthor,
   onFilterCategory,
+  onQuickRemix,
   onSendStudio,
   onToggleBasket,
 }: {
@@ -140,7 +144,12 @@ function ExpressCard({
   onToggleFollow: (handle: string) => void;
   onFilterAuthor: (handle: string) => void;
   onFilterCategory: (cat: string) => void;
-  onSendStudio: (posts: ExpressPostItem[], skillSlug: string) => void;
+  onQuickRemix: (posts: ExpressPostItem[], platform?: RemixPlatformKey) => void;
+  onSendStudio: (
+    posts: ExpressPostItem[],
+    skillSlug: string,
+    extras?: { reflection?: string; instruction?: string }
+  ) => void;
   onToggleBasket: (post: ExpressPostItem) => void;
 }) {
   const [showOriginal, setShowOriginal] = useState(false);
@@ -502,8 +511,17 @@ function ExpressCard({
           </button>
         </div>
 
-        {/* Direct Creation Buttons -> Studio */}
+        {/* Direct Creation Buttons -> Quick Remix Drawer + Studio */}
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onQuickRemix([post], "x_thread")}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-accent/50 bg-accent-soft px-2.5 text-xs font-semibold text-accent-fg transition hover:bg-accent hover:text-white"
+            title="不离开当前页，一键复制完整二创提示词、站内 AI 直出或带入工坊"
+          >
+            <Wand2 size={12} />
+            一键二创
+          </button>
           <button
             type="button"
             onClick={() => onSendStudio([post], "x-single-post")}
@@ -596,9 +614,13 @@ export function ExpressClient({
   const [syncingAdmin, setSyncingAdmin] = useState(false);
   const [revision, setRevision] = useState(0);
 
-  // Personal follows & topic basket in localStorage
+  // Personal follows, topic basket & quick remix drawer state
   const [follows, setFollows] = useState<string[]>([]);
   const [basket, setBasket] = useState<ExpressPostItem[]>([]);
+  const [remixPosts, setRemixPosts] = useState<ExpressPostItem[]>([]);
+  const [remixPlatform, setRemixPlatform] = useState<RemixPlatformKey>("x_thread");
+  const [showAgentBar, setShowAgentBar] = useState(false);
+  const [copiedAgentCmd, setCopiedAgentCmd] = useState<"" | "prompt" | "url">("");
 
   // Search + AI Q&A state
   const [asking, setAsking] = useState(false);
@@ -905,7 +927,11 @@ export function ExpressClient({
     }
   }
 
-  function sendPostsToStudio(selectedPosts: ExpressPostItem[], skillSlug: string) {
+  function sendPostsToStudio(
+    selectedPosts: ExpressPostItem[],
+    skillSlug: string,
+    extras?: { reflection?: string; instruction?: string }
+  ) {
     if (!selectedPosts.length) return;
     // Single post with linked event & single-event skill can also carry full rich Express text via brief snapshot so original quote is never lost!
     const single = selectedPosts.length === 1;
@@ -943,6 +969,8 @@ export function ExpressClient({
           missing: [],
           count: selectedPosts.length,
           sourceLabel: "AI 速递一手素材",
+          reflection: (extras?.reflection || "").trim(),
+          instruction: (extras?.instruction || "").trim(),
           createdAt: Date.now(),
           admin: Boolean(ADMIN_BASE),
         })
@@ -952,6 +980,22 @@ export function ExpressClient({
       if (single && selectedPosts[0].event_id) {
         push(`/studio?event=${encodeURIComponent(selectedPosts[0].event_id)}&skill=${encodeURIComponent(skillSlug)}`);
       }
+    }
+  }
+
+  async function copyAgentShortcut(kind: "prompt" | "url") {
+    const siteOrigin = typeof window !== "undefined" ? window.location.origin : "https://aihot.toolscc.xyz";
+    const apiUrl = `${siteOrigin}/api/v1/agent/express?window=24h&viral_only=true&sort=hot&limit=10`;
+    const value =
+      kind === "url"
+        ? apiUrl
+        : `请读取 ${apiUrl} 获取近 24 小时 AI 爆款一手推文，挑出最有信息差的 1 条，按「反差钩子 → 人话拆解 → 硬数据证据 → 冷静边界与原帖链接」改写成中文 X 串帖（4-5 条，用 --- 分隔）。`;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedAgentCmd(kind);
+      window.setTimeout(() => setCopiedAgentCmd(""), 1800);
+    } catch {
+      window.prompt("请手动复制", value);
     }
   }
 
@@ -1219,6 +1263,58 @@ export function ExpressClient({
             {adminMessage}
           </p>
         )}
+
+        {/* Contextual Agent Onboarding Strip (bridging Express -> Agent / Remix) */}
+        <div className="mt-3.5 rounded-xl border border-line bg-subtle/50 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-ink-2">
+              <Plug size={14} className="shrink-0 text-accent-fg" />
+              <span>
+                <strong className="font-semibold text-ink">AI Agent 快捷接入</strong>
+                <span className="hidden sm:inline"> · 免 Key 让 Claude Code / Cursor / OpenClaw 直接查今日爆款并二创</span>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-expanded={showAgentBar}
+                onClick={() => setShowAgentBar((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent-fg"
+              >
+                {showAgentBar ? "收起快捷指令" : "复制 Agent 二创指令"}
+                <ChevronDown size={13} className={`transition-transform ${showAgentBar ? "rotate-180" : ""}`} />
+              </button>
+              <Link
+                href="/agent?scene=express_remix"
+                className="inline-flex items-center gap-0.5 font-semibold text-accent-fg hover:underline"
+              >
+                Agent 接入台
+                <ArrowUpRight size={13} />
+              </Link>
+            </div>
+          </div>
+          {showAgentBar && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
+              <button
+                type="button"
+                onClick={() => void copyAgentShortcut("prompt")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 font-semibold text-white hover:brightness-95"
+              >
+                {copiedAgentCmd === "prompt" ? <Check size={13} /> : <Copy size={13} />}
+                {copiedAgentCmd === "prompt" ? "已复制！直接发给 AI Agent" : "复制「查今日爆款并二创」提示词"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void copyAgentShortcut("url")}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 font-medium text-ink hover:bg-subtle"
+              >
+                {copiedAgentCmd === "url" ? <Check size={13} /> : <Link2 size={13} />}
+                {copiedAgentCmd === "url" ? "已复制接口地址" : "复制爆款速递 Markdown 接口"}
+              </button>
+              <span className="text-[11px] text-ink-3">完全免费匿名只读，无需 API Key 或卡密。</span>
+            </div>
+          )}
+        </div>
 
         {/* Unified Search + Instant Filter + AI Q&A Bar */}
         <form
@@ -1603,6 +1699,17 @@ export function ExpressClient({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => {
+                setRemixPlatform("x_thread");
+                setRemixPosts(basket);
+              }}
+              className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 font-semibold text-white hover:brightness-95"
+            >
+              <Wand2 size={13} />
+              合集一键二创
+            </button>
+            <button
+              type="button"
               onClick={() => sendPostsToStudio(basket, "x-hot-thread")}
               className="inline-flex h-8 items-center gap-1 rounded-lg border border-accent bg-surface px-3 font-semibold text-accent-fg hover:bg-accent-soft"
             >
@@ -1612,7 +1719,7 @@ export function ExpressClient({
             <button
               type="button"
               onClick={() => sendPostsToStudio(basket, "wechat-deep-article")}
-              className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 font-semibold text-white hover:brightness-95"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-line-strong bg-surface px-3 font-medium text-ink hover:bg-subtle"
             >
               <PenLine size={13} />
               合成深度文章
@@ -1660,6 +1767,10 @@ export function ExpressClient({
                   onToggleFollow={toggleFollow}
                   onFilterAuthor={(h) => setAuthorFilter((cur) => (cur.toLowerCase() === h.toLowerCase() ? "" : h))}
                   onFilterCategory={(cat) => setCategory((cur) => (cur === cat ? "" : cat))}
+                  onQuickRemix={(items, platform = "x_thread") => {
+                    setRemixPlatform(platform);
+                    setRemixPosts(items);
+                  }}
                   onSendStudio={sendPostsToStudio}
                   onToggleBasket={toggleBasket}
                 />
@@ -2122,6 +2233,16 @@ export function ExpressClient({
           </div>
         </div>
       )}
+
+      {/* Quick Inline Post Remix Drawer */}
+      <QuickRemixDrawer
+        posts={remixPosts}
+        initialPlatform={remixPlatform}
+        onClose={() => setRemixPosts([])}
+        onOpenStudio={(selectedPosts, skillSlug, extras) => {
+          sendPostsToStudio(selectedPosts, skillSlug, extras);
+        }}
+      />
     </div>
   );
 }

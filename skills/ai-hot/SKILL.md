@@ -14,7 +14,7 @@ Set `AIHOT_BASE` (default `https://aihot.toolscc.xyz`):
 | Endpoint | Purpose |
 |---|---|
 | `GET $AIHOT_BASE/api/v1/agent` | Markdown capability & category index |
-| `GET $AIHOT_BASE/api/v1/agent/express?window=24h&lang=zh\|en\|bi` | First-hand AI Express timeline (monitored labs, founders, researchers via X/Bluesky/RSS) |
+| `GET $AIHOT_BASE/api/v1/agent/express?window=24h&viral_only=true&sort=hot&lang=zh\|en\|bi` | First-hand AI Express timeline (monitored labs, founders, researchers via X/Bluesky/RSS; supports `viral_only`, `role`, `category`, `q`) |
 | `GET $AIHOT_BASE/api/v1/agent/featured?profile=news\|creator\|research&lang=zh\|en\|bi` | Quota-balanced news highlights with credibility labels and 30-day prior context |
 | `GET $AIHOT_BASE/api/v1/agent/latest?window=24h&limit=15` | Latest deduplicated events |
 | `GET $AIHOT_BASE/api/v1/agent/hot?window=24h&limit=15` | Time-decayed hot events |
@@ -32,4 +32,7 @@ Set `AIHOT_BASE` (default `https://aihot.toolscc.xyz`):
 1. Always preserve source attribution and credibility status (`official_confirmed`, `code_verified`, `multi_source`, `community_buzz`, `unverified`).
 2. Use `profile=creator` when drafting social posts/threads (returns topic hook, writing angles, controversy points) and `profile=research` for papers/repos/benchmarks.
 3. Use `lang=bi` when both Chinese summary and original English titles/quotes are needed.
-4. **Self-hosted MCP**: If running your own AI HOT instance, Streamable HTTP MCP is available at `POST <SELF_HOSTED_API>/mcp` (requires `Authorization: Bearer <AIHOT_MCP_TOKEN>` when `AIHOT_PUBLIC_MODE=true`; public `aihot.toolscc.xyz` exposes anonymous read-only `/api/v1/agent/*` instead of `/mcp`).
+4. **Post Remix Workflow (帖子二创)**:
+   - Fetch viral first-hand dispatches via `GET $AIHOT_BASE/api/v1/agent/express?viral_only=true&sort=hot&window=24h` or creator highlights via `GET $AIHOT_BASE/api/v1/agent/featured?profile=creator`.
+   - Structure remixes around: **concrete hook/contrast → plain-language breakdown → hard numbers/quotes → honest boundary + original source link**. Never fabricate personal benchmarks or clickbait.
+5. **Self-hosted MCP**: If running your own AI HOT instance, Streamable HTTP MCP is available at `POST <SELF_HOSTED_API>/mcp` (requires `Authorization: Bearer <AIHOT_MCP_TOKEN>` when `AIHOT_PUBLIC_MODE=true`; public `aihot.toolscc.xyz` exposes anonymous read-only `/api/v1/agent/*` instead of `/mcp`).

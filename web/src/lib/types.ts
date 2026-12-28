@@ -721,6 +721,8 @@ export interface ExpressPostItem {
     velocity_per_hour?: number;
     likes_delta?: number;
     views_delta?: number;
+    thread_count?: number;
+    fx_thread_enriched?: boolean;
   };
   repost_accounts_count: number;
   propagations: ExpressPropagationItem[];

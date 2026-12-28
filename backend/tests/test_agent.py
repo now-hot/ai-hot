@@ -121,3 +121,66 @@ def test_public_capabilities_and_skill_bound_to_site(client, public_news):
     assert client.get("/api/settings").status_code in (401, 404)
     assert client.post("/mcp", json={}).status_code == 401
     assert client.post(API + "/hot").status_code == 405
+
+
+def test_agent_express_viral_filter_and_metrics(client, db_session, monkeypatch):
+    from app.models import ExpressPost
+
+    now = utc_now()
+    monkeypatch.setattr(agent, "utc_now", lambda: now)
+    monkeypatch.setattr(settings, "aihot_public_mode", True)
+    monkeypatch.setattr(settings, "aihot_public_origin", ORIGIN)
+
+    viral_post = ExpressPost(
+        platform="x",
+        external_post_id="2138000000000000901",
+        canonical_url="https://x.com/OpenAI/status/2138000000000000901",
+        author_handle="OpenAI",
+        author_name="OpenAI",
+        author_role="company",
+        is_official=True,
+        original_text="Introducing GPT-Ada with 92% benchmark score.",
+        translated_text="发布 GPT-Ada，基准测试达到 92%。",
+        language="en",
+        translation_status="free_translated",
+        is_ai_relevant=True,
+        express_category="new_model",
+        metrics_json={"likes": 1800, "views": 250000, "reposts": 420, "thread_count": 4},
+        importance_score=92.0,
+        published_at=now - timedelta(hours=2),
+        first_seen_at=now - timedelta(hours=2),
+        last_activity_at=now - timedelta(hours=2),
+    )
+    quiet_post = ExpressPost(
+        platform="x",
+        external_post_id="2138000000000000902",
+        canonical_url="https://x.com/blogger_x/status/2138000000000000902",
+        author_handle="blogger_x",
+        author_name="Blogger X",
+        author_role="blogger",
+        is_official=False,
+        original_text="Casual thought about AI tools today.",
+        translated_text="今天随手聊聊 AI 工具。",
+        language="en",
+        translation_status="free_translated",
+        is_ai_relevant=True,
+        express_category="opinion",
+        metrics_json={"likes": 5, "views": 200},
+        importance_score=40.0,
+        published_at=now - timedelta(hours=1),
+        first_seen_at=now - timedelta(hours=1),
+        last_activity_at=now - timedelta(hours=1),
+    )
+    db_session.add_all([viral_post, quiet_post])
+    db_session.commit()
+
+    all_resp = client.get(API + "/express?window=24h&sort=latest")
+    assert all_resp.status_code == 200
+    assert "Blogger X" in all_resp.text and "OpenAI" in all_resp.text
+    assert all_resp.text.index("Blogger X") < all_resp.text.index("OpenAI")
+
+    viral_resp = client.get(API + "/express?window=24h&viral_only=true&sort=hot")
+    assert viral_resp.status_code == 200
+    assert "爆款精选" in viral_resp.text
+    assert "OpenAI" in viral_resp.text and "Blogger X" not in viral_resp.text
+    assert "1,800 赞" in viral_resp.text and "4 条串推" in viral_resp.text

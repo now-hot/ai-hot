@@ -664,6 +664,11 @@ export function StudioClient({
           setNotice({ type: "err", text: "所选材料中第 " + missing.join("、") + " 条仅有标题。请核对来源，补充正文或移除对应条目。" });
         }
         setMaterialUrls(snapshot.urls.filter((url: unknown) => typeof url === "string" && /^https?:\/\//i.test(url)));
+        const snapRef = typeof snapshot.reflection === "string" ? snapshot.reflection.trim() : "";
+        const snapInst = typeof snapshot.instruction === "string" ? snapshot.instruction.trim() : "";
+        if (snapRef) setMyReflection(snapRef);
+        if (snapInst) setExtraInstruction(snapInst);
+        if (snapRef || snapInst) setShowOptions(true);
       } catch {
         setNotice({ type: "err", text: "未读到本期简报，请在原来的标签页从简报重新选材。" });
       }
@@ -2464,6 +2469,17 @@ export function StudioClient({
                     : <span className="text-accent-fg">{modelName}</span>)}
                 </div>
                 <div className={styles.submit}>
+                  {!generating && !blank && !effectiveAiReady && (
+                    <button
+                      type="button"
+                      disabled={!canGenerate}
+                      onClick={() => void handleGenerate(true, true)}
+                      className={toolStyle}
+                      title="复制完整写作指令与一手素材，粘贴到任意外部 AI 即可生成"
+                    >
+                      {copiedKey === "writing-prompt" ? <><Check size={14} />已复制提示词</> : <><Copy size={14} />复制二创提示词</>}
+                    </button>
+                  )}
                   {!generating && !blank && <button type="button" disabled={!canGenerate} onClick={() => void handleGenerate(true)}
                     className={toolStyle} title="仅按原文整理，不调用 AI">仅整理原文</button>}
                   {primaryAction}
