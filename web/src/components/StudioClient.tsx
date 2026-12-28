@@ -662,7 +662,7 @@ export function StudioClient({
   }
 
   useEffect(() => {
-    if (!sourceView || sourceTab !== "express" || expressLoaded || loadingExpress) return;
+    if (!sourceView || sourceTab !== "express" || expressLoaded) return;
     const controller = new AbortController();
     setLoadingExpress(true);
     apiFetch("/api/express?date=7d&viral_only=true&limit=60", { signal: controller.signal })
@@ -677,15 +677,14 @@ export function StudioClient({
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setExpressLoaded(true);
           setNotice({ type: "err", text: "未能加载近期一手速递爆帖，请稍后重试。" });
         }
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoadingExpress(false);
+        setLoadingExpress(false);
       });
     return () => controller.abort();
-  }, [sourceView, sourceTab, expressLoaded, loadingExpress]);
+  }, [sourceView, sourceTab, expressLoaded]);
 
   const filteredExpress = useMemo(() => {
     const q = expressFilter.trim().toLowerCase();
