@@ -69,7 +69,7 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("GeminiApp", "Google Gemini", "company", "Google", ["Gemini", "Multimodal"], "Gemini 应用与多模态进展",
           rss_url="https://blog.google/products-and-platforms/products/gemini/rss/", entities=["Google", "Gemini"], priority=94, is_official=True),
     _acct("xai", "xAI", "company", "xAI", ["Grok", "Compute"], "xAI 与 Grok 官方发布",
-          entities=["xAI", "Grok"], priority=96, is_official=True),
+          x_handle="grok", entities=["xAI", "Grok"], priority=96, is_official=True),
     _acct("AIatMeta", "Meta AI", "company", "Meta", ["Llama", "Open-Weight"], "Meta AI 与 Llama 开源模型官方动态",
           rss_url="https://engineering.fb.com/category/ml-applications/feed/", entities=["Meta"], priority=96, is_official=True),
     _acct("deepseek_ai", "DeepSeek", "company", "DeepSeek", ["DeepSeek", "Reasoning", "Open-Weight"], "深度求索 DeepSeek 官方模型与开源系统发布",
@@ -261,7 +261,7 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("natfriedman", "Nat Friedman", "investor", "NFDG", ["Infra", "AI Coding", "Science"], "前 GitHub CEO，活跃的 AI 基础设施与科学计算投资人",
           priority=88),
     _acct("benedictevans", "Benedict Evans", "investor", "Independent Analyst", ["Macro", "Platform Shift", "Enterprise"], "全球科技宏观战略与 AI 平台周期独立分析师",
-          priority=86),
+          x_handle="", rss_url="https://www.ben-evans.com/benedictevans?format=rss", priority=86),
 
     # === 7. 中文 AI 创作者与深度媒体 (cn_creator) ===
     _acct("dotey", "宝玉", "cn_creator", "独立创作者", ["Prompting", "Translation", "Insights"], "高质量海外一手 AI 访谈精译、提示词工程与实战洞察",
@@ -275,7 +275,7 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("jiqizhixin", "机器之心", "cn_creator", "机器之心", ["Research", "Industry", "CN AI"], "中文专业 AI 技术与产业深度报道",
           rss_url="https://www.jiqizhixin.com/rss", priority=92),
     _acct("QbitAI", "量子位", "cn_creator", "量子位", ["News", "Models", "Startups"], "中文大模型、具身智能与创业快讯追踪",
-          priority=90),
+          x_handle="", priority=90),
     _acct("sspai_com", "少数派 AI", "cn_creator", "少数派", ["Workflow", "Review", "Tools"], "面向效率工具用户的深度 AI 实测与工作流指南",
           rss_url="https://sspai.com/feed", priority=85),
 ]
@@ -301,6 +301,10 @@ def seed_monitored_accounts(db: Session) -> int:
                 and acct.x_handle != spec.get("x_handle", "")
             ):
                 acct.x_handle = spec.get("x_handle", "")
+                if isinstance(acct.connector_state_json, dict) and "fx" in acct.connector_state_json:
+                    next_state = dict(acct.connector_state_json)
+                    next_state.pop("fx", None)
+                    acct.connector_state_json = next_state
                 updated = True
             elif not acct.x_handle and spec.get("x_handle"):
                 acct.x_handle = spec["x_handle"]
@@ -317,6 +321,17 @@ def seed_monitored_accounts(db: Session) -> int:
             if not acct.entity_aliases and spec.get("entity_aliases"):
                 acct.entity_aliases = spec["entity_aliases"]
                 updated = True
+            # Unlock accounts previously trapped in long 404/500 backoffs before schema_ver=2 multi-stage fallback
+            if isinstance(acct.connector_state_json, dict) and isinstance(acct.connector_state_json.get("fx"), dict):
+                fx_sub = dict(acct.connector_state_json["fx"])
+                if fx_sub.get("schema_ver") != 2:
+                    fx_sub.pop("backoff_until", None)
+                    fx_sub.pop("fail_streak", None)
+                    fx_sub["schema_ver"] = 2
+                    next_state = dict(acct.connector_state_json)
+                    next_state["fx"] = fx_sub
+                    acct.connector_state_json = next_state
+                    updated = True
     if added or updated:
         db.commit()
     return added

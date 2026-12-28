@@ -90,10 +90,16 @@ class Settings(BaseSettings):
     x_fxtwitter_fallback_base_url: str = ""
     # Polite pacing between FxTwitter requests to avoid burst throttling / IP bans
     x_fxtwitter_request_interval_seconds: float = 0.6
+    # Page size for /2/profile/{target}/statuses (smaller than 20 avoids CF Worker truncation)
+    x_fxtwitter_timeline_count: int = 15
     # Fallback to /2/profile/{handle}/statuses?with_replies=1 on timeout or HTTP 500
     x_fxtwitter_with_replies_fallback: bool = True
-    # Max X posts per express cycle enriched with full thread/media via /2/thread/{id}
-    x_fxtwitter_thread_enrich_limit: int = 5
+    # Secondary fallback to /2/profile/{target}/media when statuses & with_replies both return 500
+    x_fxtwitter_media_fallback: bool = True
+    # Max X posts per express cycle enriched/refreshed via /2/thread/{id}
+    x_fxtwitter_thread_enrich_limit: int = 8
+    # Periodically refresh recent (<24h) X posts' live metrics & follow-up self-thread segments
+    x_fxtwitter_metric_refresh_enabled: bool = True
 
     # Editorial & digest quota balancing defaults (configurable per deployment)
     quota_max_per_source: int = 3

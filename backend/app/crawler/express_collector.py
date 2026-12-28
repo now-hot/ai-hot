@@ -23,6 +23,7 @@ from app.models import Event, EventItem, ExpressPost, MonitoredAccount, RawItem,
 from app.pipeline.deep_reader import clean_summary_text, is_foreign_non_zh_en
 from app.pipeline.express_classifier import (
     backlink_orphan_express_posts,
+    compute_express_scores,
     translate_pending_express_posts,
     upsert_express_post_and_propagation,
 )
@@ -51,9 +52,11 @@ _fx_runtime_stats: dict[str, Any] = {
 }
 
 _FX_PERMANENT_STATUS = frozenset({400, 404, 410})
+_FX_HARD_ABORT_STATUS = frozenset({400, 410, 503})
 _FX_CIRCUIT_BREAKER_THRESHOLD = 15
 _FX_MAX_POST_AGE_DAYS = 7
 _FX_STALE_MINUTES = 8
+_FX_PREFERRED_MODE_TTL_HOURS = 6
 
 
 def _fx_pacing_delay() -> float:
@@ -211,6 +214,9 @@ def get_fxtwitter_health(db: Session | None = None) -> dict[str, Any]:
         last_duration_ms = int(stored_fx.get("last_duration_ms") or 0)
         degraded_cycles = int(stored_fx.get("consecutive_degraded_cycles") or 0)
         backed_off = int(stored_fx.get("backed_off_handles") or 0)
+        rest_id_cached = int(stored_fx.get("rest_id_cached_handles") or 0)
+        protected_cnt = int(stored_fx.get("protected_handles") or 0)
+        alt_mode_cnt = int(stored_fx.get("preferred_alt_handles") or 0)
         active_base_url = stored_fx.get("active_base_url") or settings.x_fxtwitter_base_url
     else:
         last_cycle = _parse_iso_dt(_fx_runtime_stats.get("last_cycle_at"))
@@ -222,6 +228,9 @@ def get_fxtwitter_health(db: Session | None = None) -> dict[str, Any]:
         last_duration_ms = int(_fx_runtime_stats.get("last_duration_ms") or 0)
         degraded_cycles = int(_fx_runtime_stats.get("consecutive_degraded_cycles") or 0)
         backed_off = sum(1 for ts in _fx_backoff_until.values() if ts > now)
+        rest_id_cached = int(_fx_runtime_stats.get("rest_id_cached_handles") or 0)
+        protected_cnt = int(_fx_runtime_stats.get("protected_handles") or 0)
+        alt_mode_cnt = int(_fx_runtime_stats.get("preferred_alt_handles") or 0)
         active_base_url = _fx_runtime_stats.get("active_base_url") or settings.x_fxtwitter_base_url
 
     if not settings.x_fxtwitter_enabled:
@@ -251,6 +260,9 @@ def get_fxtwitter_health(db: Session | None = None) -> dict[str, Any]:
         "last_failed": last_failed,
         "consecutive_degraded_cycles": degraded_cycles,
         "backed_off_handles": backed_off,
+        "rest_id_cached_handles": rest_id_cached,
+        "protected_handles": protected_cnt,
+        "preferred_alt_handles": alt_mode_cnt,
         "last_circuit_break_at": last_break.isoformat() if last_break else None,
         "cooldown_until": cooldown_until.isoformat() if (cooldown_until and now < cooldown_until) else None,
     }
@@ -861,6 +873,45 @@ def _fx_quoted(post: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _fx_mode_url(base: str, target_ref: str, mode: str, count: int) -> str:
+    if mode == "with_replies":
+        return f"{base}/2/profile/{target_ref}/statuses?with_replies=1&count={count}"
+    if mode == "media":
+        return f"{base}/2/profile/{target_ref}/media?count={min(count, 12)}"
+    return f"{base}/2/profile/{target_ref}/statuses?count={count}"
+
+
+def _fx_candidate_modes(preferred_mode: str) -> list[str]:
+    modes: list[str] = []
+    if preferred_mode == "with_replies" and settings.x_fxtwitter_with_replies_fallback:
+        modes.append("with_replies")
+    elif preferred_mode == "media" and settings.x_fxtwitter_media_fallback:
+        modes.append("media")
+    if "statuses" not in modes:
+        modes.append("statuses")
+    if settings.x_fxtwitter_with_replies_fallback and "with_replies" not in modes:
+        modes.append("with_replies")
+    if settings.x_fxtwitter_media_fallback and "media" not in modes:
+        modes.append("media")
+    return modes
+
+
+def _fx_flatten_results(raw_results: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_results, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_results:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "thread" and isinstance(item.get("statuses"), list):
+            for sub in item["statuses"]:
+                if isinstance(sub, dict):
+                    out.append(sub)
+        else:
+            out.append(item)
+    return out
+
+
 async def fetch_x_fxtwitter_accounts(
     db: Session,
     accounts: list[MonitoredAccount],
@@ -870,12 +921,12 @@ async def fetch_x_fxtwitter_accounts(
 ) -> dict[str, int]:
     """Free X timeline connector via FxEmbed/fxtwitter (no key, no login).
 
-    Polls monitored accounts' public timelines in priority tiers, ingests recent
-    originals, quotes (cross-linking monitored quoted posts), and monitored-to-
-    monitored repost propagations without polluting feeds with unmonitored retweets.
-    Persists per-account timestamps/backoffs and connector health in DB so separate
-    api/worker containers stay in sync across restarts, and supports automatic
-    failover to a self-hosted FxEmbed Cloudflare Worker via X_FXTWITTER_FALLBACK_BASE_URL.
+    Refactored multi-stage acquisition pipeline:
+    1. Caches numeric X `rest_id` (`id:<rest_id>`) per account to bypass flaky `UserByScreenName` lookups.
+    2. Stateful fallback cascade (`statuses` -> `?with_replies=1` -> `/media`), remembering each
+       account's working `preferred_mode` for 6 hours to halve redundant 500 retries.
+    3. Profile verification probe (`/2/profile/{handle}`) to distinguish genuinely non-existent (404)
+       or `protected: True` accounts (24h quiet skip) from transient timeline glitches.
     """
     if not settings.x_fxtwitter_enabled:
         return {"accounts_polled": 0, "new_posts": 0, "failed": 0}
@@ -889,6 +940,7 @@ async def fetch_x_fxtwitter_accounts(
     base_urls = _fx_base_urls()
 
     cap = max_accounts or settings.x_fxtwitter_max_accounts_per_cycle
+    tl_count = max(5, min(int(getattr(settings, "x_fxtwitter_timeline_count", 15) or 15), 40))
     now = utc_now()
     cooldown_until, prev_rl_streak = _get_fx_global_cooldown(db)
     if cooldown_until is not None and now < cooldown_until:
@@ -929,91 +981,200 @@ async def fetch_x_fxtwitter_accounts(
 
     async with build_http_client(
         {"Accept": "application/json", "User-Agent": "AIHOT-X-Collector/1.0 (+https://aihot.toolscc.xyz)"},
-        timeout_seconds=10.0,
+        timeout_seconds=14.0,
     ) as client:
         for idx, (acct, prev_fx_ts) in enumerate(targets):
             attempted += 1
             handle = acct.x_handle.strip().lstrip("@").lower()
             fx_key = acct.id or handle
+
+            cstate = acct.connector_state_json if isinstance(acct.connector_state_json, dict) else {}
+            fx_sub = cstate.get("fx") if isinstance(cstate.get("fx"), dict) else {}
+            rest_id = str(fx_sub.get("rest_id") or "").strip()
+            if not rest_id.isdigit():
+                rest_id = ""
+            preferred_mode = str(fx_sub.get("preferred_mode") or "statuses")
+            mode_set_at = _parse_iso_dt(fx_sub.get("mode_set_at"))
+            if preferred_mode != "statuses" and (
+                mode_set_at is None or (now - mode_set_at) >= timedelta(hours=_FX_PREFERRED_MODE_TTL_HOURS)
+            ):
+                preferred_mode = "statuses"
+
             status_code: int | None = None
             payload: dict[str, Any] = {}
+            used_mode = "statuses"
             ssrf_aborted = False
+            is_protected_account = False
+            profile_confirmed_404 = False
+            probed_profile = False
+
+            async def _probe_profile(base_host: str) -> int | None:
+                nonlocal rest_id, is_protected_account, profile_confirmed_404, retry_after_sec, ssrf_aborted, probed_profile
+                probed_profile = True
+                try:
+                    p_resp = await safe_http_get(
+                        client,
+                        f"{base_host}/2/profile/{quote(handle)}",
+                        allow_private=settings.allow_private_source_urls,
+                        max_retries=0,
+                    )
+                    p_code = p_resp.status_code
+                    if p_code == 429:
+                        retry_after_sec = max(retry_after_sec, _parse_retry_after_seconds(p_resp))
+                        return 429
+                    if p_code == 200:
+                        p_json = p_resp.json() or {}
+                        p_user = p_json.get("user") if isinstance(p_json, dict) else None
+                        if isinstance(p_user, dict):
+                            if p_user.get("protected") is True:
+                                is_protected_account = True
+                            uid = str(p_user.get("id") or "").strip()
+                            if uid.isdigit():
+                                rest_id = uid
+                            av = str(p_user.get("avatar_url") or "").strip()
+                            if av and not acct.avatar_url:
+                                acct.avatar_url = av[:640]
+                            return 200
+                    if p_code == 404:
+                        profile_confirmed_404 = True
+                    return p_code
+                except UnsafeUrlError as exc:
+                    logger.error("fxtwitter_ssrf_blocked base=%s error=%s", base_host, exc)
+                    ssrf_aborted = True
+                    return None
+                except Exception:
+                    return None
+
+            modes = _fx_candidate_modes(preferred_mode)
 
             for attempt_base_idx in range(active_base_idx, len(base_urls)):
                 base = base_urls[attempt_base_idx]
-                url = f"{base}/2/profile/{quote(handle)}/statuses"
-                fallback_reason: str | None = None
-                try:
-                    resp = await safe_http_get(
-                        client,
-                        url,
-                        allow_private=settings.allow_private_source_urls,
-                        max_retries=0 if settings.x_fxtwitter_with_replies_fallback else 1,
-                    )
-                    status_code = resp.status_code
-                    if status_code == 429:
-                        retry_after_sec = max(retry_after_sec, _parse_retry_after_seconds(resp))
-                    if status_code == 200:
-                        payload = resp.json() or {}
-                        active_base_idx = attempt_base_idx
-                        break
-                    if status_code in _FX_PERMANENT_STATUS:
-                        break
-                    if (
-                        status_code == 500
-                        and settings.x_fxtwitter_with_replies_fallback
-                        and (succeeded > 0 or consecutive_upstream_errors < 3)
-                    ):
-                        fallback_reason = "http_500"
-                except UnsafeUrlError as exc:
-                    logger.error("fxtwitter_ssrf_blocked base=%s error=%s", base, exc)
-                    ssrf_aborted = True
-                    break
-                except Exception as exc:
-                    status_code = None
-                    if (
-                        settings.x_fxtwitter_with_replies_fallback
-                        and (succeeded > 0 or consecutive_upstream_errors < 3)
-                    ):
-                        fallback_reason = type(exc).__name__
 
-                # Workaround for FxEmbed /statuses slow/timeout/500 (Issue #2850):
-                # retry once with ?with_replies=1 on the same host (replies are filtered downstream).
-                if fallback_reason is not None and not ssrf_aborted:
-                    if pacing > 0:
-                        await asyncio.sleep(min(pacing, 0.5))
+                for m_idx, mode in enumerate(modes):
+                    target_ref = f"id:{rest_id}" if rest_id else quote(handle)
+                    url = _fx_mode_url(base, target_ref, mode, tl_count)
+                    has_more_modes = m_idx + 1 < len(modes)
+                    first_failure_reason: str | None = None
                     try:
-                        alt_resp = await safe_http_get(
+                        resp = await safe_http_get(
                             client,
-                            f"{url}?with_replies=1",
+                            url,
                             allow_private=settings.allow_private_source_urls,
-                            max_retries=0,
+                            max_retries=0 if has_more_modes else 1,
                         )
-                        alt_code = alt_resp.status_code
-                        if alt_code == 429:
-                            retry_after_sec = max(retry_after_sec, _parse_retry_after_seconds(alt_resp))
-                        if alt_code == 200:
-                            alt_payload = alt_resp.json() or {}
-                            if isinstance(alt_payload, dict) and alt_payload.get("code") in (200, None):
-                                status_code = 200
-                                payload = alt_payload
+                        status_code = resp.status_code
+                        if status_code == 429:
+                            retry_after_sec = max(retry_after_sec, _parse_retry_after_seconds(resp))
+                            break
+                        if status_code == 204:
+                            status_code = 200
+                            payload = {"code": 200, "results": []}
+                            used_mode = mode
+                            active_base_idx = attempt_base_idx
+                            break
+                        if status_code == 200:
+                            cand_payload = resp.json() or {}
+                            cand_code = cand_payload.get("code") if isinstance(cand_payload, dict) else 500
+                            if cand_code in (200, None):
+                                payload = cand_payload
+                                used_mode = mode
                                 active_base_idx = attempt_base_idx
-                                logger.info(
-                                    "fxtwitter_with_replies_recovered handle=%s base=%s reason=%s",
-                                    handle,
-                                    base,
-                                    fallback_reason,
-                                )
+                                if mode != preferred_mode and m_idx > 0:
+                                    logger.info(
+                                        "fxtwitter_%s_recovered handle=%s target=%s base=%s",
+                                        mode,
+                                        handle,
+                                        target_ref,
+                                        base,
+                                    )
                                 break
-                        status_code = alt_code
+                            status_code = int(cand_code)
+                        if status_code in _FX_HARD_ABORT_STATUS:
+                            break
+                        first_failure_reason = f"http_{status_code}"
                     except UnsafeUrlError as exc:
                         logger.error("fxtwitter_ssrf_blocked base=%s error=%s", base, exc)
                         ssrf_aborted = True
                         break
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        status_code = None
+                        first_failure_reason = type(exc).__name__
 
-                # Transient 429/5xx/network error: try fallback FxEmbed host if available
+                    # Spurious 404 on /statuses when rest_id isn't cached yet: verify via /2/profile/{handle}
+                    if (
+                        status_code == 404
+                        and not rest_id
+                        and not probed_profile
+                        and (succeeded > 0 or consecutive_upstream_errors < 4)
+                    ):
+                        if pacing > 0:
+                            await asyncio.sleep(min(pacing, 0.35))
+                        p_code = await _probe_profile(base)
+                        if ssrf_aborted or is_protected_account or profile_confirmed_404:
+                            break
+                        if p_code == 429:
+                            status_code = 429
+                            break
+                        if rest_id:
+                            # Retry the exact current mode directly by id:<rest_id>!
+                            id_url = _fx_mode_url(base, f"id:{rest_id}", mode, tl_count)
+                            try:
+                                id_resp = await safe_http_get(
+                                    client,
+                                    id_url,
+                                    allow_private=settings.allow_private_source_urls,
+                                    max_retries=0,
+                                )
+                                if id_resp.status_code == 429:
+                                    retry_after_sec = max(retry_after_sec, _parse_retry_after_seconds(id_resp))
+                                    status_code = 429
+                                    break
+                                if id_resp.status_code in (200, 204):
+                                    id_payload = {"code": 200, "results": []} if id_resp.status_code == 204 else (id_resp.json() or {})
+                                    if isinstance(id_payload, dict) and id_payload.get("code") in (200, None):
+                                        status_code = 200
+                                        payload = id_payload
+                                        used_mode = mode
+                                        active_base_idx = attempt_base_idx
+                                        logger.info(
+                                            "fxtwitter_rest_id_recovered handle=%s rest_id=%s mode=%s",
+                                            handle,
+                                            rest_id,
+                                            mode,
+                                        )
+                                        break
+                                status_code = id_resp.status_code
+                            except UnsafeUrlError as exc:
+                                logger.error("fxtwitter_ssrf_blocked base=%s error=%s", base, exc)
+                                ssrf_aborted = True
+                                break
+                            except Exception:
+                                status_code = None
+
+                    if not has_more_modes:
+                        break
+                    if not (succeeded > 0 or consecutive_upstream_errors < 6):
+                        break
+                    if status_code not in (500, 404, None):
+                        break
+                    _ = first_failure_reason
+                    if pacing > 0:
+                        await asyncio.sleep(min(pacing, 0.4))
+
+                if ssrf_aborted or is_protected_account or profile_confirmed_404 or status_code in (200, 429):
+                    break
+
+                # If all timeline modes returned 500 on an account without rest_id while upstream is alive,
+                # check /2/profile/{handle} once to detect protected accounts or cache rest_id.
+                if status_code == 500 and not rest_id and not probed_profile and succeeded > 0:
+                    p_code = await _probe_profile(base)
+                    if ssrf_aborted or is_protected_account or profile_confirmed_404:
+                        break
+                    if p_code == 429:
+                        status_code = 429
+                        break
+
+                # Fail over to secondary FxEmbed host if configured
                 if attempt_base_idx + 1 < len(base_urls):
                     logger.warning(
                         "fxtwitter_failover handle=%s from=%s to=%s status=%s",
@@ -1031,10 +1192,50 @@ async def fetch_x_fxtwitter_accounts(
                 circuit_broke = True
                 break
 
+            if is_protected_account:
+                until_24h = now + timedelta(hours=24)
+                _fx_fail_streak.pop(fx_key, None)
+                _fx_backoff_until[fx_key] = until_24h
+                _fx_last_polled_at[fx_key] = now
+                _set_acct_connector_state(
+                    acct,
+                    "fx",
+                    {
+                        "last_polled_at": now,
+                        "account_state": "protected",
+                        "rest_id": rest_id or None,
+                        "fail_streak": None,
+                        "backoff_until": until_24h,
+                        "schema_ver": 2,
+                    },
+                )
+                logger.info("fxtwitter_account_protected handle=%s rest_id=%s backoff=24h", handle, rest_id or "-")
+                if idx + 1 < len(targets) and pacing > 0:
+                    await asyncio.sleep(pacing)
+                continue
+
             if status_code is None:
                 failed += 1
+                if succeeded > 0:
+                    prev_streak, _ = _get_acct_fx_backoff(acct, fx_key)
+                    streak = prev_streak + 1
+                    until = now + timedelta(minutes=min(6 * streak, 20))
+                    _fx_fail_streak[fx_key] = streak
+                    _fx_backoff_until[fx_key] = until
+                    _set_acct_connector_state(
+                        acct,
+                        "fx",
+                        {
+                            "fail_streak": streak,
+                            "backoff_until": until,
+                            "rest_id": rest_id or None,
+                            "schema_ver": 2,
+                        },
+                    )
                 consecutive_upstream_errors += 1
-                if consecutive_upstream_errors >= _FX_CIRCUIT_BREAKER_THRESHOLD:
+                if consecutive_upstream_errors >= _FX_CIRCUIT_BREAKER_THRESHOLD and (
+                    succeeded == 0 or consecutive_upstream_errors >= 2 * _FX_CIRCUIT_BREAKER_THRESHOLD
+                ):
                     circuit_broke = True
                     logger.warning(
                         "fxtwitter circuit breaker tripped after %d/%d accounts (network/parse error)",
@@ -1050,37 +1251,50 @@ async def fetch_x_fxtwitter_accounts(
             effective_code = status_code if status_code != 200 else (payload_code if payload_code not in (200, None) else 200)
             if effective_code != 200:
                 failed += 1
-                if effective_code in _FX_PERMANENT_STATUS:
-                    # Only apply per-account backoff when upstream looks healthy; during
-                    # fxtwitter outages, upstream can return spurious mixed 404/500 errors.
-                    if consecutive_upstream_errors == 0:
+                is_true_permanent = profile_confirmed_404 or (
+                    effective_code in _FX_PERMANENT_STATUS and not rest_id
+                )
+                if is_true_permanent:
+                    if consecutive_upstream_errors == 0 or succeeded > 0:
                         prev_streak, _ = _get_acct_fx_backoff(acct, fx_key)
                         streak = prev_streak + 1
-                        backoff_min = min(15 * (2 ** (streak - 1)), 120)
+                        backoff_min = min(30 * (2 ** (streak - 1)), 180)
                         until = now + timedelta(minutes=backoff_min)
                         _fx_fail_streak[fx_key] = streak
                         _fx_backoff_until[fx_key] = until
                         _set_acct_connector_state(
-                            acct, "fx", {"fail_streak": streak, "backoff_until": until}
+                            acct,
+                            "fx",
+                            {
+                                "fail_streak": streak,
+                                "backoff_until": until,
+                                "account_state": "not_found" if profile_confirmed_404 else "error",
+                                "schema_ver": 2,
+                            },
                         )
                     else:
                         consecutive_upstream_errors += 1
                 else:
                     if effective_code != 429 and succeeded > 0:
-                        # Other accounts answered this cycle, so upstream is up and this timeline
-                        # is broken on its own. Skip it for 10-30 minutes instead of retrying it
-                        # every cycle or tripping the whole round.
+                        # Upstream is responsive; apply bounded 6-20m self-healing backoff so valid
+                        # accounts are retried promptly instead of locked out for hours.
                         prev_streak, _ = _get_acct_fx_backoff(acct, fx_key)
                         streak = prev_streak + 1
-                        until = now + timedelta(minutes=min(10 * streak, 30))
+                        until = now + timedelta(minutes=min(6 * streak, 20))
                         _fx_fail_streak[fx_key] = streak
                         _fx_backoff_until[fx_key] = until
                         _set_acct_connector_state(
-                            acct, "fx", {"fail_streak": streak, "backoff_until": until}
+                            acct,
+                            "fx",
+                            {
+                                "fail_streak": streak,
+                                "backoff_until": until,
+                                "rest_id": rest_id or None,
+                                "schema_ver": 2,
+                            },
                         )
                     consecutive_upstream_errors += 1
-                # Trip on 429, or on a long error run. While some accounts still succeed, only
-                # a much longer run (2x threshold) counts as an outage.
+
                 if effective_code == 429 or (
                     consecutive_upstream_errors >= _FX_CIRCUIT_BREAKER_THRESHOLD
                     and (succeeded == 0 or consecutive_upstream_errors >= 2 * _FX_CIRCUIT_BREAKER_THRESHOLD)
@@ -1104,12 +1318,9 @@ async def fetch_x_fxtwitter_accounts(
             _fx_fail_streak.pop(fx_key, None)
             _fx_backoff_until.pop(fx_key, None)
             _fx_last_polled_at[fx_key] = now
-            _set_acct_connector_state(
-                acct, "fx", {"last_polled_at": now, "fail_streak": None, "backoff_until": None}
-            )
-            acct.last_fetched_at = now
 
-            for post in payload.get("results") or []:
+            timeline_posts = _fx_flatten_results(payload.get("results"))
+            for post in timeline_posts:
                 if not isinstance(post, dict) or not post.get("id"):
                     continue
                 if post.get("replying_to"):
@@ -1121,10 +1332,12 @@ async def fetch_x_fxtwitter_accounts(
                 is_repost_of_other = bool(author_sn_low and author_sn_low != handle)
                 is_self_repost = bool(post.get("reposted_by")) and not is_repost_of_other
 
-                text = str(post.get("text") or "").strip()
-                article = post.get("article") if isinstance(post.get("article"), dict) else None
-                if article and article.get("title"):
-                    text = f"{article['title']}\n\n{text}".strip()
+                if not is_repost_of_other:
+                    cand_uid = str(author.get("id") or "").strip()
+                    if cand_uid.isdigit():
+                        rest_id = cand_uid
+
+                text = _fx_post_body_text(post)
                 if not text:
                     continue
 
@@ -1141,10 +1354,15 @@ async def fetch_x_fxtwitter_accounts(
                     "replies": int(post.get("replies") or 0),
                     "quotes": int(post.get("quotes") or 0),
                     "views": int(post.get("views") or 0),
+                    "fx_refreshed_at": now.isoformat(),
                 }
 
                 if is_repost_of_other:
                     orig_acct = lookup.get(author_sn_low)
+                    if orig_acct is not None:
+                        orig_uid = str(author.get("id") or "").strip()
+                        if orig_uid.isdigit():
+                            _set_acct_connector_state(orig_acct, "fx", {"rest_id": orig_uid, "schema_ver": 2})
                     existing_target = (
                         db.scalar(
                             select(ExpressPost.id).where(
@@ -1257,6 +1475,29 @@ async def fetch_x_fxtwitter_accounts(
                                     published_at=q_pub,
                                     recent_events=recent_events,
                                 )
+
+            pref_to_save = used_mode if used_mode in ("with_replies", "media") else None
+            mode_ts_to_save = (
+                (mode_set_at or now)
+                if (pref_to_save and used_mode == preferred_mode and mode_set_at is not None)
+                else (now if pref_to_save else None)
+            )
+            _set_acct_connector_state(
+                acct,
+                "fx",
+                {
+                    "last_polled_at": now,
+                    "fail_streak": None,
+                    "backoff_until": None,
+                    "account_state": "ok",
+                    "rest_id": rest_id or None,
+                    "preferred_mode": pref_to_save,
+                    "mode_set_at": mode_ts_to_save,
+                    "schema_ver": 2,
+                },
+            )
+            acct.last_fetched_at = now
+
             if idx + 1 < len(targets) and pacing > 0:
                 await asyncio.sleep(pacing)
 
@@ -1273,9 +1514,22 @@ async def fetch_x_fxtwitter_accounts(
         next_degraded = 0
 
     backed_off_now = 0
+    rest_id_cached_cnt = 0
+    protected_cnt = 0
+    alt_mode_cnt = 0
     for a in accounts:
         if not a.x_handle or a.status != "active":
             continue
+        c_sub = (a.connector_state_json or {}).get("fx") if isinstance(a.connector_state_json, dict) else None
+        if isinstance(c_sub, dict):
+            if str(c_sub.get("rest_id") or "").isdigit():
+                rest_id_cached_cnt += 1
+            if c_sub.get("account_state") == "protected":
+                protected_cnt += 1
+            if c_sub.get("preferred_mode") in ("with_replies", "media"):
+                alt_mode_cnt += 1
+            if c_sub.get("account_state") == "protected":
+                continue
         _, bu = _get_acct_fx_backoff(a, a.id or a.x_handle.lower())
         if bu is not None and bu > now:
             backed_off_now += 1
@@ -1311,6 +1565,9 @@ async def fetch_x_fxtwitter_accounts(
         "last_failed": failed,
         "consecutive_degraded_cycles": next_degraded,
         "backed_off_handles": backed_off_now,
+        "rest_id_cached_handles": rest_id_cached_cnt,
+        "protected_handles": protected_cnt,
+        "preferred_alt_handles": alt_mode_cnt,
         "last_circuit_break_at": last_break_ts,
         "cooldown_until": next_cooldown_until,
         "rate_limit_streak": next_rl_streak,
@@ -1343,22 +1600,22 @@ def _fx_post_body_text(post: dict[str, Any]) -> str:
     return text
 
 
-async def fetch_x_fxtwitter_thread(
+async def _fetch_x_fxtwitter_thread_outcome(
     url_or_id: str,
     *,
     client: Any | None = None,
     max_segments: int = 8,
-) -> dict[str, Any] | None:
-    """Fetch a single X status + author self-thread via FxTwitter's fast /2/thread/{id} endpoint."""
+) -> tuple[int | None, dict[str, Any] | None, int]:
+    """Fetch /2/thread/{id} returning (status_code, parsed_thread_or_None, retry_after_sec)."""
     post_id = extract_x_status_id(url_or_id)
     if not post_id:
-        return None
+        return 400, None, 0
 
     base_urls = _fx_base_urls()
-    payload: dict[str, Any] = {}
-    status_code: int | None = None
+    retry_after_sec = 0
 
     async def _do_fetch(http_client: Any) -> tuple[int | None, dict[str, Any]]:
+        nonlocal retry_after_sec
         last_code: int | None = None
         for base in base_urls:
             url = f"{base}/2/thread/{post_id}"
@@ -1370,12 +1627,14 @@ async def fetch_x_fxtwitter_thread(
                     max_retries=1,
                 )
                 last_code = resp.status_code
+                if last_code == 429:
+                    retry_after_sec = max(retry_after_sec, _parse_retry_after_seconds(resp))
                 if last_code == 200:
                     data = resp.json() or {}
                     if isinstance(data, dict) and data.get("code") in (200, None) and isinstance(data.get("status"), dict):
                         return 200, data
-                    return data.get("code") if isinstance(data, dict) else 500, {}
-                if last_code in _FX_PERMANENT_STATUS or last_code == 401:
+                    return int(data.get("code")) if isinstance(data, dict) and str(data.get("code")).isdigit() else 500, {}
+                if last_code in _FX_PERMANENT_STATUS or last_code in (401, 429):
                     return last_code, {}
             except UnsafeUrlError as exc:
                 logger.error("fxtwitter_thread_ssrf_blocked base=%s error=%s", base, exc)
@@ -1395,17 +1654,17 @@ async def fetch_x_fxtwitter_thread(
             status_code, payload = await _do_fetch(own_client)
 
     if status_code != 200 or not isinstance(payload.get("status"), dict):
-        return None
+        return status_code, None, retry_after_sec
 
     now = utc_now()
     root = payload["status"]
     root_id = str(root.get("id") or post_id)
     root_author = root.get("author") or payload.get("author") or {}
+    root_author_id = str(root_author.get("id") or "").strip()
     root_handle = str(root_author.get("screen_name") or "").strip()
     root_name = str(root_author.get("name") or root_handle or "X User").strip()
     root_avatar = str(root_author.get("avatar_url") or "").strip()
 
-    # Collect author self-thread segments in order (skip unrelated replies from other users)
     raw_thread = payload.get("thread") if isinstance(payload.get("thread"), list) else []
     ordered_nodes: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -1448,7 +1707,7 @@ async def fetch_x_fxtwitter_thread(
 
     full_text = "\n\n".join(paragraphs).strip()
     if not full_text:
-        return None
+        return 500, None, retry_after_sec
 
     pub_ts = _fx_published_at(root, root_id, now)
     quoted = _fx_quoted(root)
@@ -1466,42 +1725,87 @@ async def fetch_x_fxtwitter_thread(
         root.get("url")
         or (f"https://x.com/{root_handle}/status/{root_id}" if root_handle else f"https://x.com/i/status/{root_id}")
     )
-    return {
-        "post_id": root_id,
-        "canonical_url": canonical_url,
-        "text": full_text,
-        "paragraphs": paragraphs,
-        "author_handle": root_handle or "x_creator",
-        "author_name": root_name,
-        "author_avatar": root_avatar,
-        "published_at": pub_ts,
-        "media": media_all,
-        "quoted_post": quoted,
-        "metrics": metrics,
-        "thread_count": len(paragraphs),
-    }
+    return (
+        200,
+        {
+            "post_id": root_id,
+            "canonical_url": canonical_url,
+            "text": full_text,
+            "paragraphs": paragraphs,
+            "author_id": root_author_id if root_author_id.isdigit() else "",
+            "author_handle": root_handle or "x_creator",
+            "author_name": root_name,
+            "author_avatar": root_avatar,
+            "published_at": pub_ts,
+            "media": media_all,
+            "quoted_post": quoted,
+            "metrics": metrics,
+            "thread_count": len(paragraphs),
+        },
+        retry_after_sec,
+    )
 
 
-def _needs_fx_thread_enrichment(post: ExpressPost) -> tuple[bool, int]:
-    """Return (eligible, priority_score) for /2/thread/{id} enrichment."""
+async def fetch_x_fxtwitter_thread(
+    url_or_id: str,
+    *,
+    client: Any | None = None,
+    max_segments: int = 8,
+) -> dict[str, Any] | None:
+    """Fetch a single X status + author self-thread via FxTwitter's fast /2/thread/{id} endpoint."""
+    _, parsed, _ = await _fetch_x_fxtwitter_thread_outcome(
+        url_or_id,
+        client=client,
+        max_segments=max_segments,
+    )
+    return parsed
+
+
+def _needs_fx_thread_enrichment(post: ExpressPost, now: datetime | None = None) -> tuple[bool, int]:
+    """Return (eligible, priority_score) for /2/thread/{id} stub healing, thread unrolling & live metric refresh."""
     if post.platform != "x":
         return False, 0
     if not _X_POST_ID_RE.fullmatch((post.external_post_id or "").strip()):
         return False, 0
     metrics = post.metrics_json if isinstance(post.metrics_json, dict) else {}
-    if metrics.get("fx_thread_enriched"):
+    if metrics.get("fx_unavailable"):
         return False, 0
 
-    is_stub = (
-        (post.author_handle or "").lower() in ("", "x_creator", "x_user", "unknown")
-        or "/i/status/" in (post.canonical_url or "")
-        or (post.raw_item_id is not None and not post.media_json)
-    )
-    if is_stub:
-        return True, 100
+    ref_now = ensure_utc(now) or utc_now()
+    last_refreshed = _parse_iso_dt(metrics.get("fx_refreshed_at"))
 
-    if _THREAD_HINT_RE.search(post.original_text or ""):
+    if not metrics.get("fx_thread_enriched"):
+        # If previous attempt recently encountered 401/404 once, wait 15m before confirming unavailability
+        if int(metrics.get("fx_unavailable_count") or 0) > 0 and last_refreshed is not None:
+            if (ref_now - last_refreshed) < timedelta(minutes=15):
+                return False, 0
+        is_stub = (
+            (post.author_handle or "").lower() in ("", "x_creator", "x_user", "unknown")
+            or "/i/status/" in (post.canonical_url or "")
+            or (post.raw_item_id is not None and not post.media_json)
+        )
+        if is_stub:
+            return True, 100
+        if _THREAD_HINT_RE.search(post.original_text or ""):
+            return True, 75
+
+    # Stage 2: Periodic live engagement & late self-thread refresh for recent (<24h) X posts
+    if not getattr(settings, "x_fxtwitter_metric_refresh_enabled", True):
+        return False, 0
+    if not (post.is_ai_relevant or post.primary_account_id is not None):
+        return False, 0
+
+    pub_ts = ensure_utc(post.published_at) or ref_now
+    age_hours = max(0.0, (ref_now - pub_ts).total_seconds() / 3600.0)
+    if age_hours > 24.0:
+        return False, 0
+
+    anchor_ts = last_refreshed or ensure_utc(post.first_seen_at) or pub_ts
+    since_refresh_min = max(0.0, (ref_now - anchor_ts).total_seconds() / 60.0)
+    if age_hours <= 3.0 and since_refresh_min >= 15.0:
         return True, 60
+    if 3.0 < age_hours <= 24.0 and since_refresh_min >= 75.0:
+        return True, 40
 
     return False, 0
 
@@ -1513,7 +1817,7 @@ async def enrich_x_posts_via_fxtwitter_thread(
     accounts: list[MonitoredAccount] | None = None,
     recent_events: list[Event] | None = None,
 ) -> dict[str, int]:
-    """Enrich stub X posts (e.g. from x_rankings) and thread starters via /2/thread/{id}."""
+    """Enrich stub/thread X posts and refresh recent (<24h) X post engagement metrics via /2/thread/{id}."""
     if not settings.x_fxtwitter_enabled:
         return {"checked": 0, "enriched": 0, "failed": 0}
     cap = settings.x_fxtwitter_thread_enrich_limit if limit is None else int(limit)
@@ -1521,7 +1825,7 @@ async def enrich_x_posts_via_fxtwitter_thread(
         return {"checked": 0, "enriched": 0, "failed": 0}
 
     now = utc_now()
-    cooldown_until, _ = _get_fx_global_cooldown(db)
+    cooldown_until, prev_rl_streak = _get_fx_global_cooldown(db)
     if cooldown_until is not None and now < cooldown_until:
         return {"checked": 0, "enriched": 0, "failed": 0}
 
@@ -1531,20 +1835,22 @@ async def enrich_x_posts_via_fxtwitter_thread(
         select(ExpressPost)
         .where(ExpressPost.platform == "x", ExpressPost.published_at >= cutoff)
         .order_by(ExpressPost.published_at.desc())
-        .limit(120)
+        .limit(160)
     ).all()
 
-    scored_candidates: list[tuple[int, float, ExpressPost]] = []
+    scored_candidates: list[tuple[int, float, datetime, ExpressPost]] = []
     for post in recent_x:
-        ok, prio = _needs_fx_thread_enrichment(post)
+        ok, prio = _needs_fx_thread_enrichment(post, now=now)
         if ok:
-            scored_candidates.append((prio, float(post.importance_score or 0.0), post))
+            scored_candidates.append(
+                (prio, float(post.importance_score or 0.0), ensure_utc(post.published_at) or now, post)
+            )
 
     if not scored_candidates:
         return {"checked": 0, "enriched": 0, "failed": 0}
 
-    scored_candidates.sort(key=lambda t: (t[0], t[1]), reverse=True)
-    targets = [p for _, _, p in scored_candidates[:cap]]
+    scored_candidates.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
+    targets = [p for _, _, _, p in scored_candidates[:cap]]
 
     if accounts is None:
         accounts = list(db.scalars(select(MonitoredAccount).where(MonitoredAccount.status == "active")).all())
@@ -1561,18 +1867,58 @@ async def enrich_x_posts_via_fxtwitter_thread(
     ) as client:
         for idx, post in enumerate(targets):
             checked += 1
-            data = await fetch_x_fxtwitter_thread(post.external_post_id, client=client)
+            code, data, retry_after_sec = await _fetch_x_fxtwitter_thread_outcome(
+                post.external_post_id,
+                client=client,
+            )
+            if code == 429:
+                failed += 1
+                next_rl_streak = prev_rl_streak + 1
+                cooldown_sec = max(min(15 * (2 ** (next_rl_streak - 1)), 60) * 60, retry_after_sec)
+                next_cd = now + timedelta(seconds=cooldown_sec)
+                _fx_runtime_stats["cooldown_until"] = next_cd
+                _fx_runtime_stats["rate_limit_streak"] = next_rl_streak
+                prev_fx = dict((_load_express_health_store(db).get("x_fxtwitter")) or _fx_runtime_stats)
+                prev_fx["cooldown_until"] = next_cd
+                prev_fx["rate_limit_streak"] = next_rl_streak
+                _save_express_health_store(db, "x_fxtwitter", prev_fx)
+                logger.warning("fxtwitter_thread_429_cooldown cooldown_sec=%d until=%s", cooldown_sec, next_cd.isoformat())
+                break
+
+            if code in (401, 404):
+                failed += 1
+                cur_m = dict(post.metrics_json or {})
+                unavail_cnt = int(cur_m.get("fx_unavailable_count") or 0) + 1
+                cur_m["fx_unavailable_count"] = unavail_cnt
+                cur_m["fx_refreshed_at"] = now.isoformat()
+                if unavail_cnt >= 2:
+                    cur_m["fx_unavailable"] = True
+                post.metrics_json = cur_m
+                if idx + 1 < len(targets) and pacing > 0:
+                    await asyncio.sleep(pacing)
+                continue
+
             if data is None:
                 failed += 1
                 consecutive_errors += 1
                 if consecutive_errors >= 5:
                     break
+                if idx + 1 < len(targets) and pacing > 0:
+                    await asyncio.sleep(pacing)
                 continue
 
             consecutive_errors = 0
             orig_handle = data["author_handle"]
             orig_acct = lookup.get(orig_handle.lower())
-            merged_metrics = {**data["metrics"], "fx_thread_enriched": True}
+            if orig_acct is not None and data.get("author_id"):
+                _set_acct_connector_state(orig_acct, "fx", {"rest_id": data["author_id"], "schema_ver": 2})
+
+            merged_metrics = {
+                **data["metrics"],
+                "fx_thread_enriched": True,
+                "fx_refreshed_at": now.isoformat(),
+                "fx_unavailable_count": 0,
+            }
 
             upsert_express_post_and_propagation(
                 db,
@@ -1596,7 +1942,6 @@ async def enrich_x_posts_via_fxtwitter_thread(
                 published_at=data["published_at"],
                 recent_events=recent_events,
             )
-            # Also heal anonymous author fields even when the author is not in MonitoredAccount
             if (post.author_handle or "").lower() in ("", "x_creator", "x_user", "unknown") and orig_handle:
                 post.author_handle = orig_handle[:120]
                 post.author_name = data["author_name"][:160]
@@ -1773,9 +2118,16 @@ def sync_raw_items_into_express(db: Session, *, lookback_days: int = 14, limit: 
     ).all()
     events_by_id = {ev.id: ev for ev in recent_events}
 
-    already_linked_raw_ids = set(
-        db.scalars(select(ExpressPost.raw_item_id).where(ExpressPost.raw_item_id.is_not(None))).all()
-    )
+    existing_by_raw_id = {
+        ep.raw_item_id: ep
+        for ep in db.scalars(
+            select(ExpressPost).where(
+                ExpressPost.raw_item_id.is_not(None),
+                ExpressPost.published_at >= cutoff - timedelta(days=2),
+            )
+        ).all()
+        if ep.raw_item_id
+    }
 
     raw_items = db.scalars(
         select(RawItem)
@@ -1786,11 +2138,60 @@ def sync_raw_items_into_express(db: Session, *, lookback_days: int = 14, limit: 
     ).all()
 
     new_posts = 0
+    updated_posts = 0
     scanned = 0
     seen_github_repo_days: set[tuple[str, str]] = set()
 
     for ri in raw_items:
-        if ri.id in already_linked_raw_ids:
+        existing_ep = existing_by_raw_id.get(ri.id)
+        if existing_ep is not None:
+            metrics = dict(ri.raw_metrics_json or {})
+            linked_event_id = ri.event_links[0].event_id if ri.event_links else None
+            cur_m = dict(existing_ep.metrics_json or {})
+            changed = False
+            inc_likes = int(metrics.get("points") or metrics.get("likes") or 0)
+            inc_views = int(metrics.get("impressions") or metrics.get("downloads") or 0)
+            inc_vph = float(metrics.get("impressions_per_hour") or 0.0)
+            if inc_likes > int(cur_m.get("likes") or 0):
+                cur_m["likes_delta"] = inc_likes - int(cur_m.get("likes") or 0)
+                cur_m["likes"] = inc_likes
+                changed = True
+            if inc_views > int(cur_m.get("views") or 0):
+                cur_m["views_delta"] = inc_views - int(cur_m.get("views") or 0)
+                cur_m["views"] = inc_views
+                changed = True
+            if inc_vph > float(cur_m.get("velocity_per_hour") or 0.0):
+                cur_m["velocity_per_hour"] = inc_vph
+                changed = True
+            if changed:
+                cur_m["metrics_updated_at"] = now.isoformat()
+                existing_ep.metrics_json = cur_m
+                matched_p = lookup.get((existing_ep.author_handle or "").lower())
+                prio = matched_p.priority if matched_p else 80
+                imp, vel = compute_express_scores(
+                    is_official=bool(existing_ep.is_official),
+                    author_priority=prio,
+                    express_category=existing_ep.express_category,
+                    entities=list(existing_ep.entities_json or []),
+                    metrics=cur_m,
+                    repost_accounts_count=max(1, int(existing_ep.repost_accounts_count or 0) + 1)
+                    if existing_ep.repost_accounts_count
+                    else (1 if matched_p else 0),
+                    published_at=existing_ep.published_at,
+                    now=now,
+                )
+                existing_ep.importance_score = imp
+                existing_ep.velocity_score = vel
+            if existing_ep.event_id is None and linked_event_id:
+                existing_ep.event_id = linked_event_id
+                changed = True
+            if not existing_ep.translated_text and (ri.title_zh or ri.excerpt_zh):
+                existing_ep.translated_text = (ri.title_zh or ri.excerpt_zh or "").strip() or None
+                if existing_ep.translated_text:
+                    existing_ep.translation_status = "free_translated"
+                    changed = True
+            if changed:
+                updated_posts += 1
             continue
         src = ri.source
         if src is None:
@@ -1961,7 +2362,7 @@ def sync_raw_items_into_express(db: Session, *, lookback_days: int = 14, limit: 
             new_posts += 1
 
     db.commit()
-    return {"scanned": scanned, "new_posts": new_posts}
+    return {"scanned": scanned, "new_posts": new_posts, "updated_posts": updated_posts}
 
 
 async def run_express_collection_cycle(
@@ -2030,6 +2431,7 @@ async def run_express_collection_cycle(
     duration_ms = int((time.monotonic() - cycle_t0) * 1000)
     return {
         "projected_new": proj_stats["new_posts"],
+        "projected_updated": proj_stats.get("updated_posts", 0),
         "bsky_polled": bsky_stats["accounts_polled"],
         "bsky_new": bsky_stats["new_posts"],
         "x_api_new": x_api_stats["new_posts"],

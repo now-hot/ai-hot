@@ -527,3 +527,203 @@ def test_fetch_url_endpoint_ingests_thread(client, monkeypatch):
     assert body["thread_count"] == 2
     assert body["post"]["author_handle"] == "NASA"
     assert "Second thread message" in body["post"]["original_text"]
+
+
+def test_spurious_404_recovers_via_profile_rest_id_and_caches_id(db_session, monkeypatch):
+    acct = _acct(db_session, handle="GoogleAI", priority=100)
+    calls: list[str] = []
+
+    def handler(url: str):
+        calls.append(url)
+        if url.endswith("/2/profile/googleai"):
+            return _Resp(
+                200,
+                {
+                    "code": 200,
+                    "user": {"id": "33838201", "screen_name": "GoogleAI", "protected": False},
+                },
+            )
+        if "/profile/id:33838201/statuses" in url:
+            return _Resp(
+                200,
+                {
+                    "code": 200,
+                    "results": [
+                        _post(
+                            "2137000000000000601",
+                            handle="GoogleAI",
+                            author={"id": "33838201", "screen_name": "GoogleAI", "name": "Google AI"},
+                        )
+                    ],
+                },
+            )
+        # Screen-name /statuses returns spurious 404
+        return _Resp(404, {"code": 404})
+
+    _mock(monkeypatch, handler)
+    first = asyncio.run(ec.fetch_x_fxtwitter_accounts(db_session, [acct]))
+    assert first == {"accounts_polled": 1, "new_posts": 1, "failed": 0}
+    assert acct.connector_state_json["fx"]["rest_id"] == "33838201"
+
+    # Next cycle after interval uses id:33838201 directly on the very first request
+    calls.clear()
+    past = utc_now() - timedelta(minutes=10)
+    acct.last_fetched_at = past
+    ec._fx_last_polled_at[acct.id] = past
+    db_session.commit()
+
+    second = asyncio.run(ec.fetch_x_fxtwitter_accounts(db_session, [acct]))
+    assert second == {"accounts_polled": 1, "new_posts": 0, "failed": 0}
+    assert len(calls) == 1
+    assert "/2/profile/id:33838201/statuses" in calls[0]
+
+
+def test_media_fallback_preferred_mode_and_protected_account_skip(db_session, monkeypatch):
+    ms = _acct(db_session, handle="MicrosoftAI", priority=95)
+    priv = _acct(db_session, handle="PrivateExec", priority=94)
+    calls: list[str] = []
+
+    def handler(url: str):
+        calls.append(url)
+        if "microsoftai" in url or "id:88522090" in url:
+            if "/media" in url:
+                return _Resp(
+                    200,
+                    {
+                        "code": 200,
+                        "results": [
+                            _post(
+                                "2137000000000000701",
+                                handle="MicrosoftAI",
+                                author={"id": "88522090", "screen_name": "MicrosoftAI", "name": "Microsoft AI"},
+                            )
+                        ],
+                    },
+                )
+            return _Resp(500, {"code": 500})
+        if url.endswith("/2/profile/privateexec"):
+            return _Resp(
+                200,
+                {
+                    "code": 200,
+                    "user": {"id": "1236101", "screen_name": "PrivateExec", "protected": True},
+                },
+            )
+        return _Resp(404, {"code": 404})
+
+    _mock(monkeypatch, handler)
+    first = asyncio.run(ec.fetch_x_fxtwitter_accounts(db_session, [ms, priv]))
+    # Protected account is quietly quarantined for 24h without counting as an upstream failure
+    assert first == {"accounts_polled": 2, "new_posts": 1, "failed": 0}
+    assert ms.connector_state_json["fx"]["preferred_mode"] == "media"
+    assert ms.connector_state_json["fx"]["rest_id"] == "88522090"
+    assert priv.connector_state_json["fx"]["account_state"] == "protected"
+
+    # Subsequent cycle hits /media directly in 1 request and skips protected account
+    calls.clear()
+    past = utc_now() - timedelta(minutes=12)
+    ms.last_fetched_at = past
+    ec._fx_last_polled_at[ms.id] = past
+    db_session.commit()
+
+    second = asyncio.run(ec.fetch_x_fxtwitter_accounts(db_session, [ms, priv]))
+    assert second == {"accounts_polled": 1, "new_posts": 0, "failed": 0}
+    assert len(calls) == 1
+    assert "/2/profile/id:88522090/media" in calls[0]
+
+
+def test_live_post_metric_refresh_monotonic_guard_and_deleted_retirement(db_session, monkeypatch):
+    from app.pipeline.express_classifier import upsert_express_post_and_propagation
+
+    now = utc_now()
+    pub = now - timedelta(minutes=45)
+    stale_refresh = (now - timedelta(minutes=25)).isoformat()
+
+    post, created = upsert_express_post_and_propagation(
+        db_session,
+        platform="x",
+        external_post_id="2137000000000000801",
+        canonical_url="https://x.com/karpathy/status/2137000000000000801",
+        original_text="Initial thoughts on LLM compilers.",
+        translated_text="关于大模型编译器的初步思考。",
+        author_handle="karpathy",
+        author_name="Andrej Karpathy",
+        author_role="researcher",
+        metrics={"likes": 45, "reposts": 5, "views": 2200, "fx_thread_enriched": True, "fx_refreshed_at": stale_refresh},
+        published_at=pub,
+    )
+    assert created is True
+    initial_imp = post.importance_score
+    # Backdate metrics_updated_at so elapsed window >= 3 min computes velocity_per_hour
+    post.metrics_json = {**post.metrics_json, "metrics_updated_at": stale_refresh}
+    db_session.commit()
+
+    thread_payload = {
+        "code": 200,
+        "status": _post(
+            "2137000000000000801",
+            handle="karpathy",
+            text="Initial thoughts on LLM compilers.",
+            likes=1280,
+            reposts=190,
+            replies=85,
+            views=142000,
+        ),
+        "thread": [
+            _post("2137000000000000801", handle="karpathy", text="Initial thoughts on LLM compilers."),
+            _post("2137000000000000802", handle="karpathy", text="Follow-up benchmark: 3.4x speedup on SWE-bench."),
+        ],
+    }
+    _mock(monkeypatch, lambda url: _Resp(200, thread_payload))
+
+    stats = asyncio.run(ec.enrich_x_posts_via_fxtwitter_thread(db_session))
+    assert stats == {"checked": 1, "enriched": 1, "failed": 0}
+    db_session.refresh(post)
+    assert post.metrics_json["likes"] == 1280
+    assert post.metrics_json["likes_delta"] == 1235
+    assert post.metrics_json["views"] == 142000
+    assert post.metrics_json["velocity_per_hour"] > 0
+    assert post.importance_score > initial_imp
+    assert "Follow-up benchmark: 3.4x speedup" in post.original_text
+    # Existing Chinese translation stays visible (non-None) while queued as pending for full re-translation
+    assert post.translated_text == "关于大模型编译器的初步思考。"
+    assert post.translation_status == "pending"
+
+    # Secondary partial update with lower metrics must NOT clobber higher live metrics
+    upsert_express_post_and_propagation(
+        db_session,
+        platform="x",
+        external_post_id="2137000000000000801",
+        canonical_url="https://x.com/karpathy/status/2137000000000000801",
+        original_text=post.original_text,
+        author_handle="karpathy",
+        metrics={"likes": 12, "views": 500},
+        published_at=pub,
+    )
+    db_session.commit()
+    db_session.refresh(post)
+    assert post.metrics_json["likes"] == 1280
+    assert post.metrics_json["views"] == 142000
+
+    # Deleted tweet returning 404 twice gets retired via fx_unavailable=True
+    _mock(monkeypatch, lambda url: _Resp(404, {"code": 404}))
+    post.metrics_json = {**post.metrics_json, "fx_refreshed_at": (now - timedelta(minutes=30)).isoformat()}
+    db_session.commit()
+    r1 = asyncio.run(ec.enrich_x_posts_via_fxtwitter_thread(db_session))
+    assert r1 == {"checked": 1, "enriched": 0, "failed": 1}
+    db_session.refresh(post)
+    assert post.metrics_json["fx_unavailable_count"] == 1
+
+    post.metrics_json = {**post.metrics_json, "fx_refreshed_at": (now - timedelta(minutes=30)).isoformat()}
+    db_session.commit()
+    r2 = asyncio.run(ec.enrich_x_posts_via_fxtwitter_thread(db_session))
+    assert r2 == {"checked": 1, "enriched": 0, "failed": 1}
+    db_session.refresh(post)
+    assert post.metrics_json["fx_unavailable"] is True
+
+    # Third cycle skips permanently unavailable tweet even if fx_refreshed_at is old
+    post.metrics_json = {**post.metrics_json, "fx_refreshed_at": (now - timedelta(minutes=60)).isoformat()}
+    db_session.commit()
+    r3 = asyncio.run(ec.enrich_x_posts_via_fxtwitter_thread(db_session))
+    assert r3 == {"checked": 0, "enriched": 0, "failed": 0}
+

@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import ensure_utc, utc_now
@@ -315,6 +315,72 @@ def match_express_to_event(
     return best_id
 
 
+_MONOTONIC_METRIC_KEYS = ("likes", "reposts", "replies", "quotes", "views")
+
+
+def _parse_metric_iso(val: Any) -> datetime | None:
+    if isinstance(val, str) and val.strip():
+        try:
+            return ensure_utc(datetime.fromisoformat(val.strip()))
+        except ValueError:
+            return None
+    return None
+
+
+def _merge_express_metrics(
+    old_m: dict[str, Any],
+    incoming_metrics: dict[str, Any],
+    *,
+    prev_ref_ts: datetime,
+    now: datetime,
+) -> dict[str, Any]:
+    """Merge engagement metrics monotonically so partial secondary feeds never clobber live X metrics."""
+    merged_m = dict(old_m)
+    saw_counter = False
+    for k, v in incoming_metrics.items():
+        if k in _MONOTONIC_METRIC_KEYS:
+            saw_counter = True
+            try:
+                old_num = int(old_m.get(k) or 0)
+                new_num = int(v or 0)
+                merged_m[k] = max(old_num, new_num)
+            except (TypeError, ValueError):
+                merged_m[k] = v
+        else:
+            merged_m[k] = v
+
+    likes_delta = 0
+    views_delta = 0
+    if old_m.get("likes") is not None and incoming_metrics.get("likes") is not None:
+        try:
+            diff_likes = int(merged_m["likes"]) - int(old_m["likes"])
+            if diff_likes > 0:
+                likes_delta = diff_likes
+                merged_m["likes_delta"] = likes_delta
+        except (TypeError, ValueError):
+            pass
+    if old_m.get("views") is not None and incoming_metrics.get("views") is not None:
+        try:
+            diff_views = int(merged_m["views"]) - int(old_m["views"])
+            if diff_views > 0:
+                views_delta = diff_views
+                merged_m["views_delta"] = views_delta
+        except (TypeError, ValueError):
+            pass
+
+    prev_obs = _parse_metric_iso(old_m.get("metrics_updated_at")) or prev_ref_ts
+    dt_hours = max(0.0, (now - prev_obs).total_seconds() / 3600.0)
+    if dt_hours >= 0.05 and (views_delta > 0 or likes_delta > 0):
+        eff_hours = min(dt_hours, 24.0)
+        obs_vph = round((views_delta / eff_hours) if views_delta > 0 else ((likes_delta * 30.0) / eff_hours), 1)
+        inc_vph = float(incoming_metrics.get("velocity_per_hour") or 0.0)
+        merged_m["velocity_per_hour"] = max(inc_vph, obs_vph)
+
+    if saw_counter:
+        merged_m["metrics_updated_at"] = now.isoformat()
+    return merged_m
+
+
 def upsert_express_post_and_propagation(
     db: Session,
     *,
@@ -407,6 +473,14 @@ def upsert_express_post_and_propagation(
             now=now,
         )
 
+        if incoming_metrics:
+            incoming_metrics = _merge_express_metrics(
+                {},
+                incoming_metrics,
+                prev_ref_ts=pub_ts,
+                now=now,
+            )
+
         post = ExpressPost(
             platform=platform,
             external_post_id=external_post_id,
@@ -456,23 +530,35 @@ def upsert_express_post_and_propagation(
             post.author_avatar = (author_avatar or (primary_account.avatar_url if primary_account else ""))[:640]
         if len(clean_text) > len(post.original_text or "") + 20:
             post.original_text = clean_text
+            default_ents = list(default_entities or (primary_account.entity_aliases if primary_account else []) or post.entities_json or [])
+            q_txt = str(((quoted_post or post.quoted_post_json) or {}).get("text") or "")
+            new_ents = extract_entities(clean_text[:200], f"{clean_text[200:600]} {q_txt}", default_entities=default_ents)
+            if new_ents:
+                post.entities_json = new_ents
+            post.is_ai_relevant = bool(
+                post.is_ai_relevant
+                or is_ai_relevant(clean_text[:220], f"{clean_text[220:600]} {q_txt}")
+                or bool(post.entities_json)
+            )
+            post.express_category = classify_express_category(
+                clean_text,
+                author_role=post.author_role,
+                is_official=bool(post.is_official),
+            )
             if detect_language(clean_text) == "zh":
                 post.translated_text = clean_text
                 post.translation_status = "native_zh"
             else:
-                post.translated_text = None
+                # Keep previous translated_text visible until batch translator overwrites it
                 post.translation_status = "pending"
         old_m = dict(post.metrics_json or {})
-        merged_m = {**old_m, **incoming_metrics}
-        # Compute growth delta when metrics change between distinct observations
-        if old_m.get("likes") is not None and incoming_metrics.get("likes") is not None:
-            if int(incoming_metrics["likes"]) != int(old_m["likes"]):
-                merged_m["likes_delta"] = max(0, int(incoming_metrics["likes"]) - int(old_m["likes"]))
-        if old_m.get("views") is not None and incoming_metrics.get("views") is not None:
-            if int(incoming_metrics["views"]) != int(old_m["views"]):
-                merged_m["views_delta"] = max(0, int(incoming_metrics["views"]) - int(old_m["views"]))
-        post.metrics_json = merged_m
-        if not post.media_json and media:
+        post.metrics_json = _merge_express_metrics(
+            old_m,
+            incoming_metrics,
+            prev_ref_ts=ensure_utc(post.first_seen_at) or pub_ts,
+            now=now,
+        )
+        if media and (not post.media_json or len(media) > len(post.media_json)):
             post.media_json = list(media)[:6]
         if not post.quoted_post_json and quoted_post:
             post.quoted_post_json = quoted_post
@@ -558,14 +644,32 @@ def upsert_express_post_and_propagation(
         post.importance_score = imp
         post.velocity_score = vel
 
+    else:
+        # Even for community/unmonitored posts (actor is None), always keep scores fresh when metrics update
+        imp, vel = compute_express_scores(
+            is_official=bool(post.is_official),
+            author_priority=80,
+            express_category=post.express_category,
+            entities=list(post.entities_json or []),
+            metrics=dict(post.metrics_json or {}),
+            repost_accounts_count=max(1, int(post.repost_accounts_count or 0) + 1) if post.repost_accounts_count else 0,
+            published_at=post.published_at,
+            now=now,
+        )
+        post.importance_score = imp
+        post.velocity_score = vel
+
     return post, is_new
 
 
 async def translate_pending_express_posts(db: Session, *, limit: int = 80) -> int:
-    """Batch-translate untranslated ExpressPost bodies and quoted posts with zero API cost."""
+    """Batch-translate untranslated or expanded ExpressPost bodies and quoted posts with zero API cost."""
     pending = db.scalars(
         select(ExpressPost)
-        .where(ExpressPost.translated_text.is_(None), ExpressPost.original_text != "")
+        .where(
+            or_(ExpressPost.translated_text.is_(None), ExpressPost.translation_status == "pending"),
+            ExpressPost.original_text != "",
+        )
         .order_by(ExpressPost.published_at.desc())
         .limit(limit)
     ).all()
