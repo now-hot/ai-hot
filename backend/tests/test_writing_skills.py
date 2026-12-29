@@ -639,3 +639,59 @@ def test_llm_markdown_fence_stripped_and_x_post_trailing_hashtags_trimmed(client
     assert ev.primary_url in out["content_md"]
     assert out["metadata_json"]["hashtags"] == ["#AI", "#推理引擎"]
 
+
+
+def test_x_post_overflow_asks_model_once_to_shorten(client, db_session, monkeypatch):
+    seed_builtin_content_skills(db_session)
+    ev = Event(
+        slug="x-overflow-retry",
+        title="Long Release",
+        title_zh="长发布说明",
+        summary="新模型上下文扩展到一百万 token。",
+        primary_url="https://example.org/long-release",
+    )
+    db_session.add(ev)
+    db_session.commit()
+
+    config = SimpleNamespace(is_ready=True, provider_preset="test", model="mock")
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: config)
+    monkeypatch.setattr(content_studio, "assert_ai_budget_available", lambda db, cfg: None)
+    monkeypatch.setattr(content_studio, "record_ai_usage", lambda db, succeeded: None)
+
+    calls: list[list[dict[str, str]]] = []
+    replies = ["新模型把上下文扩展到一百万 token。" * 12, "新模型把上下文扩展到一百万 token。"]
+
+    async def fake_call(_cfg, messages, **_kwargs):
+        calls.append(messages)
+        return json.dumps({"title": "上下文扩展", "content_md": replies[len(calls) - 1]}, ensure_ascii=False)
+
+    monkeypatch.setattr(content_studio, "chat_completion", fake_call)
+    res = client.post("/api/studio/generate", json={"skill_id": "x-single-post", "event_ids": [ev.id]})
+    assert res.status_code == 200, res.text
+    assert len(calls) == 2
+    assert "加权字符" in calls[1][-1]["content"] and calls[1][-2]["role"] == "assistant"
+    out = res.json()["content_md"]
+    assert out.startswith("新模型把上下文扩展到一百万 token。") and ev.primary_url in out
+
+
+def test_x_post_overflow_still_errors_after_one_retry(client, db_session, monkeypatch):
+    seed_builtin_content_skills(db_session)
+    ev = Event(slug="x-overflow-fail", title="Long", title_zh="长", summary="很长的说明。",
+               primary_url="https://example.org/long")
+    db_session.add(ev)
+    db_session.commit()
+
+    config = SimpleNamespace(is_ready=True, provider_preset="test", model="mock")
+    monkeypatch.setattr(content_studio, "load_ai_config", lambda db: config)
+    monkeypatch.setattr(content_studio, "assert_ai_budget_available", lambda db, cfg: None)
+    monkeypatch.setattr(content_studio, "record_ai_usage", lambda db, succeeded: None)
+    calls = []
+
+    async def fake_call(_cfg, messages, **_kwargs):
+        calls.append(messages)
+        return json.dumps({"title": "长", "content_md": "很长的说明。" * 40}, ensure_ascii=False)
+
+    monkeypatch.setattr(content_studio, "chat_completion", fake_call)
+    res = client.post("/api/studio/generate", json={"skill_id": "x-single-post", "event_ids": [ev.id]})
+    assert res.status_code == 400
+    assert "280" in res.json()["detail"] and len(calls) == 2

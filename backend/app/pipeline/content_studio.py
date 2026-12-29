@@ -81,6 +81,21 @@ def _x_single(text: str, source: str) -> str:
     return text
 
 
+def _x_shorten_request(raw: str, source: str) -> str:
+    """Tell the model how far over the X budget its draft was."""
+    budget = 280 - (24 if source else 0)
+    try:
+        text = str(_model_reply(raw).get("content_md") or "")
+        used = f"上一稿正文约 {_x_weight(text)} 加权字符，"
+    except (ValueError, AttributeError):
+        used = ""
+    return (
+        f"{used}X 单帖正文上限为 {budget} 加权字符（汉字和中文标点计 2，系统另附来源链接）。"
+        f"请删减背景、修饰和话题标签，把 content_md 压到约 {budget // 2 - 10} 个汉字以内。"
+        "保留最关键的变化、数字、条件和署名，不新增事实。只返回同格式的 JSON 对象。"
+    )
+
+
 def _x_thread(parts: list[str], sources: list[str]) -> str:
     """Keep intact material in the editor if there is no natural break."""
     parts = [p.strip() for p in parts if p.strip()]
@@ -854,28 +869,44 @@ async def generate_post_with_skill(
             skill, polish_source is not None, auto_select=auto_select, adapting=adapting,
         )
         assert_ai_budget_available(db, cfg)
-        try:
-            raw_reply = await chat_completion(
-                cfg,
-                [
-                    {"role": "system", "content": instructions},
-                    {"role": "user", "content": json.dumps(user_data, ensure_ascii=False)},
-                ],
-                temperature=0.35,
-                max_tokens=4200,
-                json_mode=True,
-                timeout_seconds=75.0,
+        messages = [
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": json.dumps(user_data, ensure_ascii=False)},
+        ]
+
+        async def ask(msgs: list[dict[str, str]]) -> str:
+            return await chat_completion(
+                cfg, msgs, temperature=0.35, max_tokens=4200, json_mode=True, timeout_seconds=75.0,
             )
+
+        def parse(reply: str) -> dict[str, Any]:
+            return _parse_model_post(
+                reply, skill.platform, fallback_title, sources,
+                polish=polish_source is not None and not adapting and not extra_instruction.strip(),
+                candidates=materials if auto_select else None,
+                user_copy="\n".join([topic, reflection, polish_source.content_md if polish_source else ""]),
+                quotes=quotes,
+            )
+
+        try:
+            raw_reply = await ask(messages)
             if selection is not None and polish_source is not None:
                 draft = _replace_selection(raw_reply, polish_source, *selection)
             else:
-                draft = _parse_model_post(
-                    raw_reply, skill.platform, fallback_title, sources,
-                    polish=polish_source is not None and not adapting and not extra_instruction.strip(),
-                    candidates=materials if auto_select else None,
-                    user_copy="\n".join([topic, reflection, polish_source.content_md if polish_source else ""]),
-                    quotes=quotes,
-                )
+                try:
+                    draft = parse(raw_reply)
+                except ValueError as exc:
+                    if skill.platform != "x_post" or str(exc) != _X_OVERFLOW:
+                        raise
+                    # The model ignored the length budget. Ask it once to cut its own draft
+                    # instead of failing; facts are still checked by the same parser.
+                    record_ai_usage(db, succeeded=False)
+                    assert_ai_budget_available(db, cfg)
+                    raw_reply = await ask(messages + [
+                        {"role": "assistant", "content": raw_reply},
+                        {"role": "user", "content": _x_shorten_request(raw_reply, sources[0] if sources else "")},
+                    ])
+                    draft = parse(raw_reply)
             draft["model_used"] = f"{cfg.provider_preset}/{cfg.model}"
             if auto_select:
                 index = draft["source_index"] - 1
