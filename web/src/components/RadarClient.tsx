@@ -31,10 +31,11 @@ import { clearClientCache, fetchJsonCached, getCachedJson, prefetchJson, seedCac
 import { saveReadingState, useReadingState } from "@/lib/reading";
 import type { EventCard, EventDetail } from "@/lib/types";
 import { EventReaderPane } from "@/components/EventReaderPane";
+import { buildEventsPath, DEFAULT_FEED, FEED_PAGE_SIZE, feedFromSearch, feedToSearch, type FeedTab } from "@/lib/eventsFeed";
 
-type ViewTab = "all" | "featured" | "official" | "news" | "repos" | "discourse" | "bookmarked";
+type ViewTab = FeedTab;
 
-const PAGE_SIZE = 45;
+const PAGE_SIZE = FEED_PAGE_SIZE;
 const sections = [
   ["featured", "精选"],
   ["all", "全部"],
@@ -100,6 +101,10 @@ export function RadarClient({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [pendingNew, setPendingNew] = useState(0);
   const [liveConnected, setLiveConnected] = useState(false);
+  const [autoRead, setAutoRead] = useState(true);
+  // Public site: raw item counter at the last load, and the latest one seen.
+  const liveBaseline = useRef<number | null>(null);
+  const liveLatest = useRef<number | null>(null);
   const reading = useReadingState();
   const localBookmarks = PUBLIC_SITE && viewTab === "bookmarked";
   const baseEvents = useMemo(() => {
@@ -208,12 +213,15 @@ export function RadarClient({
 
   useEffect(() => {
     if (initialEvents) {
-      seedCachedJson("/api/events?sort=heat&limit=46&compact=true&hours=48", initialEvents);
+      seedCachedJson(buildEventsPath(DEFAULT_FEED, false), initialEvents);
     }
     if (initialDetail) {
       seedCachedJson(`/api/events/${encodeURIComponent(initialDetail.id)}`, initialDetail);
     }
-    try { setCompact(localStorage.getItem("aihot.compact") === "1"); } catch { /* optional preference */ }
+    try {
+      setCompact(localStorage.getItem("aihot.compact") === "1");
+      setAutoRead(localStorage.getItem("aihot.autoRead") !== "0");
+    } catch { /* optional preference */ }
     const saved = window.history.state?.aihotFeed;
     if (saved) {
       setRestoration("loading");
@@ -229,6 +237,22 @@ export function RadarClient({
       setSelectedId(saved.id);
       restoreScroll.current = saved;
       void reloadData(saved).finally(() => setRestoration("ready"));
+    } else {
+      // Filters from a shared or refreshed link.
+      const fromUrl = feedFromSearch(new URLSearchParams(window.location.search));
+      if (fromUrl) {
+        if (fromUrl.category && !(fromUrl.category in CATEGORY_LABELS)) fromUrl.category = "";
+        setRestoration("loading");
+        setViewTab(fromUrl.tab);
+        setQuery(fromUrl.q);
+        setSearchOpen(!!fromUrl.q);
+        setEntity(fromUrl.entity);
+        setCategory(fromUrl.category);
+        setFirstPartyOnly(fromUrl.firstPartyOnly);
+        setSort(fromUrl.sort);
+        setHours(fromUrl.hours);
+        void reloadData(fromUrl).finally(() => setRestoration("ready"));
+      }
     }
     const desktop = window.matchMedia("(min-width: 1024px)");
     function loadReader() {
@@ -245,6 +269,20 @@ export function RadarClient({
       feedRequest.current?.abort();
     };
   }, []);
+
+  // Keep the filters in the page URL so refresh and shared links show the same list.
+  const urlSynced = useRef(false);
+  useEffect(() => {
+    if (!urlSynced.current) {
+      urlSynced.current = true;
+      return;
+    }
+    if (restoring) return;
+    const search = feedToSearch({ tab: viewTab, sort, page: 0, category, hours, q: query, entity, firstPartyOnly });
+    const { pathname, hash } = window.location;
+    const next = `${pathname}${search ? `?${search}` : ""}${hash}`;
+    if (next !== `${pathname}${window.location.search}${hash}`) window.history.replaceState(window.history.state, "", next);
+  }, [viewTab, sort, category, hours, query, entity, firstPartyOnly, restoring]);
 
   // Quietly prefetch the next 2 articles on desktop so clicking or pressing J is 0ms instant
   useEffect(() => {
@@ -321,21 +359,10 @@ export function RadarClient({
     setLoadingEvents(!preserveReader);
     try {
       const nextCategory = overrides?.category ?? category;
-      const params = new URLSearchParams(nextTab === "featured"
-        ? { featured: "true", limit: "30", compact: "true" }
-        : { sort: nextSort, limit: String(PAGE_SIZE + 1), compact: "true" });
-      if (nextPage > 0) params.set("offset", String(PAGE_SIZE * nextPage));
-      if (nextCategory) params.set("category", nextCategory);
-      if (nextHours !== null) params.set("hours", String(nextHours));
-      if (nextTab === "news") params.set("content_kind", "news");
-      if (nextTab === "discourse") params.set("content_kind", "discourse");
-      if (nextTab === "repos") params.set("credibility", "code_verified");
-      if (nextTab === "official" || nextFirstParty) params.set("first_party_only", "true");
-      if (!PUBLIC_SITE && nextTab === "bookmarked") params.set("bookmarked_only", "true");
-      if (nextQ.trim()) params.set("q", nextQ.trim());
-      if (nextEnt) params.set("entity", nextEnt);
-
-      const url = `/api/events?${params}`;
+      const url = buildEventsPath({
+        tab: nextTab, sort: nextSort, page: nextPage, category: nextCategory, hours: nextHours ?? null,
+        q: nextQ, entity: nextEnt, firstPartyOnly: nextFirstParty,
+      }, !PUBLIC_SITE && nextTab === "bookmarked");
       const result = await fetchJsonCached<EventCard[]>(url, {
         freshMs: 18_000,
         force: preserveReader,
@@ -458,7 +485,11 @@ export function RadarClient({
       const ok = await reloadData(undefined, true);
       setFetchingNow(false);
       if (!ok && !feedRequest.current) setStatusBanner("刷新失败，已保留原列表。");
-      if (ok) setLiveConnected(true);
+      if (ok) {
+        setLiveConnected(true);
+        setPendingNew(0);
+        liveBaseline.current = liveLatest.current;
+      }
       return;
     }
     setPendingNew(0);
@@ -482,8 +513,6 @@ export function RadarClient({
   // Real-time push: backend SSE notifies when the worker ingests new items
   useEffect(() => {
     if (PUBLIC_SITE) {
-      let last: number | undefined;
-      let lastEvents: number | undefined;
       let checking = false;
       const controller = new AbortController();
       setLiveConnected(true);
@@ -493,15 +522,13 @@ export function RadarClient({
         try {
           const res = await apiFetch("/api/stream/status", { cache: "default", signal: controller.signal });
           if (!res.ok) throw new Error();
-          const { raw_items, events } = await res.json();
+          const { raw_items } = await res.json();
           if (controller.signal.aborted) return;
           if (!Number.isFinite(raw_items)) throw new Error();
-          if (last !== undefined && (last !== raw_items || lastEvents !== events)) {
-            clearClientCache("/api/events");
-            if (!(await latestReload.current(undefined, true))) return;
-          }
-          last = raw_items;
-          lastEvents = events;
+          // Announce new items instead of reordering the list under the reader.
+          liveLatest.current = raw_items;
+          if (liveBaseline.current === null) liveBaseline.current = raw_items;
+          else if (raw_items > liveBaseline.current) setPendingNew(raw_items - liveBaseline.current);
           setLiveConnected(true);
         } catch {
           if (!controller.signal.aborted) setLiveConnected(false);
@@ -587,6 +614,23 @@ export function RadarClient({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   });
+
+  // Desktop reader: mark an article read after it has been open for 3 seconds.
+  const latestToggle = useRef(handleQuickToggle);
+  const eventsRef = useRef(events);
+  useEffect(() => {
+    latestToggle.current = handleQuickToggle;
+    eventsRef.current = events;
+  });
+  const openDetailId = selectedDetail?.id;
+  useEffect(() => {
+    if (!autoRead || !openDetailId || openDetailId !== selectedId) return;
+    const timer = window.setTimeout(() => {
+      const card = eventsRef.current.find((item) => item.id === openDetailId);
+      if (card && !card.is_read) void latestToggle.current(openDetailId, { is_read: true });
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [autoRead, openDetailId, selectedId]);
 
   const router = usePageNavigation();
   function openArticle(id: string) {
@@ -715,7 +759,7 @@ export function RadarClient({
             ))}
           </nav>
           <div className="flex flex-wrap items-center justify-between gap-1.5 bg-surface px-3 py-2 sm:px-4">
-            {viewTab === "featured" ? <span className="pl-1.5 text-xs font-medium text-ink-2">配额均衡重点 · {events.length} 条</span> : (
+            {viewTab === "featured" ? <span className="pl-1.5 text-xs font-medium text-ink-2">编辑精选 · 兼顾不同来源与分类 · {events.length} 条</span> : (
               <div role="tablist" aria-label="情报排序" className="flex items-center gap-0.5 rounded-[10px] bg-subtle p-[3px] ring-1 ring-inset ring-line/80">
                 {ordering.map(([key, label, Icon], index) => (
                   <button key={key} type="button" id={`sort-${key}`} role="tab" aria-selected={sort === key}
@@ -819,6 +863,13 @@ export function RadarClient({
                     <BadgeCheck size={12} />仅官方确认
                   </button>
                 )}
+                <button type="button" aria-pressed={autoRead} title="在右侧阅读区打开 3 秒后自动标为已读" onClick={() => {
+                  const next = !autoRead;
+                  setAutoRead(next);
+                  try { localStorage.setItem("aihot.autoRead", next ? "1" : "0"); } catch { /* keep in memory */ }
+                }} className="inline-flex h-7 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 font-medium text-ink-2 aria-pressed:border-accent/40 aria-pressed:bg-accent-soft aria-pressed:text-accent-fg">
+                  <Check size={12} />阅读后自动标为已读
+                </button>
                 {hasFilters && (
                   <button type="button" className="ml-auto font-medium text-accent-fg hover:underline" onClick={clearFilters}>
                     重置全部
@@ -907,8 +958,9 @@ export function RadarClient({
                   {selected && <span className="absolute inset-y-0 left-0 hidden w-[3px] bg-accent lg:block" />}
                   <div className={`flex items-center gap-2 text-xs text-ink-3 ${compact ? "pr-[70px]" : ""}`}>
                     {ranked && <span className={`brand-type text-[14px] tabular-nums ${rank < 4 ? "text-orange-700 dark:text-orange-300" : "text-ink-3"}`}>{String(rank).padStart(2, "0")}</span>}
-                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <span className="inline-flex min-w-0 items-center gap-1.5" title={`可信度：${cred.label}`}>
                       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${cred.dotClass}`} />
+                      <span className="sr-only">可信度：{cred.label}，来源：</span>
                       <span className="truncate">{ev.source_names?.[0] || "AI HOT"}</span>
                     </span>
                     {ev.credibility_status === "official_confirmed" && <BadgeCheck aria-label="官方确认" size={14} className="shrink-0 text-emerald-700 dark:text-emerald-300" />}
@@ -920,10 +972,11 @@ export function RadarClient({
                       <span className="line-clamp-2 [overflow-wrap:anywhere]">{title}</span>
                     </button>
                   </h2>
-                  {!compact && viewTab === "featured" && ev.selection_reason ? (
-                    <p className="mt-1 line-clamp-2 text-[13px] leading-5 text-accent-fg">{ev.selection_reason}</p>
-                  ) : !compact && lead && !lead.startsWith(title) && !lead.startsWith(ev.title) && !title.includes(lead) && (
+                  {!compact && lead && !lead.startsWith(title) && !lead.startsWith(ev.title) && !title.includes(lead) && (
                     <p className="mt-1 line-clamp-2 text-[13px] leading-5 text-ink-2">{lead}</p>
+                  )}
+                  {!compact && viewTab === "featured" && ev.selection_reason && (
+                    <p className="mt-1 line-clamp-1 text-xs leading-5 text-accent-fg">{ev.selection_reason}</p>
                   )}
                   <div className={compact ? "absolute right-2 top-1 sm:right-3" : "mt-1 flex items-center justify-between gap-1"}>
                     {!compact && (
