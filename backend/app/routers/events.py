@@ -343,6 +343,10 @@ def get_radar_overview(
     )
 
 
+GUEST_MAX_HOURS = 720
+GUEST_MAX_OFFSET = 450
+
+
 @router.get("", response_model=list[EventCardOut])
 def list_events(
     featured: bool = Query(default=False),
@@ -364,6 +368,10 @@ def list_events(
 ):
     if guest:
         unread_only = bookmarked_only = False
+        # Bound anonymous history scans. Deeper history stays in the admin workspace.
+        hours = min(hours or GUEST_MAX_HOURS, GUEST_MAX_HOURS)
+        if offset >= GUEST_MAX_OFFSET:
+            return []
     now = utc_now()
     if featured:
         if content_kind == "discourse" or offset >= 30:
