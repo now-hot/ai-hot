@@ -116,10 +116,21 @@ def _ensure_performance_indexes(target_engine) -> None:
         ("raw_items", "ix_raw_items_kind_pub", "content_kind, published_at DESC" if is_pg else "content_kind, published_at"),
         ("fetch_runs", "ix_fetch_runs_finished_at", "finished_at DESC" if is_pg else "finished_at"),
     ]
+    existing_idx_by_table: dict[str, set[str]] = {}
+    for table_name in {t for t, _, _ in index_specs}:
+        if table_name in existing_tables:
+            existing_idx_by_table[table_name] = {
+                str(idx.get("name") or "") for idx in inspector.get_indexes(table_name)
+            }
+    missing_specs = [
+        (table_name, idx_name, cols_sql)
+        for table_name, idx_name, cols_sql in index_specs
+        if table_name in existing_tables and idx_name not in existing_idx_by_table.get(table_name, set())
+    ]
+    if not missing_specs:
+        return
     with target_engine.begin() as conn:
-        for table_name, idx_name, cols_sql in index_specs:
-            if table_name not in existing_tables:
-                continue
+        for table_name, idx_name, cols_sql in missing_specs:
             conn.execute(text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name} ({cols_sql})"))
 
 
