@@ -68,8 +68,12 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const started = performance.now();
   const { path } = await params;
   const endpoint = path.map(encodeURIComponent).join("/");
-  // The guest JSON projection cannot decode RSS or a skill archive.
-  if (endpoint === "muse/rss.xml" || /^v1\/agent(?:\/(?:latest|featured|hot|search|edition|express|daily|weekly|monthly|rss\.xml|skill\.zip|events\/[a-f0-9-]{36}))?$/.test(endpoint)) {
+  // The guest JSON projection cannot decode RSS, binary avatars, or a skill archive.
+  if (
+    endpoint === "express/avatar" ||
+    endpoint === "muse/rss.xml" ||
+    /^v1\/agent(?:\/(?:latest|featured|hot|search|edition|express|daily|weekly|monthly|rss\.xml|skill\.zip|events\/[a-f0-9-]{36}))?$/.test(endpoint)
+  ) {
     try {
       const response = await fetch(serverBackendUrl() + "/api/" + endpoint + request.nextUrl.search, {
         cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),

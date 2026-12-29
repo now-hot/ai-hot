@@ -203,7 +203,7 @@ async def _scheduled_enrich_job() -> None:
         ai_cfg = load_ai_config(db)
         if ai_cfg.is_ready and ai_cfg.auto_analyze_on_fetch:
             await asyncio.wait_for(
-                analyze_pending_events(db, limit=ai_cfg.max_events_per_cycle),
+                analyze_pending_events(db, limit=ai_cfg.max_events_per_cycle, is_background=True),
                 timeout=120.0,
             )
     except asyncio.TimeoutError:

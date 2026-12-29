@@ -87,6 +87,7 @@ export function SettingsClient({
         : apiKey.trim()
         ? true
         : aiEnabled;
+    const sanitizedLimit = Math.max(0, Math.min(1_000_000, Math.floor(Number(dailyLimit) || 0)));
     try {
       const res = await apiFetch("/api/settings/ai", {
         method: "PUT",
@@ -99,25 +100,39 @@ export function SettingsClient({
           api_key: apiKey || undefined,
           clear_api_key: clearKey,
           auto_analyze_on_fetch: autoAnalyze,
-          daily_request_limit: dailyLimit,
+          daily_request_limit: sanitizedLimit,
         }),
       });
-      const data: AiSettings = await res.json();
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        const detail =
+          typeof payload?.detail === "string"
+            ? payload.detail
+            : Array.isArray(payload?.detail)
+            ? payload.detail.map((item: { msg?: string }) => item?.msg).filter(Boolean).join("；")
+            : `保存失败（HTTP ${res.status}）`;
+        setAiStatus(`保存失败：${detail}`);
+        return;
+      }
+      const data = payload as AiSettings;
       setAiEnabled(data.enabled);
       setHasApiKey(data.has_api_key);
       setApiKeyPreview(data.api_key_preview);
       setDailyLimit(data.daily_request_limit);
       setTodayRequests(data.today_requests);
       setApiKey("");
+      const limitLabel = data.daily_request_limit === 0 ? "不限制" : `${data.daily_request_limit.toLocaleString()} 次/日`;
       setAiStatus(
         clearKey
           ? "已清除保存的 API Key 并切换为零费用模式。"
           : data.enabled && (data.has_api_key || data.provider_preset === "ollama")
-          ? `AI Provider 配置已保存并立即生效（${data.model} 已启用）。`
+          ? `AI Provider 配置已保存并立即生效（${data.model} 已启用，每日限额：${limitLabel}）。`
           : data.enabled
           ? "已开启 AI 开关，请填入有效的 API Key 后保存生效。"
           : "配置已保存（当前 AI 总开关为关闭状态，开启右上角开关即可使用）。"
       );
+    } catch {
+      setAiStatus("保存失败：网络异常或服务暂不可用，请稍后重试。");
     } finally {
       setAiBusy(false);
     }
@@ -324,26 +339,48 @@ export function SettingsClient({
             采集后自动解读高优先级事件
           </label>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <label className="inline-flex items-center gap-1.5 text-ink-2">
               <span>每日请求上限</span>
               <input
                 type="number"
-                min={1}
-                max={1000}
+                min={0}
+                max={1000000}
                 value={dailyLimit}
-                onChange={(e) => setDailyLimit(Math.max(1, Number(e.target.value) || 1))}
-                className="font-mono-num w-20 rounded-lg border border-line bg-surface px-2 py-1 text-xs text-ink"
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (raw === "") {
+                    setDailyLimit(0);
+                    return;
+                  }
+                  const n = Number(raw);
+                  if (!Number.isNaN(n)) {
+                    setDailyLimit(Math.max(0, Math.min(1_000_000, Math.floor(n))));
+                  }
+                }}
+                className="font-mono-num w-28 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-ink"
               />
             </label>
+            <button
+              type="button"
+              onClick={() => setDailyLimit(0)}
+              className={`rounded-lg border px-2 py-1 text-xs font-medium transition ${
+                dailyLimit === 0
+                  ? "border-accent bg-accent-soft text-accent-fg"
+                  : "border-line bg-surface text-ink-2 hover:border-accent hover:text-accent-fg"
+              }`}
+            >
+              不限制 (0)
+            </button>
             <span className="text-[13px] tabular-nums text-ink-2">
-              今日已用 <strong className="text-accent-fg">{todayRequests}</strong>/{dailyLimit}
-            </span>
-            <span className="text-xs text-ink-2">
-              已禁用付费回退
+              今日已用 <strong className="text-accent-fg">{todayRequests}</strong> /{" "}
+              {dailyLimit === 0 ? "不限制" : dailyLimit.toLocaleString()}
             </span>
           </div>
         </div>
+        <p className="mt-2 text-xs text-ink-3">
+          设为 0 表示不限制（单日最高可填 1,000,000）。设置正数上限时，后台自动解读最多占用 50%，其余自动预留给发帖工坊与手动生成。
+        </p>
 
         {aiStatus && (
           <div role="status" className="mt-4 break-words rounded-lg bg-subtle px-4 py-3 text-sm text-ink-2">

@@ -12,10 +12,10 @@ export const metadata: Metadata = {
     default: `${SITE_NAME} | AI 行业情报`,
     template: `%s | ${SITE_NAME}`,
   },
-  description: "追踪 AI 行业新闻、一手 X 速递、开源项目与社区讨论，阅读多源核验报道与每日简报。",
+  description: "追踪 AI 行业新闻、X 圈动态、开源项目与社区讨论，阅读多源核验报道与每日简报。",
   openGraph: {
     title: `${SITE_NAME} | AI 行业事件情报引擎`,
-    description: "多源事实追踪、可信度分级、AI 速递与结构化每日简报。",
+    description: "多源事实追踪、可信度分级、X 圈动态与结构化每日简报。",
     url: SITE_ORIGIN,
     siteName: SITE_NAME,
     locale: "zh_CN",
@@ -25,7 +25,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: `${SITE_NAME} | AI 行业事件情报引擎`,
-    description: "多源事实追踪、可信度分级、AI 速递与结构化每日简报。",
+    description: "多源事实追踪、可信度分级、X 圈动态与结构化每日简报。",
     site: "@nowXono",
     images: [DEFAULT_OG_IMAGE_URL],
   },

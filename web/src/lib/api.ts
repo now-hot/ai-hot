@@ -1,6 +1,37 @@
 export const PUBLIC_SITE = process.env.NEXT_PUBLIC_READ_ONLY === "true";
 export const ADMIN_BASE = process.env.NEXT_PUBLIC_ADMIN_MODE === "true" ? "/admin" : "";
 
+const PROXIED_AVATAR_HOSTS = new Set([
+  "pbs.twimg.com",
+  "abs.twimg.com",
+  "cdn.bsky.app",
+  "avatars.githubusercontent.com",
+  "github.com",
+]);
+
+/** Rewrite whitelisted remote avatar URLs through our same-origin caching proxy. */
+export function resolveAvatarUrl(rawUrl?: string | null): string {
+  const clean = (rawUrl || "").trim();
+  if (!clean) return "";
+  if (clean.startsWith("/api/express/avatar?") || clean.startsWith("/admin/api/express/avatar?")) {
+    return clean;
+  }
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== "https:") return "";
+    const host = parsed.hostname.toLowerCase();
+    if (PROXIED_AVATAR_HOSTS.has(host)) {
+      if (host === "github.com" && !/^\/[A-Za-z0-9_.-]+\.png$/.test(parsed.pathname)) {
+        return "";
+      }
+      return `${ADMIN_BASE}/api/express/avatar?url=${encodeURIComponent(clean)}`;
+    }
+    return clean;
+  } catch {
+    return "";
+  }
+}
+
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(ADMIN_BASE + path, init);
   if (ADMIN_BASE && response.status === 401) {

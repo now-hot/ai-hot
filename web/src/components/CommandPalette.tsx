@@ -63,7 +63,7 @@ function pushRecentSearch(term: string): string[] {
 
 const QUICK_ROUTES = [
   { href: "/", label: "今日情报", icon: Radio },
-  { href: "/express", label: "AI 速递", icon: Zap, keywords: "X 速递 推特 一手 账号 监测 翻译 创始人 官方 express twitter" },
+  { href: "/express", label: "X 圈动态", icon: Zap, keywords: "X 圈动态 AI 速递 推特 一手 账号 监测 翻译 创始人 官方 express twitter" },
   { href: "/digest", label: "今日日报", icon: FileText, keywords: "日报 简报 早报 头条 主线 多轮 brief edition" },
   { href: "/digest?view=weekly", label: "本周周报", icon: CalendarRange, keywords: "周报 本周 汇总 主线 复盘 weekly" },
   { href: "/topics", label: "专题追踪", icon: Compass, keywords: "专题 赛道 追踪 实体 时间线 档案 topic track" },
@@ -215,7 +215,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
             }
             setQ(nextVal);
           }}
-          placeholder="搜索事件、实体、赛道、AI 速递或页面"
+          placeholder="搜索事件、实体、赛道、X 圈动态或页面"
           className="h-10 min-w-0 flex-1 bg-transparent text-sm placeholder:text-ink-3 focus:outline-none" />
         {!results && !failed && <LoaderCircle aria-label="检索中" size={16} className="shrink-0 animate-spin text-accent-fg" />}
         <button type="button" onClick={onClose} className="tool-button" aria-label="关闭搜索" title="关闭搜索"><X size={18} /></button>
@@ -228,7 +228,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
             [
               ["all", "全部", totalContentHits],
               ["events", "事件", results?.events.length ?? 0],
-              ["express", "AI 速递", results?.express?.length ?? 0],
+              ["express", "X 圈动态", results?.express?.length ?? 0],
               ["discourse", "社区热议", results?.discourse.length ?? 0],
             ] as const
           )
@@ -351,7 +351,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         )}
         {!!expList.length && (
           <section>
-            <h2 className={heading}>AI 速递（一手监测账号）</h2>
+            <h2 className={heading}>X 圈动态（一手监测账号）</h2>
             {expList.map(ep => (
               <button key={ep.id} type="button" onClick={() => go(`/express?post=${encodeURIComponent(ep.id)}`)} className={row}>
                 <Zap size={15} className="shrink-0 text-accent-fg" />

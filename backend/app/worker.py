@@ -44,7 +44,7 @@ async def run_once(force_all: bool = False, source_type: str | None = None) -> d
         )
         ai_cfg = load_ai_config(db)
         if ai_cfg.is_ready and ai_cfg.auto_analyze_on_fetch and res["new_items"] > 0:
-            ai_res = await analyze_pending_events(db, limit=ai_cfg.max_events_per_cycle)
+            ai_res = await analyze_pending_events(db, limit=ai_cfg.max_events_per_cycle, is_background=True)
             logger.info("Worker AI post-enrichment: %s", ai_res)
         return res
     finally:

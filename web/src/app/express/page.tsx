@@ -7,8 +7,8 @@ import type { ExpressResponse, MonitoredAccountsResponse } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "AI 速递 · 一手监测账号中文时间线 — AI HOT",
-  description: "持续跟踪全球核心 AI 公司、创始人、研究员、独立开发者与博主的一手动态，自动中文翻译、10 类归档、多账号转发合并与创作直连。",
+  title: "X 圈动态 · 150+ AI 一线账号实时推文 — AI HOT",
+  description: "持续跟踪 X / Twitter 等平台 150+ 核心 AI 公司、创始人、研究员、独立开发者与博主的一手动态，自动中文翻译、10 类归档、多账号转发合并与创作直连。",
 };
 
 export default async function ExpressPage({

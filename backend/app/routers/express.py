@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
+import time as pytime
+from collections import Counter, OrderedDict
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -19,13 +22,14 @@ from app.ai.provider import (
     record_ai_usage,
 )
 from app.config import settings
+from app.crawler.base import build_http_client
 from app.crawler.express_collector import (
     extract_x_status_id,
     fetch_x_fxtwitter_thread,
     run_express_collection_cycle,
     sync_raw_items_into_express,
 )
-from app.crawler.security import UnsafeUrlError, validate_public_http_url
+from app.crawler.security import UnsafeUrlError, safe_http_get, validate_public_http_url
 from app.database import ensure_utc, get_db, utc_now
 from app.models import Event, ExpressPost, ExpressPropagation, MonitoredAccount
 from app.pipeline.classifier import extract_entities
@@ -138,6 +142,135 @@ def _matches_query(post: ExpressPost, needle: str) -> bool:
 
 _MEDIA_BLOG_NOISE_HANDLES = frozenset({"thedecoder_ai", "techcrunch", "theverge", "venturebeat"})
 _GH_REPO_URL_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", re.I)
+_GH_OWNER_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+)(?:/|$)", re.I)
+_AVATAR_ALLOWED_HOSTS = frozenset({
+    "pbs.twimg.com",
+    "abs.twimg.com",
+    "cdn.bsky.app",
+    "avatars.githubusercontent.com",
+    "github.com",
+})
+_AVATAR_GH_PNG_PATH_RE = re.compile(r"^/[A-Za-z0-9_.-]+\.png$")
+_AVATAR_CACHE_MAX = 400
+_AVATAR_CACHE_TTL_SEC = 6 * 3600
+_AVATAR_MAX_BYTES = 512 * 1024
+_avatar_cache: OrderedDict[str, tuple[float, bytes, str]] = OrderedDict()
+
+
+def _github_avatar_from_hint(repo_or_url: str | None) -> str:
+    raw = (repo_or_url or "").strip()
+    if not raw:
+        return ""
+    m = _GH_OWNER_RE.search(raw)
+    if m:
+        owner = m.group(1)
+    elif "/" in raw and not raw.startswith("http"):
+        owner = raw.split("/", 1)[0].strip()
+    else:
+        return ""
+    if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", owner):
+        return f"https://github.com/{owner}.png?size=80"
+    return ""
+
+
+def _resolve_account_avatar(acct: MonitoredAccount) -> str:
+    if acct.avatar_url and acct.avatar_url.strip():
+        return acct.avatar_url.strip()
+    if acct.github_repo:
+        return _github_avatar_from_hint(acct.github_repo)
+    return ""
+
+
+def _resolve_post_avatar(
+    post: ExpressPost,
+    avatar_by_id: dict[str, str],
+    avatar_by_handle: dict[str, str],
+) -> str:
+    if post.author_avatar and post.author_avatar.strip():
+        return post.author_avatar.strip()
+    if post.primary_account_id and avatar_by_id.get(post.primary_account_id):
+        return avatar_by_id[post.primary_account_id]
+    hk = (post.author_handle or "").strip().lower()
+    if hk and avatar_by_handle.get(hk):
+        return avatar_by_handle[hk]
+    if post.platform == "github":
+        return _github_avatar_from_hint(post.canonical_url)
+    return ""
+
+
+def _validate_avatar_proxy_url(raw_url: str) -> str:
+    clean = (raw_url or "").strip()
+    if not clean or len(clean) > 640:
+        raise HTTPException(status_code=400, detail="Invalid avatar url")
+    parts = urlsplit(clean)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or parts.username or parts.password or host not in _AVATAR_ALLOWED_HOSTS:
+        raise HTTPException(status_code=400, detail="Avatar host is not allowed")
+    if host == "github.com" and not _AVATAR_GH_PNG_PATH_RE.fullmatch(parts.path or ""):
+        raise HTTPException(status_code=400, detail="Invalid GitHub avatar path")
+    try:
+        validate_public_http_url(clean, allow_private=False)
+    except UnsafeUrlError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return clean
+
+
+@router.get("/avatar")
+async def proxy_express_avatar(url: str = Query(..., min_length=12, max_length=640)):
+    """Proxy & cache whitelisted X/Bluesky/GitHub profile avatars so visitors in China load avatars reliably."""
+    clean_url = _validate_avatar_proxy_url(url)
+    now_mono = pytime.monotonic()
+    cached = _avatar_cache.get(clean_url)
+    if cached is not None:
+        exp, body, ctype = cached
+        if exp > now_mono:
+            _avatar_cache.move_to_end(clean_url)
+            return Response(
+                content=body,
+                media_type=ctype,
+                headers={
+                    "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        _avatar_cache.pop(clean_url, None)
+
+    try:
+        async with build_http_client(
+            {"User-Agent": "Mozilla/5.0", "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*"},
+            timeout_seconds=8.0,
+        ) as client:
+            resp = await safe_http_get(client, clean_url, allow_private=False, max_retries=1)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Failed to fetch avatar") from exc
+
+    if resp.status_code != 200:
+        raise HTTPException(status_code=404, detail="Avatar unavailable")
+
+    final_host = (urlsplit(str(getattr(resp, "url", "") or "")).hostname or "").lower()
+    if final_host and final_host not in _AVATAR_ALLOWED_HOSTS:
+        raise HTTPException(status_code=400, detail="Redirected avatar host is not allowed")
+
+    ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if not ctype.startswith("image/") or "svg" in ctype:
+        raise HTTPException(status_code=415, detail="Unsupported avatar content type")
+
+    body = resp.content or b""
+    if not body or len(body) > _AVATAR_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Avatar too large")
+
+    if len(_avatar_cache) >= _AVATAR_CACHE_MAX:
+        _avatar_cache.popitem(last=False)
+    _avatar_cache[clean_url] = (now_mono + _AVATAR_CACHE_TTL_SEC, body, ctype)
+
+    return Response(
+        content=body,
+        media_type=ctype,
+        headers={
+            "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def _post_github_repo_key(post: ExpressPost) -> str:
@@ -192,6 +325,8 @@ def _serialize_express_post(
     brief_event_ids: set[str],
     events_by_id: dict[str, Event],
     forced_actor: ExpressPropagation | None = None,
+    avatar_by_id: dict[str, str] | None = None,
+    avatar_by_handle: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     ev = events_by_id.get(post.event_id) if post.event_id else None
     in_brief = bool(post.event_id and post.event_id in brief_event_ids)
@@ -267,7 +402,7 @@ def _serialize_express_post(
         "author_role": post.author_role,
         "author_role_label": ACCOUNT_ROLE_LABELS.get(post.author_role, "博主"),
         "author_org": post.author_org,
-        "author_avatar": post.author_avatar,
+        "author_avatar": _resolve_post_avatar(post, avatar_by_id or {}, avatar_by_handle or {}),
         "is_official": post.is_official,
         "original_text": orig_text,
         "translated_text": trans_text,
@@ -393,9 +528,21 @@ def list_express_posts(
                 fallback_window = True
                 date_label = "最近 48 小时"
 
-    monitored_total = (
-        db.scalar(select(func.count(MonitoredAccount.id)).where(MonitoredAccount.status == "active")) or 0
-    )
+    active_account_rows = db.scalars(
+        select(MonitoredAccount).where(MonitoredAccount.status == "active")
+    ).all()
+    monitored_total = len(active_account_rows)
+    avatar_by_id: dict[str, str] = {}
+    avatar_by_handle: dict[str, str] = {}
+    for acct_row in active_account_rows:
+        av = _resolve_account_avatar(acct_row)
+        if not av:
+            continue
+        avatar_by_id[acct_row.id] = av
+        if acct_row.handle:
+            avatar_by_handle[acct_row.handle.strip().lower()] = av
+        if acct_row.x_handle:
+            avatar_by_handle[acct_row.x_handle.strip().lower()] = av
     brief_event_ids = get_brief_selected_event_ids(db)
 
     linked_eids = [p.event_id for p in window_posts if p.event_id]
@@ -495,6 +642,7 @@ def list_express_posts(
         if not p.is_ai_relevant:
             continue
         hk = p.author_handle.lower()
+        resolved_av = _resolve_post_avatar(p, avatar_by_id, avatar_by_handle)
         entry = author_activity.setdefault(
             hk,
             {
@@ -503,12 +651,14 @@ def list_express_posts(
                 "role": p.author_role,
                 "role_label": ACCOUNT_ROLE_LABELS.get(p.author_role, "博主"),
                 "org": p.author_org,
-                "avatar": p.author_avatar,
+                "avatar": resolved_av,
                 "is_official": p.is_official,
                 "count": 0,
                 "impact_score": 0.0,
             },
         )
+        if not entry["avatar"] and resolved_av:
+            entry["avatar"] = resolved_av
         entry["count"] += 1
         entry["impact_score"] = round(entry["impact_score"] + float(p.importance_score or 0.0), 1)
         for prop in p.propagations or []:
@@ -522,7 +672,7 @@ def list_express_posts(
                         "role": prop.account.role,
                         "role_label": ACCOUNT_ROLE_LABELS.get(prop.account.role, "博主"),
                         "org": prop.account.organization,
-                        "avatar": prop.account.avatar_url,
+                        "avatar": _resolve_account_avatar(prop.account),
                         "is_official": prop.account.is_official,
                         "count": 0,
                         "impact_score": 0.0,
@@ -570,7 +720,13 @@ def list_express_posts(
     if merge_reposts:
         for p in effective_filtered[:limit]:
             posts_out.append(
-                _serialize_express_post(p, brief_event_ids=brief_event_ids, events_by_id=events_by_id)
+                _serialize_express_post(
+                    p,
+                    brief_event_ids=brief_event_ids,
+                    events_by_id=events_by_id,
+                    avatar_by_id=avatar_by_id,
+                    avatar_by_handle=avatar_by_handle,
+                )
             )
     else:
         expanded: list[tuple[datetime, ExpressPost, ExpressPropagation | None]] = []
@@ -585,7 +741,14 @@ def list_express_posts(
             expanded.sort(key=lambda t: t[0], reverse=True)
         for _ts, p, pr in expanded[:limit]:
             posts_out.append(
-                _serialize_express_post(p, brief_event_ids=brief_event_ids, events_by_id=events_by_id, forced_actor=pr)
+                _serialize_express_post(
+                    p,
+                    brief_event_ids=brief_event_ids,
+                    events_by_id=events_by_id,
+                    forced_actor=pr,
+                    avatar_by_id=avatar_by_id,
+                    avatar_by_handle=avatar_by_handle,
+                )
             )
 
     brief_selected_in_filtered = sum(
@@ -677,11 +840,18 @@ def list_monitored_accounts(
         else (db.scalar(select(func.count(MonitoredAccount.id)).where(MonitoredAccount.status == "pending")) or 0)
     )
 
+    accounts_out = []
+    for r in rows:
+        item = MonitoredAccountOut.model_validate(r)
+        if not item.avatar_url:
+            item.avatar_url = _resolve_account_avatar(r)
+        accounts_out.append(item)
+
     return {
         "total_active": sum(role_totals.values()),
         "pending_count": pending_count,
         "role_totals": {rk: role_totals.get(rk, 0) for rk in ACCOUNT_ROLE_LABELS},
-        "accounts": [MonitoredAccountOut.model_validate(r) for r in rows],
+        "accounts": accounts_out,
     }
 
 

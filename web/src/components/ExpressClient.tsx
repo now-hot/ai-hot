@@ -33,6 +33,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { AuthorAvatar } from "@/components/AuthorAvatar";
 import { usePersonalAI } from "@/components/PersonalAI";
 import { QuickRemixDrawer, type RemixPlatformKey } from "@/components/QuickRemixDrawer";
 import { WritingPreview } from "@/components/WritingPreview";
@@ -42,7 +43,6 @@ import {
   apiFetch,
   formatCompactNumber,
   formatRelativeTime,
-  sourceAvatarMeta,
 } from "@/lib/api";
 import { clearClientCache, fetchJsonCached, seedCachedJson } from "@/lib/clientCache";
 import { saveStudioBriefSnapshot, type StudioBriefGeneratedDraft } from "@/lib/eventDraftBundle";
@@ -151,7 +151,6 @@ function ExpressCard({
   const [showPropagation, setShowPropagation] = useState(false);
   const [copiedCard, setCopiedCard] = useState(false);
 
-  const avatar = sourceAvatarMeta(post.author_name || post.author_handle);
   const zhText = (post.translated_text || post.original_text || "").trim();
   const isLong = zhText.length > 320 || zhText.split("\n").length > 6;
   const displayZh = !expandedText && isLong ? zhText.slice(0, 310).trimEnd() + "…" : zhText;
@@ -238,20 +237,7 @@ function ExpressCard({
       {/* Author header */}
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
-          {post.author_avatar ? (
-            <img
-              src={post.author_avatar}
-              alt=""
-              className="h-10 w-10 shrink-0 rounded-full border border-line object-cover"
-              loading="lazy"
-            />
-          ) : (
-            <div
-              className={`grid h-10 w-10 shrink-0 place-items-center rounded-full border text-sm font-bold ${avatar.toneClass}`}
-            >
-              {avatar.initial}
-            </div>
-          )}
+          <AuthorAvatar src={post.author_avatar} name={post.author_name || post.author_handle} size="md" />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -926,8 +912,8 @@ export function ExpressClient({
     // Single post with linked event & single-event skill can also carry full rich Express text via brief snapshot so original quote is never lost!
     const single = selectedPosts.length === 1;
     const title = single
-      ? `${selectedPosts[0].author_name} (@${selectedPosts[0].author_handle}) 一手速递`
-      : `AI 速递选题合集（${selectedPosts.length} 条一手动态）`;
+      ? `${selectedPosts[0].author_name} (@${selectedPosts[0].author_handle}) X 圈动态`
+      : `X 圈动态选题合集（${selectedPosts.length} 条一手动态）`;
     const text = selectedPosts
       .map((p, idx) => {
         const header = single
@@ -962,7 +948,7 @@ export function ExpressClient({
         urls,
         missing: [],
         count: selectedPosts.length,
-        sourceLabel: "AI 速递一手素材",
+        sourceLabel: "X 圈动态一手素材",
         reflection: (extras?.reflection || "").trim(),
         instruction: (extras?.instruction || "").trim(),
         relatedEventIds,
@@ -1213,10 +1199,10 @@ export function ExpressClient({
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
             <h1 className="section-title">
               <Zap className="h-5 w-5 text-accent-fg" />
-              AI 速递
+              X 圈动态
             </h1>
             <span className="text-xs text-ink-2">
-              {data?.stats.monitored_accounts ?? accountsData?.total_active ?? 0} 个一手账号 · 当前{" "}
+              追踪 X 等平台 {data?.stats.monitored_accounts ?? accountsData?.total_active ?? 0} 个 AI 一线账号 · 当前{" "}
               <strong className="font-semibold text-ink">{finalPosts.length}</strong> 条
               {liveBriefCount > 0 && (
                 <>
@@ -1239,7 +1225,7 @@ export function ExpressClient({
                   ? "border-accent bg-accent-soft font-semibold text-accent-fg"
                   : "border-line bg-surface text-ink-2 hover:border-accent hover:text-accent-fg"
               }`}
-              title="免 Key 让 Claude Code / Cursor / OpenClaw 读取爆款速递并二创"
+              title="免 Key 让 Claude Code / Cursor / OpenClaw 读取 X 圈爆款推文并二创"
             >
               <Plug size={13} />
               Agent 接入
@@ -1287,7 +1273,7 @@ export function ExpressClient({
               aria-pressed={watching}
               onClick={() => setWatching((v) => !v)}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-subtle px-2.5 text-xs font-medium text-ink-2"
-              title="前台每分钟自动检查新速递"
+              title="前台每分钟自动检查新动态"
             >
               <span className={`h-2 w-2 rounded-full ${watching ? "bg-emerald-500" : "bg-line-strong"}`} />
               <span className="hidden sm:inline">{watching ? "自动刷新" : "已暂停"}</span>
@@ -1297,8 +1283,8 @@ export function ExpressClient({
               disabled={loading}
               onClick={() => setRevision((v) => v + 1)}
               className="tool-button h-8 w-8 border border-line"
-              aria-label="刷新速递"
-              title="刷新速递"
+              aria-label="刷新 X 圈动态"
+              title="刷新 X 圈动态"
             >
               {loading ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
             </button>
@@ -1329,7 +1315,7 @@ export function ExpressClient({
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 font-medium text-ink hover:bg-subtle"
               >
                 {copiedAgentCmd === "url" ? <Check size={13} /> : <Link2 size={13} />}
-                {copiedAgentCmd === "url" ? "已复制接口地址" : "复制爆款速递 Markdown 接口"}
+                {copiedAgentCmd === "url" ? "已复制接口地址" : "复制爆款推文 Markdown 接口"}
               </button>
               <span className="text-[11px] text-ink-3">免 Key 匿名只读 · 支持 Claude Code / Cursor / OpenClaw</span>
             </div>
@@ -1362,7 +1348,7 @@ export function ExpressClient({
                 onBlur={() => window.setTimeout(() => setSearchFocused(false), 180)}
                 maxLength={160}
                 aria-label="搜索监测账号、关键词或向 AI 提问"
-                placeholder="搜账号、公司、关键词即时过滤；按回车向 AI 提问速递情报……"
+                placeholder="搜 X 账号、公司、关键词即时过滤；按回车向 AI 提问 X 圈动态……"
                 className="h-9 w-full rounded-xl border border-line-strong bg-surface pl-9 pr-3 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none focus:ring-4 focus:ring-accent-soft"
               />
             </div>
@@ -1372,7 +1358,7 @@ export function ExpressClient({
               className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-accent px-3.5 text-xs font-semibold text-white shadow-action transition hover:brightness-95 disabled:opacity-50"
             >
               {asking ? <LoaderCircle size={14} className="animate-spin" /> : <Sparkles size={14} />}
-              问速递 AI
+              问 X 圈 AI
             </button>
           </div>
 
@@ -1814,7 +1800,7 @@ export function ExpressClient({
       {basket.length > 0 && (
         <div className="page-panel flex flex-wrap items-center justify-between gap-3 border-accent/35 bg-accent-soft/45 px-4 py-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold text-accent-fg">个人选题库（已选 {basket.length} 条速递）</span>
+            <span className="font-bold text-accent-fg">个人选题库（已选 {basket.length} 条动态）</span>
             <span className="text-ink-2">
               {basket
                 .slice(0, 3)
@@ -1864,14 +1850,14 @@ export function ExpressClient({
       {/* Main Two-Column Layout: Timeline + Right Author/Propagation Hub */}
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
         {/* Left Feed Column */}
-        <section aria-label="AI 速递时间线" className="min-w-0 space-y-3.5">
+        <section aria-label="X 圈动态时间线" className="min-w-0 space-y-3.5">
           {visiblePosts.length === 0 ? (
             <div className="page-panel py-16 text-center text-sm text-ink-3">
               {loading
-                ? "正在载入监测账号速递…"
+                ? "正在载入 X 圈监测账号动态…"
                 : onlyFollowed && follows.length === 0
-                  ? "你还没有关注任何监测账号。可在右侧「账号库」或任意速递卡片右上角点击「关注」。"
-                  : "当前筛选条件下暂无匹配的速递动态，可切换至「全部动态」、「近 7 天」或放宽筛选条件。"}
+                  ? "你还没有关注任何监测账号。可在右侧「账号库」或任意动态卡片右上角点击「关注」。"
+                  : "当前筛选条件下暂无匹配的 X 圈动态，可切换至「全部动态」、「近 7 天」或放宽筛选条件。"}
             </div>
           ) : (
             <>
@@ -1904,7 +1890,7 @@ export function ExpressClient({
                     className="inline-flex h-10 items-center gap-2 rounded-xl border border-line-strong bg-surface px-5 text-xs font-semibold text-ink-2 transition hover:border-accent hover:text-accent-fg"
                   >
                     <ChevronDown size={15} />
-                    加载更多速递（已展示 {visiblePosts.length} / {finalPosts.length} 条）
+                    加载更多动态（已展示 {visiblePosts.length} / {finalPosts.length} 条）
                   </button>
                 </div>
               )}
@@ -2033,12 +2019,13 @@ export function ExpressClient({
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       >
                         <span
-                          className={`w-4 font-mono-num font-bold ${
+                          className={`w-4 shrink-0 font-mono-num font-bold ${
                             idx < 3 ? "text-accent-fg" : "text-ink-3"
                           }`}
                         >
                           {idx + 1}
                         </span>
+                        <AuthorAvatar src={item.avatar} name={item.name || item.handle} size="xs" />
                         <span className="min-w-0 flex-1">
                           <strong className="block truncate text-ink">{item.name}</strong>
                           <span className="block truncate text-[11px] text-ink-3">
@@ -2102,11 +2089,14 @@ export function ExpressClient({
                             <button
                               type="button"
                               onClick={() => setAuthorFilter(acct.handle)}
-                              className="min-w-0 flex-1 text-left"
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
                             >
-                              <div className="truncate font-semibold text-ink">{acct.display_name}</div>
-                              <div className="truncate text-[11px] text-ink-3">
-                                @{acct.handle} · {acct.organization || acct.role}
+                              <AuthorAvatar src={acct.avatar_url} name={acct.display_name || acct.handle} size="xs" />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-semibold text-ink">{acct.display_name}</div>
+                                <div className="truncate text-[11px] text-ink-3">
+                                  @{acct.handle} · {acct.organization || acct.role}
+                                </div>
                               </div>
                             </button>
                             <button

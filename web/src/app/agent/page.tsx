@@ -27,7 +27,7 @@ import { CATEGORY_LABELS, PUBLIC_SITE } from "@/lib/api";
 const base = "/api/v1/agent";
 
 const VIEWS = [
-  ["express", "AI 速递", Zap],
+  ["express", "X 圈动态", Zap],
   ["featured", "精选", Star],
   ["latest", "最新", Clock3],
   ["hot", "热点", Flame],
@@ -313,7 +313,7 @@ export default function AgentPage() {
   const siteBase = origin || "https://aihot.toolscc.xyz";
   const agentBase = `${siteBase}${base}`;
 
-  const installPrompt = `请从 ${agentBase}/skill.zip 下载 now-aihot Skill，检查包内 now-aihot/SKILL.md 确认站点为 ${siteBase} 后安装到当前客户端的 skills 目录。如有同名 Skill 请先询问我。安装完成后请先读取 ${agentBase} 校验接口，再查近 24 小时 AI 速递爆款 Top 5，附互动数据和原帖链接。`;
+  const installPrompt = `请从 ${agentBase}/skill.zip 下载 now-aihot Skill，检查包内 now-aihot/SKILL.md 确认站点为 ${siteBase} 后安装到当前客户端的 skills 目录。如有同名 Skill 请先询问我。安装完成后请先读取 ${agentBase} 校验接口，再查近 24 小时 X 圈动态爆款 Top 5，附互动数据和原帖链接。`;
 
   const clientGuides: Record<
     ClientKey,
@@ -344,7 +344,7 @@ export default function AgentPage() {
       label: "OpenClaw / 其他 Agent",
       badge: "通用 HTTP",
       desc: "任何支持网页抓取 / HTTP GET 的 Agent（OpenClaw、Cherry Studio、Dify、Coze 等）直接读取以下入口文档即可发现全部接口：",
-      code: `# 能力说明与参数表\n${agentBase}\n\n# 今日爆款 AI 速递（适合直接二创）\n${agentBase}/express?window=24h&viral_only=true&sort=hot&limit=10\n\n# 创作者视角新闻精选（带选题钩子与争议焦点）\n${agentBase}/featured?profile=creator&window=24h&limit=10`,
+      code: `# 能力说明与参数表\n${agentBase}\n\n# 今日爆款 X 圈动态（适合直接二创）\n${agentBase}/express?window=24h&viral_only=true&sort=hot&limit=10\n\n# 创作者视角新闻精选（带选题钩子与争议焦点）\n${agentBase}/featured?profile=creator&window=24h&limit=10`,
       copyLabel: "复制全部核心地址",
     },
     mcp: {
@@ -533,7 +533,7 @@ export default function AgentPage() {
               </a>
             </div>
             <p className="max-w-3xl text-sm leading-relaxed text-ink-2">
-              把全球 100+ AI 一手账号实时速递、可信度分级新闻、近 30 天前情脉络与爆文二创工作流，3 步直接接入你的 Claude Code、Cursor、Codex 或 OpenClaw。
+              把全球 150+ X 圈 AI 一手账号实时动态、可信度分级新闻、近 30 天前情脉络与爆文二创工作流，3 步直接接入你的 Claude Code、Cursor、Codex 或 OpenClaw。
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

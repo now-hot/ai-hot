@@ -106,11 +106,25 @@ def load_ai_usage(db: Session) -> dict[str, Any]:
     }
 
 
-def assert_ai_budget_available(db: Session, cfg: AiProviderConfig) -> dict[str, Any]:
+def assert_ai_budget_available(
+    db: Session,
+    cfg: AiProviderConfig,
+    *,
+    is_background: bool = False,
+) -> dict[str, Any]:
     usage = load_ai_usage(db)
-    if usage["requests"] >= max(1, cfg.daily_request_limit):
+    limit = int(cfg.daily_request_limit or 0)
+    if limit <= 0:
+        return usage
+    if is_background and limit > 1:
+        bg_limit = max(1, limit // 2)
+        if usage["requests"] >= bg_limit:
+            raise RuntimeError(
+                f"后台自动分析已达每日预算保护线 ({usage['requests']}/{bg_limit})，剩余额度保留给发帖工坊与手动操作。"
+            )
+    if usage["requests"] >= limit:
         raise RuntimeError(
-            f"今日 AI 请求已达每日预算上限 ({usage['requests']}/{cfg.daily_request_limit})，已自动拦截以防止意外扣费。"
+            f"今日 AI 请求已达每日预算上限 ({usage['requests']}/{limit})，已自动拦截以防止意外扣费。"
         )
     return usage
 
@@ -160,7 +174,7 @@ def save_ai_config(
         "api_key_encrypted": encrypt_secret(final_key) if final_key else "",
         "auto_analyze_on_fetch": bool(auto_analyze_on_fetch),
         "max_events_per_cycle": max(1, min(50, int(max_events_per_cycle))),
-        "daily_request_limit": max(1, min(1000, int(daily_request_limit))),
+        "daily_request_limit": max(0, min(1_000_000, int(daily_request_limit))),
     }
 
     row = db.get(SystemSetting, SETTING_KEY_AI)

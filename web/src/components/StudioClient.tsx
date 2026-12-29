@@ -49,6 +49,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { AuthorAvatar } from "@/components/AuthorAvatar";
 import { StudioDelivery } from "@/components/StudioDelivery";
 import { StudioVoice } from "@/components/StudioVoice";
 import { StudioVersions, studioVersions, draftRange, replaceExcerpt, revisionExcerpt, type DraftRange } from "@/components/StudioVersions";
@@ -724,8 +725,8 @@ export function StudioClient({
     }
     const single = chosen.length === 1;
     const title = single
-      ? `${chosen[0].author_name} (@${chosen[0].author_handle}) 一手速递`
-      : `AI 速递选题合集（${chosen.length} 条一手动态）`;
+      ? `${chosen[0].author_name} (@${chosen[0].author_handle}) X 圈动态`
+      : `X 圈动态选题合集（${chosen.length} 条一手动态）`;
     const body = chosen
       .map((p, idx) => {
         const header = single
@@ -739,7 +740,7 @@ export function StudioClient({
       })
       .join("\n\n");
     const nextTopic = [title, body].filter(Boolean).join("\n\n");
-    if (customTopic.trim() && customTopic.trim() !== nextTopic && !confirm("用所选速递素材更新当前原稿输入框？")) {
+    if (customTopic.trim() && customTopic.trim() !== nextTopic && !confirm("用所选 X 圈动态素材更新当前原稿输入框？")) {
       return;
     }
     const urls = Array.from(
@@ -753,7 +754,7 @@ export function StudioClient({
     ).slice(0, MAX_EVENTS);
     setCustomTopic(nextTopic);
     setMaterialUrls(urls);
-    setMaterialFrom(`AI 速递一手素材 · ${chosen.length} 条`);
+    setMaterialFrom(`X 圈动态一手素材 · ${chosen.length} 条`);
     setHeadlinesOnlyDraft("");
     if (linkedEvents.length) {
       setBriefRelatedEventIds(linkedEvents);
@@ -762,7 +763,7 @@ export function StudioClient({
       }
     }
     setSourceView(null);
-    setNotice({ type: "ok", text: `已带入 ${chosen.length} 条一手速递素材与原帖链接。` });
+    setNotice({ type: "ok", text: `已带入 ${chosen.length} 条 X 圈动态素材与原帖链接。` });
   }
 
   useEffect(() => {
@@ -2618,7 +2619,7 @@ export function StudioClient({
                 aria-pressed={sourceTab === "express"}
                 onClick={() => { setSourceTab("express"); setSourceView("list"); }}
               >
-                一手速递{selectedExpressIds.length > 0 ? ` (${selectedExpressIds.length})` : ""}
+                X 圈动态{selectedExpressIds.length > 0 ? ` (${selectedExpressIds.length})` : ""}
               </button>
             </div>
             <span className="mr-auto text-xs text-ink-3 max-sm:hidden">
@@ -2628,7 +2629,7 @@ export function StudioClient({
             </span>
             {sourceTab === "express" && selectedExpressIds.length > 0 ? (
               <button type="button" className={styles.primary} onClick={applySelectedExpressToComposer}>
-                带入所选速递 ({selectedExpressIds.length})<Check size={15} />
+                带入所选动态 ({selectedExpressIds.length})<Check size={15} />
               </button>
             ) : (
               <button type="button" className={styles.primary} onClick={() => setSourceView(null)}>完成选材<Check size={15} /></button>
@@ -2714,7 +2715,7 @@ export function StudioClient({
           </div>
           ) : (
           <div className={styles.sourceGrid} data-view={sourceView}>
-            <section aria-label="一手速递爆帖列表" className={styles.sourceList}>
+            <section aria-label="X 圈动态爆帖列表" className={styles.sourceList}>
               <div className="shrink-0 space-y-2 p-3 md:px-4">
                 <div className="relative">
                   <Search size={16} className="absolute left-3 top-2.5 text-ink-3" />
@@ -2722,13 +2723,13 @@ export function StudioClient({
                     type="search"
                     value={expressFilter}
                     onChange={(e) => setExpressFilter(e.target.value)}
-                    aria-label="搜索一手速递"
+                    aria-label="搜索 X 圈动态"
                     placeholder="搜索大 V 账号、推文内容或实体"
                     className="h-9 w-full rounded-lg border border-line bg-subtle pl-9 pr-2 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:bg-surface"
                   />
                 </div>
                 <div className="flex items-center justify-between text-xs text-ink-3">
-                  <span>近 7 天监测账号高热一手推文</span>
+                  <span>近 7 天 X 圈监测账号高热推文</span>
                   <span className="tabular-nums">{filteredExpress.length} 条</span>
                 </div>
               </div>
@@ -2736,7 +2737,7 @@ export function StudioClient({
                 {loadingExpress && (
                   <div className="flex items-center justify-center gap-2 py-12 text-xs text-ink-3">
                     <LoaderCircle size={15} className="animate-spin" />
-                    正在加载高热一手速递…
+                    正在加载 X 圈高热动态…
                   </div>
                 )}
                 {!loadingExpress &&
@@ -2775,6 +2776,7 @@ export function StudioClient({
                           className="min-w-0 flex-1 py-2.5 pr-3 text-left"
                         >
                           <span className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <AuthorAvatar src={item.author_avatar} name={item.author_name || item.author_handle} size="xs" />
                             <span className="font-semibold text-ink">{item.author_name}</span>
                             <span className="text-ink-3">@{item.author_handle}</span>
                             <span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-2">
@@ -2806,16 +2808,18 @@ export function StudioClient({
                     );
                   })}
                 {!loadingExpress && !filteredExpress.length && (
-                  <p className="px-4 py-10 text-center text-xs text-ink-3">没有匹配的一手速递帖子。</p>
+                  <p className="px-4 py-10 text-center text-xs text-ink-3">没有匹配的 X 圈动态帖子。</p>
                 )}
               </div>
             </section>
-            <section aria-label="一手速递详情" className={styles.reader}>
+            <section aria-label="X 圈动态详情" className={styles.reader}>
               {readingExpress ? (
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5 md:px-7">
                   <div className="mx-auto max-w-[720px] space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
-                      <div>
+                      <div className="flex items-start gap-3">
+                        <AuthorAvatar src={readingExpress.author_avatar} name={readingExpress.author_name || readingExpress.author_handle} size="md" />
+                        <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-base font-bold text-ink">{readingExpress.author_name}</span>
                           <span className="text-xs text-ink-3">@{readingExpress.author_handle}</span>
@@ -2842,6 +2846,7 @@ export function StudioClient({
                               查看原帖 <ExternalLink size={12} />
                             </a>
                           )}
+                        </div>
                         </div>
                       </div>
                       <button
@@ -2886,7 +2891,7 @@ export function StudioClient({
                   </div>
                 </div>
               ) : (
-                <p className="p-6 text-sm text-ink-3">选择左侧任意一手速递查看全文。</p>
+                <p className="p-6 text-sm text-ink-3">选择左侧任意 X 圈动态查看全文。</p>
               )}
             </section>
           </div>
@@ -2974,7 +2979,7 @@ export function StudioClient({
                     <Plus size={16} />选情报{picked.length ? " · " + picked.length : ""}
                   </button>
                   <button type="button" className={styles.addSource} disabled={locked} onClick={() => { setSourceTab("express"); setSourceView("list"); }}>
-                    <Zap size={15} />选速递爆帖
+                    <Zap size={15} />选 X 圈爆帖
                   </button>
                   {!!materialFrom && <span className="text-accent-fg">{materialFrom}</span>}
                   {customTopic.length > 0 && <span className="ml-auto tabular-nums">{customTopic.length} 字</span>}

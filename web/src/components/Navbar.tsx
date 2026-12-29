@@ -24,7 +24,7 @@ type NavItem =
 
 const PRIMARY_NAV: NavItem[] = [
   { href: "/", label: "今日情报" },
-  { href: "/express", label: "AI 速递" },
+  { href: "/express", label: "X 圈动态" },
   { href: "/digest", label: "日报周报" },
   { href: "/topics", label: "专题" },
   {

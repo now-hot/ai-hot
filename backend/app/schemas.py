@@ -246,7 +246,7 @@ class AiSettingsUpdate(BaseModel):
     clear_api_key: bool = False
     auto_analyze_on_fetch: bool = False
     max_events_per_cycle: int = Field(default=5, ge=1, le=50)
-    daily_request_limit: int = Field(default=50, ge=1, le=1000)
+    daily_request_limit: int = Field(default=50, ge=0, le=1_000_000)
 
 
 class EventMergeRequest(BaseModel):

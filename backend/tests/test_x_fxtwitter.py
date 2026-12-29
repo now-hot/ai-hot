@@ -796,3 +796,127 @@ def test_postgres_engine_sets_lock_and_idle_in_transaction_timeouts(monkeypatch)
     assert "statement_timeout=120000" in opts
 
 
+def test_express_avatar_proxy_security_and_caching(client, monkeypatch):
+    """Verify /api/express/avatar enforces host/path/SVG/redirect checks and caches valid images."""
+    from app.routers import express as express_router
+
+    express_router._avatar_cache.clear()
+    monkeypatch.setattr(express_router, "validate_public_http_url", lambda url, allow_private=False: url)
+
+    # Disallowed host rejected
+    r_bad_host = client.get("/api/express/avatar", params={"url": "https://evil.example.com/a.jpg"})
+    assert r_bad_host.status_code == 400
+
+    # GitHub non-avatar path rejected
+    r_bad_gh = client.get("/api/express/avatar", params={"url": "https://github.com/openai/openai-python"})
+    assert r_bad_gh.status_code == 400
+
+    class _ImgResp:
+        def __init__(self, status_code: int, content: bytes, content_type: str, url: str):
+            self.status_code = status_code
+            self.content = content
+            self.headers = {"content-type": content_type}
+            self.url = url
+
+    fetch_calls: list[str] = []
+
+    async def fake_safe_get(_client, url, **kwargs):
+        fetch_calls.append(url)
+        if "svg-case" in url:
+            return _ImgResp(200, b"<svg></svg>", "image/svg+xml", url)
+        if "bad-redirect" in url:
+            return _ImgResp(200, b"\xff\xd8\xff", "image/jpeg", "https://evil.example.com/leak.jpg")
+        return _ImgResp(200, b"\xff\xd8\xff\xe0test-jpeg", "image/jpeg", url)
+
+    monkeypatch.setattr(express_router, "safe_http_get", fake_safe_get)
+
+    # SVG rejected with 415
+    r_svg = client.get("/api/express/avatar", params={"url": "https://pbs.twimg.com/profile_images/svg-case.svg"})
+    assert r_svg.status_code == 415
+
+    # Redirect outside whitelist rejected with 400
+    r_redir = client.get("/api/express/avatar", params={"url": "https://pbs.twimg.com/profile_images/bad-redirect.jpg"})
+    assert r_redir.status_code == 400
+
+    # Valid whitelisted JPEG succeeds and is served from in-memory cache on 2nd request
+    ok_url = "https://pbs.twimg.com/profile_images/12345/avatar_normal.jpg"
+    r1 = client.get("/api/express/avatar", params={"url": ok_url})
+    assert r1.status_code == 200
+    assert r1.headers["content-type"].startswith("image/jpeg")
+    assert r1.headers.get("x-content-type-options") == "nosniff"
+    assert "max-age=86400" in (r1.headers.get("cache-control") or "")
+    assert r1.content == b"\xff\xd8\xff\xe0test-jpeg"
+
+    before_hits = len(fetch_calls)
+    r2 = client.get("/api/express/avatar", params={"url": ok_url})
+    assert r2.status_code == 200
+    assert r2.content == b"\xff\xd8\xff\xe0test-jpeg"
+    assert len(fetch_calls) == before_hits
+
+
+def test_ai_daily_budget_unlimited_and_background_reserve(client, db_session):
+    """Verify daily_request_limit=0 means unlimited, max 1_000_000 works, and background reserves 50% for Studio."""
+    import pytest
+    from app.ai.provider import assert_ai_budget_available, load_ai_config, record_ai_usage, save_ai_config
+
+    # Unlimited mode via API (0)
+    res_zero = client.put(
+        "/api/settings/ai",
+        json={
+            "enabled": True,
+            "provider_preset": "ollama",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen2.5:7b",
+            "daily_request_limit": 0,
+        },
+    )
+    assert res_zero.status_code == 200
+    assert res_zero.json()["daily_request_limit"] == 0
+
+    # Max 1_000_000 accepted
+    res_max = client.put(
+        "/api/settings/ai",
+        json={
+            "enabled": True,
+            "provider_preset": "ollama",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen2.5:7b",
+            "daily_request_limit": 1_000_000,
+        },
+    )
+    assert res_max.status_code == 200
+    assert res_max.json()["daily_request_limit"] == 1_000_000
+
+    # Simulate 5 requests already used today
+    for _ in range(5):
+        record_ai_usage(db_session, succeeded=True)
+
+    # With limit=0 (unlimited), both manual and background are allowed
+    save_ai_config(
+        db_session,
+        enabled=True,
+        provider_preset="ollama",
+        base_url="http://127.0.0.1:11434/v1",
+        model="qwen2.5:7b",
+        daily_request_limit=0,
+    )
+    cfg_unlimited = load_ai_config(db_session)
+    assert_ai_budget_available(db_session, cfg_unlimited, is_background=False)
+    assert_ai_budget_available(db_session, cfg_unlimited, is_background=True)
+
+    # With limit=10 and 5 used, background hits 50% reserve cap while manual Studio calls still pass
+    save_ai_config(
+        db_session,
+        enabled=True,
+        provider_preset="ollama",
+        base_url="http://127.0.0.1:11434/v1",
+        model="qwen2.5:7b",
+        daily_request_limit=10,
+    )
+    cfg_ten = load_ai_config(db_session)
+    assert_ai_budget_available(db_session, cfg_ten, is_background=False)
+    with pytest.raises(RuntimeError, match="预算保护线"):
+        assert_ai_budget_available(db_session, cfg_ten, is_background=True)
+
+
+

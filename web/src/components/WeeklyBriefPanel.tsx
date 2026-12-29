@@ -475,14 +475,14 @@ export function WeeklyBriefPanel({
 
       {/* Layer 3: Top Express (single clean full-width grid, no duplicate insights column) */}
       {weekly.top_express.length > 0 && (
-        <section aria-label="本周热传一手速递" className="rounded-xl border border-line bg-surface p-4 sm:p-5">
+        <section aria-label="本周热传 X 圈动态" className="rounded-xl border border-line bg-surface p-4 sm:p-5">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
               <Zap size={15} className="text-accent-fg" />
-              三、本周热传一手速递
+              三、本周热传 X 圈动态
             </h2>
             <Link href="/express" className="text-xs font-medium text-accent-fg hover:underline">
-              全部速递 →
+              全部 X 圈动态 →
             </Link>
           </div>
           <div className="grid gap-3 md:grid-cols-2">

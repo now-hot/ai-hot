@@ -90,6 +90,7 @@ async def analyze_event_with_ai(
     cfg: AiProviderConfig | None = None,
     *,
     profile: str | None = None,
+    is_background: bool = False,
 ) -> Event:
     provider_cfg = cfg or load_ai_config(db)
     if not provider_cfg.is_ready:
@@ -169,7 +170,10 @@ async def analyze_event_with_ai(
             + extra_schema
         )
 
-    assert_ai_budget_available(db, provider_cfg)
+    if is_background:
+        assert_ai_budget_available(db, provider_cfg, is_background=True)
+    else:
+        assert_ai_budget_available(db, provider_cfg)
 
     try:
         raw_output = await chat_completion(
@@ -257,7 +261,12 @@ async def analyze_event_with_ai(
     return event
 
 
-async def analyze_pending_events(db: Session, limit: int = 5) -> dict[str, Any]:
+async def analyze_pending_events(
+    db: Session,
+    limit: int = 5,
+    *,
+    is_background: bool = False,
+) -> dict[str, Any]:
     cfg = load_ai_config(db)
     if not cfg.is_ready:
         return {"analyzed": 0, "skipped_reason": "AI provider not enabled or missing API key", "errors": []}
@@ -276,11 +285,11 @@ async def analyze_pending_events(db: Session, limit: int = 5) -> dict[str, Any]:
     errors: list[dict[str, str]] = []
     for ev in pending:
         try:
-            await analyze_event_with_ai(db, ev.id, cfg=cfg)
+            await analyze_event_with_ai(db, ev.id, cfg=cfg, is_background=is_background)
             analyzed += 1
         except Exception as exc:
             errors.append({"event_id": ev.id, "title": ev.title[:80], "error": str(exc)})
-            if "每日预算上限" in str(exc):
+            if "每日预算上限" in str(exc) or "预算保护线" in str(exc):
                 break
     return {"analyzed": analyzed, "total_candidates": len(pending), "errors": errors}
 

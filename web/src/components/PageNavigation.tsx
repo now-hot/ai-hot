@@ -7,7 +7,7 @@ import { ArrowUp } from "lucide-react";
 import { PUBLIC_SITE } from "@/lib/api";
 
 const titles: Record<string, string> = {
-  "": "今日情报", express: "AI 速递", topics: "专题追踪", insights: "深度解读",
+  "": "今日情报", express: "X 圈动态", topics: "专题追踪", insights: "深度解读",
   repos: "开源热榜", discourse: "社区热议", graph: "关系图谱",
   digest: "日报周报", studio: "发帖工坊", sources: "信源监控", items: "原始情报",
   agent: "Agent 接入", rankings: "AI 排行榜", muse: "Muse 生态导航",
