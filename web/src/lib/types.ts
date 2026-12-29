@@ -501,14 +501,23 @@ export interface SourceHealthEntry {
   enabled: boolean;
   priority: number;
   profile?: string;
-  health_status: "healthy" | "warning" | "failing" | "disabled" | string;
+  health_status: "healthy" | "warning" | "failing" | "pending" | "disabled" | string;
   consecutive_failures: number;
-  success_rate_pct: number;
+  success_rate_pct: number | null;
   avg_duration_ms: number;
   recent_new_items: number;
   sampled_runs: number;
   last_fetched_at: string | null;
   last_error: string | null;
+}
+
+export interface SourceHealthSummary {
+  enabled: number;
+  healthy: number;
+  warning: number;
+  failing: number;
+  pending: number;
+  disabled: number;
 }
 
 export interface ConnectorHealth {
@@ -530,6 +539,7 @@ export interface SourceMetrics {
   avg_fetch_duration_ms: number;
   avg_discovery_lag_minutes: number | null;
   avg_processing_latency_ms: number;
+  health_summary?: SourceHealthSummary;
   recent_runs: FetchRunRecord[];
   sources_health?: SourceHealthEntry[];
   connectors?: {

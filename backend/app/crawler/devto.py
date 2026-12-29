@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.extractor import clean_html_to_excerpt
@@ -32,9 +32,9 @@ async def fetch_devto_ai(source: Source) -> CrawlResult:
                             if isinstance(aid, int) and aid not in seen:
                                 seen[aid] = art
                 except Exception as exc:
-                    errors.append(f"tag={tag}: {exc}")
+                    errors.append(f"tag={tag}: {format_crawler_error(exc)}")
     except Exception as exc:
-        return CrawlResult(status="error", error=f"Dev.to HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"Dev.to HTTP error: {format_crawler_error(exc)}")
 
     if not seen and errors:
         return CrawlResult(status="error", error="; ".join(errors[:2]))

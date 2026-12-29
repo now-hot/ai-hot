@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.extractor import clean_html_to_excerpt
@@ -14,7 +14,7 @@ async def fetch_huggingface_models(source: Source) -> CrawlResult:
         async with build_http_client({"Accept": "application/json"}) as client:
             resp = await safe_http_get(client, source.url)
     except Exception as exc:
-        return CrawlResult(status="error", error=f"HF Models HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"HF Models HTTP error: {format_crawler_error(exc)}")
 
     if resp.status_code >= 400:
         return CrawlResult(status="error", error=f"HF Models HTTP {resp.status_code}")
@@ -72,7 +72,7 @@ async def fetch_huggingface_papers(source: Source) -> CrawlResult:
         async with build_http_client({"Accept": "application/json"}) as client:
             resp = await safe_http_get(client, source.url)
     except Exception as exc:
-        return CrawlResult(status="error", error=f"HF Papers HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"HF Papers HTTP error: {format_crawler_error(exc)}")
 
     if resp.status_code >= 400:
         return CrawlResult(status="error", error=f"HF Papers HTTP {resp.status_code}")

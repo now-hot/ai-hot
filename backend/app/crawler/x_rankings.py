@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from bs4 import BeautifulSoup, Tag
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error
 from app.crawler.security import safe_http_get
 from app.database import utc_now
 from app.models import Source
@@ -171,4 +171,4 @@ async def fetch_x_rankings(source: Source) -> CrawlResult:
             etag=resp.headers.get("etag"), last_modified=resp.headers.get("last-modified"),
         )
     except Exception as exc:
-        return CrawlResult(status="error", error=f"X ranking: {exc}")
+        return CrawlResult(status="error", error=f"X ranking: {format_crawler_error(exc)}")

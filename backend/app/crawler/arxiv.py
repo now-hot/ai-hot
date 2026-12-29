@@ -5,7 +5,7 @@ import time
 
 import feedparser
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.extractor import clean_html_to_excerpt
@@ -30,7 +30,7 @@ async def fetch_arxiv_papers(source: Source) -> CrawlResult:
             async with build_http_client({"Accept": "application/atom+xml, application/xml"}) as client:
                 resp = await safe_http_get(client, source.url)
         except Exception as exc:
-            return CrawlResult(status="error", error=f"arXiv HTTP error: {exc}")
+            return CrawlResult(status="error", error=f"arXiv HTTP error: {format_crawler_error(exc)}")
         finally:
             _LAST_ARXIV_REQUEST_TS = time.monotonic()
 

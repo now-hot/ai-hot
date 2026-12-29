@@ -334,3 +334,82 @@ def test_health_connectors_and_sources_health_panel(client, db_session, monkeypa
     failing = [s for s in metrics["sources_health"] if s["source_id"] == src.id]
     assert failing and failing[0]["health_status"] == "failing"
     assert failing[0]["consecutive_failures"] == 3
+    assert metrics["health_summary"]["failing"] >= 1
+
+
+def test_source_metrics_per_source_sampling_and_error_formatting(client, db_session):
+    import httpx
+    from datetime import timedelta
+    from app.crawler.base import format_crawler_error
+    from app.crawler.security import UnsafeUrlError
+    from app.database import utc_now
+    from app.seed_sources import seed_initial_sources
+
+    # Empty-message transport exceptions still produce a clear non-empty error string
+    assert format_crawler_error(httpx.ReadTimeout("")) == "ReadTimeout"
+    assert format_crawler_error(httpx.ConnectError("connection refused")) == "ConnectError: connection refused"
+    assert format_crawler_error(UnsafeUrlError("域名被拦截")) == "域名被拦截"
+
+    sources = db_session.scalars(select(Source).where(Source.enabled.is_(True)).limit(3)).all()
+    assert len(sources) == 3
+    noisy_src, quiet_src, pending_src = sources
+    now = utc_now()
+
+    # Quiet source had 4 runs (1 ok, 3 errors -> 25% -> failing) long before 210 noisy runs
+    quiet_src.consecutive_failures = 0
+    quiet_src.last_success_at = now - timedelta(hours=10)
+    for idx, st in enumerate(("ok", "error", "error", "error")):
+        db_session.add(
+            FetchRun(
+                source_id=quiet_src.id,
+                started_at=now - timedelta(hours=12 - idx),
+                status=st,
+                fetched_count=1 if st == "ok" else 0,
+                new_items_count=0,
+                duration_ms=100,
+            )
+        )
+    # 210 newer runs on noisy_src exceed the global 200-run window
+    noisy_src.last_success_at = now
+    for idx in range(210):
+        db_session.add(
+            FetchRun(
+                source_id=noisy_src.id,
+                started_at=now - timedelta(seconds=210 - idx),
+                status="ok",
+                fetched_count=2,
+                new_items_count=0,
+                duration_ms=50,
+            )
+        )
+    pending_src.last_success_at = None
+    pending_src.consecutive_failures = 0
+    db_session.commit()
+
+    metrics = client.get("/api/sources/metrics").json()
+    by_id = {s["source_id"]: s for s in metrics["sources_health"]}
+    assert by_id[quiet_src.id]["sampled_runs"] == 4
+    assert by_id[quiet_src.id]["success_rate_pct"] == 25.0
+    assert by_id[quiet_src.id]["health_status"] == "failing"
+    assert by_id[noisy_src.id]["sampled_runs"] == 10
+    assert by_id[noisy_src.id]["health_status"] == "healthy"
+    assert by_id[pending_src.id]["sampled_runs"] == 0
+    assert by_id[pending_src.id]["success_rate_pct"] is None
+    assert by_id[pending_src.id]["health_status"] == "pending"
+
+    # Deprecated built-in feed URLs auto-upgrade via seed_initial_sources while custom URLs stay intact
+    ms = db_session.scalar(select(Source).where(Source.slug == "microsoft-ai-blog"))
+    lc = db_session.scalar(select(Source).where(Source.slug == "langchain-blog"))
+    ms.url = "https://blogs.microsoft.com/ai/feed/"
+    ms.consecutive_failures = 4
+    ms.last_error = "HTTP 410"
+    lc.url = "https://custom.example.com/my-langchain-rss"
+    db_session.commit()
+
+    seed_initial_sources(db_session)
+    db_session.refresh(ms)
+    db_session.refresh(lc)
+    assert ms.url == "https://blogs.microsoft.com/blog/tag/ai/feed/"
+    assert ms.consecutive_failures == 0
+    assert ms.last_error is None
+    assert lc.url == "https://custom.example.com/my-langchain-rss"

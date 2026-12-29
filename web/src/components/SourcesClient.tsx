@@ -32,6 +32,35 @@ export function SourcesClient({
   const [showAdd, setShowAdd] = useState(false);
   const [showAllHealth, setShowAllHealth] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [messageTone, setMessageTone] = useState<"info" | "error">("info");
+
+  function showInfo(text: string) {
+    setMessageTone("info");
+    setMessage(text);
+  }
+
+  function showError(text: string) {
+    setMessageTone("error");
+    setMessage(text);
+  }
+
+  async function extractApiError(res: Response, fallback: string): Promise<string> {
+    try {
+      const body = await res.json();
+      if (body && typeof body.detail === "string" && body.detail.trim()) {
+        return body.detail.trim();
+      }
+      if (body && typeof body.error === "string" && body.error.trim()) {
+        return body.error.trim();
+      }
+    } catch {
+      // Non-JSON response body (e.g. proxy error page)
+    }
+    if (res.status === 401 || res.status === 403) {
+      return `${fallback}（登录已过期或无权限，HTTP ${res.status}）`;
+    }
+    return `${fallback}（HTTP ${res.status}）`;
+  }
 
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
@@ -58,9 +87,13 @@ export function SourcesClient({
     setMessage(null);
     try {
       const complete = await refreshAll();
-      setMessage(complete ? "监控数据已刷新。" : "部分监控数据未能刷新，请稍后重试。");
+      if (complete) {
+        showInfo("监控数据已刷新。");
+      } else {
+        showError("部分监控数据未能刷新，请稍后重试。");
+      }
     } catch {
-      setMessage("监控数据刷新失败，请稍后重试。");
+      showError("监控数据刷新失败，请稍后重试。");
     } finally {
       setFetchingAll(false);
     }
@@ -71,38 +104,59 @@ export function SourcesClient({
     const nextEnabled = !pack.all_enabled;
     try {
       const res = await apiFetch(`/api/sources/packs/${pack.slug}/toggle?enabled=${nextEnabled}`, { method: "POST" });
-      if (res.ok) {
-        setMessage(`主题包「${pack.name}」已${nextEnabled ? "全部启用" : "全部停用"}。`);
-        await refreshAll();
+      if (!res.ok) {
+        showError(await extractApiError(res, `主题包「${pack.name}」切换失败`));
+        return;
       }
+      showInfo(`主题包「${pack.name}」已${nextEnabled ? "全部启用" : "全部停用"}。`);
+      await refreshAll();
+    } catch {
+      showError(`主题包「${pack.name}」切换失败，请检查网络连接。`);
     } finally {
       setBusyId(null);
     }
   }
 
   async function handleExportSources() {
-    const res = await apiFetch("/api/sources/export", { cache: "no-store" });
-    if (!res.ok) return;
-    const data = await res.json();
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
-    const dlUrl = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = dlUrl;
-    a.download = "aihot-sources.json";
-    a.click();
-    URL.revokeObjectURL(dlUrl);
+    try {
+      const res = await apiFetch("/api/sources/export", { cache: "no-store" });
+      if (!res.ok) {
+        showError(await extractApiError(res, "导出信源配置失败"));
+        return;
+      }
+      const data = await res.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
+      const dlUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = dlUrl;
+      a.download = "aihot-sources.json";
+      a.click();
+      URL.revokeObjectURL(dlUrl);
+    } catch {
+      showError("导出信源配置失败，请稍后重试。");
+    }
   }
 
   async function handleFetchAll() {
     setFetchingAll(true);
-    setMessage("正在全量抓取已启用的新闻与观点信源...");
+    showInfo("正在全量抓取已启用的新闻与观点信源...");
     try {
       const res = await apiFetch("/api/sources/fetch-all", { method: "POST" });
+      if (!res.ok) {
+        showError(await extractApiError(res, "全量抓取失败"));
+        return;
+      }
       const data = await res.json();
-      setMessage(
-        `全量抓取完成：处理 ${data.sources_processed} 个源，获取 ${data.fetched_items} 条，新增 ${data.new_items} 条，异常 ${data.errors?.length || 0} 个。`
+      const processed = Number(data?.sources_processed ?? 0);
+      const fetched = Number(data?.fetched_items ?? 0);
+      const added = Number(data?.new_items ?? 0);
+      const errCount = Array.isArray(data?.errors) ? data.errors.length : 0;
+      showInfo(
+        `全量抓取完成：处理 ${processed} 个源，获取 ${fetched} 条，新增 ${added} 条，异常 ${errCount} 个。`
       );
       await refreshAll();
+    } catch {
+      showError("全量抓取请求失败，请检查后端服务状态。");
     } finally {
       setFetchingAll(false);
     }
@@ -113,13 +167,21 @@ export function SourcesClient({
     setMessage(null);
     try {
       const res = await apiFetch(`/api/sources/${src.id}/fetch`, { method: "POST" });
+      if (!res.ok) {
+        showError(await extractApiError(res, `${src.name} 抓取失败`));
+        return;
+      }
       const data = await res.json();
-      if (data.error) {
-        setMessage(`${src.name} 抓取失败：${data.error}`);
+      if (data?.error) {
+        showError(`${src.name} 抓取失败：${data.error}`);
       } else {
-        setMessage(`${src.name} 状态：${data.status}（拉取 ${data.fetched} 条，新增 ${data.new_items} 条）。`);
+        showInfo(
+          `${src.name} 状态：${data?.status ?? "ok"}（拉取 ${Number(data?.fetched ?? 0)} 条，新增 ${Number(data?.new_items ?? 0)} 条）。`
+        );
       }
       await refreshAll();
+    } catch {
+      showError(`${src.name} 抓取请求失败，请检查后端服务状态。`);
     } finally {
       setBusyId(null);
     }
@@ -133,7 +195,13 @@ export function SourcesClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: !src.enabled }),
       });
-      if (res.ok) await refreshAll();
+      if (!res.ok) {
+        showError(await extractApiError(res, `更新「${src.name}」状态失败`));
+        return;
+      }
+      await refreshAll();
+    } catch {
+      showError(`更新「${src.name}」状态失败，请检查网络连接。`);
     } finally {
       setBusyId(null);
     }
@@ -147,10 +215,14 @@ export function SourcesClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ profile: nextProfile }),
       });
-      if (res.ok) {
-        setMessage(`已将「${src.name}」绑定至 ${nextProfile} 档案。`);
-        await refreshAll();
+      if (!res.ok) {
+        showError(await extractApiError(res, `修改「${src.name}」档案失败`));
+        return;
       }
+      showInfo(`已将「${src.name}」绑定至 ${nextProfile} 档案。`);
+      await refreshAll();
+    } catch {
+      showError(`修改「${src.name}」档案失败，请检查网络连接。`);
     } finally {
       setBusyId(null);
     }
@@ -161,7 +233,14 @@ export function SourcesClient({
     setBusyId(src.id);
     try {
       const res = await apiFetch(`/api/sources/${src.id}`, { method: "DELETE" });
-      if (res.ok) await refreshAll();
+      if (!res.ok) {
+        showError(await extractApiError(res, `删除「${src.name}」失败`));
+        return;
+      }
+      showInfo(`已删除信源「${src.name}」。`);
+      await refreshAll();
+    } catch {
+      showError(`删除「${src.name}」失败，请检查网络连接。`);
     } finally {
       setBusyId(null);
     }
@@ -170,36 +249,53 @@ export function SourcesClient({
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setMessage(null);
-    const res = await apiFetch("/api/sources", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        slug: slug.trim(),
-        name: name.trim(),
-        source_type: sourceType,
-        url: url.trim(),
-        group_name: groupName,
-        content_kind: contentKind,
-        credibility_tier: credTier,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setMessage(data.detail || "新增信源失败");
-      return;
+    try {
+      const res = await apiFetch("/api/sources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slug: slug.trim(),
+          name: name.trim(),
+          source_type: sourceType,
+          url: url.trim(),
+          group_name: groupName,
+          content_kind: contentKind,
+          credibility_tier: credTier,
+        }),
+      });
+      if (!res.ok) {
+        showError(await extractApiError(res, "新增信源失败"));
+        return;
+      }
+      const data = await res.json();
+      setSlug("");
+      setName("");
+      setUrl("");
+      setShowAdd(false);
+      showInfo(`已新增信源「${data.name}」，可点击右侧按钮立即测试抓取。`);
+      await refreshAll();
+    } catch {
+      showError("新增信源请求失败，请检查网络连接。");
     }
-    setSlug("");
-    setName("");
-    setUrl("");
-    setShowAdd(false);
-    setMessage(`已新增信源「${data.name}」，可点击右侧按钮立即测试抓取。`);
-    await refreshAll();
   }
 
   const visible = groupFilter === "all" ? sources : sources.filter((s) => s.group_name === groupFilter);
-  const healthyCount = sources.filter((s) => s.enabled && s.consecutive_failures === 0 && s.last_success_at).length;
-  const failingCount = sources.filter((s) => s.enabled && s.consecutive_failures > 0).length;
-  const enabledCount = sources.filter((s) => s.enabled).length;
+  const healthBySourceId = new Map((metrics?.sources_health || []).map((item) => [item.source_id, item]));
+  const summary = metrics?.health_summary;
+  const enabledCount = summary ? summary.enabled : sources.filter((s) => s.enabled).length;
+  const healthyCount = summary
+    ? summary.healthy
+    : sources.filter((s) => s.enabled && s.consecutive_failures === 0 && s.last_success_at).length;
+  const failingCount = summary
+    ? summary.failing
+    : sources.filter((s) => s.enabled && s.consecutive_failures >= 3).length;
+  const warningCount = summary
+    ? summary.warning
+    : sources.filter((s) => s.enabled && s.consecutive_failures > 0 && s.consecutive_failures < 3).length;
+  const pendingCount = summary
+    ? summary.pending
+    : sources.filter((s) => s.enabled && s.consecutive_failures === 0 && !s.last_success_at).length;
+  const abnormalCount = failingCount + warningCount;
 
   return (
     <div className="space-y-5">
@@ -300,12 +396,20 @@ export function SourcesClient({
           <div className="text-[11px] text-ink-3">运行健康</div>
           <div className="font-mono-num mt-1 text-2xl font-bold text-emerald-600 dark:text-emerald-300">
             {healthyCount}
+            {pendingCount > 0 && (
+              <span className="ml-1.5 text-[11px] font-normal text-ink-3">待首抓 {pendingCount}</span>
+            )}
           </div>
         </div>
         <div className="rounded-xl border border-line bg-surface p-3.5 shadow-card">
           <div className="text-[11px] text-ink-3">异常待排查</div>
           <div className="font-mono-num mt-1 text-2xl font-bold text-amber-600 dark:text-amber-300">
-            {failingCount}
+            {abnormalCount}
+            {abnormalCount > 0 && (
+              <span className="ml-1.5 text-[11px] font-normal text-ink-3">
+                失败 {failingCount} · 波动 {warningCount}
+              </span>
+            )}
           </div>
         </div>
         <div className="rounded-xl border border-line bg-surface p-3.5 shadow-card">
@@ -374,19 +478,27 @@ export function SourcesClient({
                               ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
                               : sh.health_status === "warning"
                                 ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                                : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : sh.health_status === "pending"
+                                  ? "bg-subtle text-ink-3"
+                                  : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                           }`}
                         >
                           {sh.health_status === "failing"
-                            ? `连续失败 ${sh.consecutive_failures}`
+                            ? sh.consecutive_failures > 0
+                              ? `连续失败 ${sh.consecutive_failures}`
+                              : "失败率偏高"
                             : sh.health_status === "warning"
-                              ? "波动"
-                              : "正常"}
+                              ? sh.consecutive_failures > 0
+                                ? `波动 (${sh.consecutive_failures})`
+                                : "波动"
+                              : sh.health_status === "pending"
+                                ? "待首抓"
+                                : "正常"}
                         </span>
                       </div>
                       <div className="font-mono-num mt-1.5 flex items-center justify-between text-[11px] text-ink-3">
-                        <span>成功率 {sh.success_rate_pct}%</span>
-                        <span>{Math.round(sh.avg_duration_ms)}ms</span>
+                        <span>成功率 {sh.success_rate_pct !== null ? `${sh.success_rate_pct}%` : "--"}</span>
+                        <span>{sh.sampled_runs > 0 ? `${Math.round(sh.avg_duration_ms)}ms` : "--"}</span>
                         <span>+{sh.recent_new_items} 条</span>
                       </div>
                     </div>
@@ -408,7 +520,13 @@ export function SourcesClient({
       )}
 
       {message && (
-        <div className="rounded-xl border border-sky-300/70 bg-sky-50 px-4 py-2.5 text-xs text-sky-900 dark:border-cyan-500/30 dark:bg-cyan-500/10 dark:text-cyan-200">
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs ${
+            messageTone === "error"
+              ? "border-rose-300/80 bg-rose-50 text-rose-900 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-200"
+              : "border-sky-300/70 bg-sky-50 text-sky-900 dark:border-cyan-500/30 dark:bg-cyan-500/10 dark:text-cyan-200"
+          }`}
+        >
           {message}
         </div>
       )}
@@ -567,24 +685,42 @@ export function SourcesClient({
                   <span className="font-mono text-[11px] text-ink-3">{s.source_type}</span>
                 </td>
                 <td className="px-3 py-3">
-                  {!s.enabled ? (
-                    <span className="text-ink-3">已停用</span>
-                  ) : s.consecutive_failures > 0 ? (
-                    <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
-                      <AlertCircle className="h-3.5 w-3.5" />
-                      异常 ({s.consecutive_failures})
-                    </span>
-                  ) : s.last_success_at ? (
-                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      正常
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-ink-3">
-                      <Clock className="h-3.5 w-3.5" />
-                      待首抓
-                    </span>
-                  )}
+                  {(() => {
+                    const hStatus = healthBySourceId.get(s.id)?.health_status;
+                    if (!s.enabled || hStatus === "disabled") {
+                      return <span className="text-ink-3">已停用</span>;
+                    }
+                    if (hStatus === "failing" || s.consecutive_failures >= 3) {
+                      return (
+                        <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
+                          <AlertCircle className="h-3.5 w-3.5" />
+                          {s.consecutive_failures > 0 ? `失败 (${s.consecutive_failures})` : "失败率偏高"}
+                        </span>
+                      );
+                    }
+                    if (hStatus === "warning" || s.consecutive_failures > 0) {
+                      return (
+                        <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                          <AlertCircle className="h-3.5 w-3.5" />
+                          {s.consecutive_failures > 0 ? `波动 (${s.consecutive_failures})` : "波动"}
+                        </span>
+                      );
+                    }
+                    if (hStatus === "healthy" || s.last_success_at) {
+                      return (
+                        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          正常
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="inline-flex items-center gap-1 text-ink-3">
+                        <Clock className="h-3.5 w-3.5" />
+                        待首抓
+                      </span>
+                    );
+                  })()}
                 </td>
                 <td className="font-mono-num px-3 py-3 text-ink-2">{s.poll_interval_minutes}m</td>
                 <td className="font-mono-num px-3 py-3 font-medium text-ink">{s.total_items}</td>

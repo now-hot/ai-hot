@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.classifier import is_ai_relevant
@@ -103,7 +103,7 @@ async def fetch_v2ex(source: Source) -> CrawlResult:
                     if isinstance(tid, int) and tid not in topics:
                         topics[tid] = (t, needs_filter)
             except Exception as exc:
-                errors.append(f"{url}: {exc}")
+                errors.append(f"{url}: {format_crawler_error(exc)}")
 
         if not topics and errors:
             return CrawlResult(status="error", error="V2EX: " + "; ".join(errors[:2]))
@@ -178,7 +178,7 @@ async def fetch_juejin(source: Source) -> CrawlResult:
         async with build_http_client({"Accept": "application/json", "Referer": "https://juejin.cn/"}) as client:
             resp = await safe_http_get(client, url)
     except Exception as exc:
-        return CrawlResult(status="error", error=f"Juejin HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"Juejin HTTP error: {format_crawler_error(exc)}")
     if resp.status_code >= 400:
         return CrawlResult(status="error", error=f"Juejin HTTP {resp.status_code}")
 

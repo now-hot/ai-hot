@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.extractor import clean_html_to_excerpt
@@ -30,9 +30,9 @@ async def fetch_lobsters_ai(source: Source) -> CrawlResult:
                             if sid and sid not in seen:
                                 seen[sid] = story
                 except Exception as exc:
-                    errors.append(f"{tag_url}: {exc}")
+                    errors.append(f"{tag_url}: {format_crawler_error(exc)}")
     except Exception as exc:
-        return CrawlResult(status="error", error=f"Lobste.rs HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"Lobste.rs HTTP error: {format_crawler_error(exc)}")
 
     if not seen and errors:
         return CrawlResult(status="error", error="; ".join(errors[:2]))

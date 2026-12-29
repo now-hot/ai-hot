@@ -4,7 +4,7 @@ import re
 
 import feedparser
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.classifier import is_ai_relevant
@@ -167,7 +167,7 @@ async def fetch_reddit(source: Source) -> CrawlResult:
                     continue
                 errors.append(f"r/{sub} JSON: HTTP {resp.status_code}")
             except Exception as exc:
-                errors.append(f"r/{sub} JSON: {exc}")
+                errors.append(f"r/{sub} JSON: {format_crawler_error(exc)}")
 
             # Fallback: RSS listing carries no score, so it is trusted for "top" ordering only
             rss_url = f"https://www.reddit.com/r/{sub}/top/.rss?t={period}"
@@ -200,7 +200,7 @@ async def fetch_reddit(source: Source) -> CrawlResult:
                         raw_metrics={"subreddit": sub, "platform": "Reddit", "via": "rss"},
                     )
             except Exception as exc:
-                errors.append(f"r/{sub} RSS: {exc}")
+                errors.append(f"r/{sub} RSS: {format_crawler_error(exc)}")
 
         if not entries and errors:
             return CrawlResult(status="error", error="Reddit: " + "; ".join(errors[:2]))

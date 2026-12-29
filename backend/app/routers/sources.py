@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai.analyzer import analyze_pending_events
@@ -68,28 +68,53 @@ def get_source_metrics(db: Session = Depends(get_db)):
             "error_message": r.error_message,
         })
 
+    # Sample up to the latest 10 runs per source so low-frequency sources are not starved out
+    # of per-source health metrics by high-frequency sources.
+    ranked_runs = (
+        select(
+            FetchRun.id.label("run_id"),
+            func.row_number()
+            .over(partition_by=FetchRun.source_id, order_by=FetchRun.started_at.desc())
+            .label("rn"),
+        )
+        .subquery()
+    )
+    per_source_runs = db.scalars(
+        select(FetchRun)
+        .join(ranked_runs, FetchRun.id == ranked_runs.c.run_id)
+        .where(ranked_runs.c.rn <= 10)
+        .order_by(FetchRun.started_at.desc())
+    ).all()
+
     runs_by_source: dict[str, list[FetchRun]] = {}
-    for r in runs:
+    for r in per_source_runs:
         runs_by_source.setdefault(r.source_id, []).append(r)
 
+    status_rank = {"failing": 0, "warning": 1, "pending": 2, "healthy": 3, "disabled": 4}
+    health_summary = {"enabled": 0, "healthy": 0, "warning": 0, "failing": 0, "pending": 0, "disabled": 0}
     sources_health = []
-    for src in sorted(sources_map.values(), key=lambda s: (-int(s.consecutive_failures or 0), -int(s.priority or 0), s.name)):
+    for src in sources_map.values():
         s_runs = runs_by_source.get(src.id, [])
         s_total = len(s_runs)
         s_ok = sum(1 for r in s_runs if r.status in ("ok", "not_modified"))
-        s_rate = round((s_ok / s_total) * 100, 1) if s_total else (100.0 if (src.consecutive_failures or 0) == 0 else 0.0)
+        s_rate = round((s_ok / s_total) * 100, 1) if s_total else None
         s_durs = [r.duration_ms for r in s_runs if isinstance(r.duration_ms, int)]
         s_avg_ms = round(sum(s_durs) / len(s_durs), 1) if s_durs else 0.0
         s_new_items = sum(int(r.new_items_count or 0) for r in s_runs)
         fails = int(src.consecutive_failures or 0)
         if not src.enabled:
             h_status = "disabled"
-        elif fails >= 3 or (s_total >= 3 and s_rate < 50.0):
+        elif fails >= 3 or (s_total >= 3 and (s_rate or 0.0) < 50.0):
             h_status = "failing"
-        elif fails >= 1 or (s_total >= 3 and s_rate < 85.0):
+        elif fails >= 1 or (s_total >= 3 and (s_rate or 0.0) < 85.0):
             h_status = "warning"
+        elif s_total == 0 and src.last_success_at is None:
+            h_status = "pending"
         else:
             h_status = "healthy"
+        if src.enabled:
+            health_summary["enabled"] += 1
+        health_summary[h_status] += 1
         sources_health.append({
             "source_id": src.id,
             "slug": src.slug,
@@ -108,12 +133,22 @@ def get_source_metrics(db: Session = Depends(get_db)):
             "last_error": src.last_error,
         })
 
+    sources_health.sort(
+        key=lambda item: (
+            status_rank.get(item["health_status"], 9),
+            -item["consecutive_failures"],
+            -item["priority"],
+            item["name"],
+        )
+    )
+
     return {
         "total_runs_sampled": total_runs,
         "source_success_rate_pct": success_rate,
         "avg_fetch_duration_ms": avg_fetch_ms,
         "avg_discovery_lag_minutes": round(sum(lag_minutes) / len(lag_minutes), 1) if lag_minutes else None,
         "avg_processing_latency_ms": round(sum(proc_ms) / len(proc_ms), 1) if proc_ms else 0.0,
+        "health_summary": health_summary,
         "recent_runs": recent_run_rows,
         "sources_health": sources_health,
         "connectors": {

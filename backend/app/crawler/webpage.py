@@ -5,7 +5,7 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.extractor import canonicalize_url, clean_html_to_excerpt, extract_webpage_summary
@@ -223,4 +223,4 @@ async def fetch_webpage_newsroom(source: Source, known_urls: set[str] | None = N
                 last_modified=resp.headers.get("last-modified"),
             )
     except Exception as exc:
-        return CrawlResult(status="error", error=f"Webpage monitor error: {exc}")
+        return CrawlResult(status="error", error=f"Webpage monitor error: {format_crawler_error(exc)}")

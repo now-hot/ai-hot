@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import feedparser
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.classifier import is_ai_relevant
@@ -51,7 +51,7 @@ async def fetch_youtube_channel(source: Source) -> CrawlResult:
     try:
         resp = await _fetch_feed(source, "application/atom+xml, application/xml, */*")
     except Exception as exc:
-        return CrawlResult(status="error", error=f"YouTube HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"YouTube HTTP error: {format_crawler_error(exc)}")
 
     if resp.status_code == 304:
         return CrawlResult(status="not_modified", etag=source.etag, last_modified=source.last_modified)
@@ -123,7 +123,7 @@ async def fetch_podcast(source: Source) -> CrawlResult:
             max_bytes=max_bytes,
         )
     except Exception as exc:
-        return CrawlResult(status="error", error=f"Podcast HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"Podcast HTTP error: {format_crawler_error(exc)}")
 
     if resp.status_code == 304:
         return CrawlResult(status="not_modified", etag=source.etag, last_modified=source.last_modified)

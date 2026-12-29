@@ -3,7 +3,7 @@ from __future__ import annotations
 import feedparser
 
 from app.config import settings
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.classifier import is_ai_relevant
@@ -74,7 +74,7 @@ async def fetch_rsshub_bridge(source: Source) -> CrawlResult:
                 allow_private=settings.allow_private_source_urls,
             )
     except Exception as exc:
-        return CrawlResult(status="error", error=f"Bridge HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"Bridge HTTP error: {format_crawler_error(exc)}")
 
     if resp.status_code == 304:
         return CrawlResult(

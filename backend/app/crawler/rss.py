@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import feedparser
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.database import utc_now
 from app.models import Source
@@ -50,7 +50,7 @@ async def fetch_rss_source(source: Source) -> CrawlResult:
             request_options = {"max_redirects": 0, "max_retries": 0} if metadata_only else {}
             resp = await safe_http_get(client, source.url, **request_options)
     except Exception as exc:
-        return CrawlResult(status="error", error=f"HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"HTTP error: {format_crawler_error(exc)}")
 
     if resp.status_code == 304:
         return CrawlResult(

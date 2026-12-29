@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.database import utc_now
 from app.models import Source
@@ -289,4 +289,4 @@ async def fetch_hackernews_ai(source: Source) -> CrawlResult:
                 await _sample_recent_activity(client, entries)
             return CrawlResult(status="ok", entries=entries)
     except Exception as exc:
-        return CrawlResult(status="error", error=f"HN Algolia HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"HN Algolia HTTP error: {format_crawler_error(exc)}")

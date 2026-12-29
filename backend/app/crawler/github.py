@@ -3,7 +3,7 @@ from __future__ import annotations
 import feedparser
 
 from app.config import settings
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.github_deep import clean_release_notes, fetch_repo_deep_intel
 from app.crawler.security import safe_http_get
 from app.models import Source
@@ -36,7 +36,7 @@ async def _fetch_github_releases_atom(repo: str, max_items: int, repo_intel: dic
         async with build_http_client({"Accept": "application/atom+xml, application/xml"}) as client:
             resp = await safe_http_get(client, atom_url)
     except Exception as exc:
-        return CrawlResult(status="error", error=f"GitHub Atom fallback error: {exc}")
+        return CrawlResult(status="error", error=f"GitHub Atom fallback error: {format_crawler_error(exc)}")
     if resp.status_code >= 400:
         return CrawlResult(status="error", error=f"GitHub Atom HTTP {resp.status_code}")
 
@@ -104,7 +104,7 @@ async def fetch_github_releases(source: Source) -> CrawlResult:
         async with build_http_client(headers) as client:
             resp = await safe_http_get(client, source.url, params={"per_page": max_items})
     except Exception as exc:
-        return CrawlResult(status="error", error=f"GitHub HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"GitHub HTTP error: {format_crawler_error(exc)}")
 
     if resp.status_code == 304:
         return CrawlResult(status="not_modified", etag=resp.headers.get("etag") or source.etag)

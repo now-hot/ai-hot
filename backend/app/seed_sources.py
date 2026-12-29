@@ -233,7 +233,7 @@ INITIAL_SOURCES: list[dict] = [
         "slug": "microsoft-ai-blog",
         "name": "Microsoft AI Blog",
         "source_type": "rss",
-        "url": "https://blogs.microsoft.com/ai/feed/",
+        "url": "https://blogs.microsoft.com/blog/tag/ai/feed/",
         "group_name": "official",
         "content_kind": "news",
         "pack_slug": "official-labs",
@@ -614,7 +614,7 @@ INITIAL_SOURCES: list[dict] = [
         "slug": "langchain-blog",
         "name": "LangChain Blog",
         "source_type": "rss",
-        "url": "https://blog.langchain.dev/rss/",
+        "url": "https://www.langchain.com/blog/rss.xml",
         "group_name": "official",
         "content_kind": "news",
         "pack_slug": "ai-coding-agents",
@@ -942,6 +942,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 85,
         "poll_interval_minutes": 10,
+        "enabled": False,
         "config_json": {"ai_filter_only": True, "title_ai_filter_only": True, "max_items": 20},
     },
     {
@@ -957,6 +958,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 80,
         "poll_interval_minutes": 20,
+        "enabled": False,
         "config_json": {"ai_filter_only": True, "title_ai_filter_only": True, "max_items": 15},
     },
     {
@@ -972,6 +974,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 84,
         "poll_interval_minutes": 20,
+        "enabled": False,
         "config_json": {"max_items": 12},
     },
     {
@@ -987,6 +990,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 78,
         "poll_interval_minutes": 30,
+        "enabled": False,
         "config_json": {"ai_filter_only": True, "title_ai_filter_only": True, "max_items": 12},
     },
     {
@@ -1209,8 +1213,8 @@ INITIAL_SOURCES: list[dict] = [
         "slug": "pod-practical-ai",
         "name": "播客 · Practical AI",
         "source_type": "podcast",
-        # Stable alias; redirects to the current Transistor feed (the old slug now 404s)
-        "url": "https://practicalai.fm/rss",
+        # Direct Transistor RSS feed (practicalai.fm/rss truncates on some proxies; old slug without -llm 404s)
+        "url": "https://feeds.transistor.fm/practical-ai-machine-learning-data-science-llm",
         "group_name": "media",
         "content_kind": "discourse",
         "pack_slug": "social-video",
@@ -1266,6 +1270,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 92,
         "poll_interval_minutes": 15,
+        "enabled": False,
         "config_json": {"max_items": 15},
     },
     {
@@ -1281,6 +1286,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 90,
         "poll_interval_minutes": 15,
+        "enabled": False,
         "config_json": {"ai_filter_only": True, "title_ai_filter_only": True, "max_items": 15},
     },
     {
@@ -1296,6 +1302,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 85,
         "poll_interval_minutes": 20,
+        "enabled": False,
         "config_json": {"ai_filter_only": True, "title_ai_filter_only": True, "max_items": 12},
     },
     {
@@ -1311,6 +1318,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 85,
         "poll_interval_minutes": 20,
+        "enabled": False,
         "config_json": {"ai_filter_only": True, "title_ai_filter_only": True, "max_items": 12},
     },
     {
@@ -1620,6 +1628,15 @@ _NEWSROOM_UPGRADES = {
     "xai-news": ("https://x.ai/news", 20),
 }
 
+_FEED_URL_UPGRADES = {
+    "microsoft-ai-blog": {"https://blogs.microsoft.com/ai/feed/"},
+    "langchain-blog": {"https://blog.langchain.dev/rss/"},
+    "pod-practical-ai": {
+        "https://feeds.transistor.fm/practical-ai-machine-learning-data-science",
+        "https://practicalai.fm/rss",
+    },
+}
+
 
 def seed_initial_sources(db: Session) -> int:
     existing_map = {s.slug: s for s in db.scalars(select(Source)).all()}
@@ -1644,6 +1661,14 @@ def seed_initial_sources(db: Session) -> int:
                 existing.last_modified = None
                 existing.last_fetched_at = None
                 existing.last_success_at = None
+                existing.last_error = None
+                existing.consecutive_failures = 0
+                changed = True
+            deprecated_urls = _FEED_URL_UPGRADES.get(spec["slug"])
+            if deprecated_urls and existing.url in deprecated_urls and existing.url != spec["url"]:
+                existing.url = spec["url"]
+                existing.etag = None
+                existing.last_modified = None
                 existing.last_error = None
                 existing.consecutive_failures = 0
                 changed = True

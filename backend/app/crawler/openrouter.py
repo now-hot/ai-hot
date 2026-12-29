@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.database import utc_now
 from app.models import Source
@@ -72,7 +72,7 @@ async def fetch_openrouter_models(source: Source) -> CrawlResult:
         async with build_http_client({"Accept": "application/json"}) as client:
             resp = await safe_http_get(client, target_url)
     except Exception as exc:
-        return CrawlResult(status="error", error=f"OpenRouter HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"OpenRouter HTTP error: {format_crawler_error(exc)}")
 
     if resp.status_code >= 400:
         return CrawlResult(status="error", error=f"OpenRouter HTTP {resp.status_code}")

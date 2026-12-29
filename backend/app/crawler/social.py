@@ -4,7 +4,7 @@ import re
 from datetime import timedelta
 from urllib.parse import quote, urlsplit
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, parse_datetime_utc
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
 from app.database import utc_now
 from app.models import Source
@@ -189,7 +189,7 @@ async def fetch_bluesky(source: Source) -> CrawlResult:
                         collected[entry.external_id] = entry
                         uri_by_id[entry.external_id] = str(post.get("uri") or "").strip()
             except Exception as exc:
-                errors.append(f"search '{q}': {exc}")
+                errors.append(f"search '{q}': {format_crawler_error(exc)}")
 
         for actor in actors:
             url = f"{BSKY_PUBLIC_HOST}/xrpc/app.bsky.feed.getAuthorFeed?actor={quote(str(actor))}&limit=30&filter=posts_no_replies"
@@ -207,7 +207,7 @@ async def fetch_bluesky(source: Source) -> CrawlResult:
                         collected[entry.external_id] = entry
                         uri_by_id[entry.external_id] = str(post.get("uri") or "").strip()
             except Exception as exc:
-                errors.append(f"actor {actor}: {exc}")
+                errors.append(f"actor {actor}: {format_crawler_error(exc)}")
 
         if not collected and errors:
             return CrawlResult(status="error", error="Bluesky: " + "; ".join(errors[:2]))
@@ -312,7 +312,7 @@ async def fetch_mastodon(source: Source) -> CrawlResult:
                     if entry and entry.external_id not in collected:
                         collected[entry.external_id] = entry
             except Exception as exc:
-                errors.append(f"{url}: {exc}")
+                errors.append(f"{url}: {format_crawler_error(exc)}")
 
     if not collected and errors:
         return CrawlResult(status="error", error="Mastodon: " + "; ".join(errors[:2]))

@@ -301,6 +301,14 @@ def test_quota_hostname_accuracy_source_shallow_merge_and_editorial_settings(cli
     db_session.add(src_x)
     db_session.commit()
 
+    # 3. PATCH /api/sources/{id} with profile shallow-merges config_json without wiping custom_flag/board
+    r_patch = client.patch(f"/api/sources/{src_x.id}", json={"profile": "research"})
+    assert r_patch.status_code == 200
+    cfg = r_patch.json()["config_json"]
+    assert cfg["profile"] == "research"
+    assert cfg["board"] == "hot"
+    assert cfg["custom_flag"] is True
+
     # 1. dropbox.com must NOT be misclassified as X platform!
     ev_dropbox = Event(
         slug="dropbox-ai",
@@ -325,14 +333,7 @@ def test_quota_hostname_accuracy_source_shallow_merge_and_editorial_settings(cli
     ev_multi.item_links.append(EventItem(raw_item=ri_off, role="official"))
     assert event_source_key(ev_multi) == src_official.slug
     assert event_platform_key(ev_multi) != "x"
-
-    # 3. PATCH /api/sources/{id} with profile shallow-merges config_json without wiping custom_flag/board
-    r_patch = client.patch(f"/api/sources/{src_x.id}", json={"profile": "research"})
-    assert r_patch.status_code == 200
-    cfg = r_patch.json()["config_json"]
-    assert cfg["profile"] == "research"
-    assert cfg["board"] == "hot"
-    assert cfg["custom_flag"] is True
+    db_session.expunge_all()
 
     # 4. Runtime editorial quota settings API
     r_put = client.put("/api/settings/editorial", json={"max_per_source": 2, "max_per_category": 5, "max_x_share": 0.25})

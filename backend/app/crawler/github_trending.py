@@ -5,7 +5,7 @@ import re
 
 from bs4 import BeautifulSoup
 
-from app.crawler.base import CrawledEntry, CrawlResult, build_http_client
+from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error
 from app.crawler.github_deep import fetch_repo_deep_intel
 from app.crawler.security import safe_http_get
 from app.database import utc_now
@@ -33,7 +33,7 @@ async def fetch_github_trending_ai(source: Source) -> CrawlResult:
         async with build_http_client({"Accept": "text/html,application/xhtml+xml"}) as client:
             resp = await safe_http_get(client, source.url)
     except Exception as exc:
-        return CrawlResult(status="error", error=f"GitHub Trending HTTP error: {exc}")
+        return CrawlResult(status="error", error=f"GitHub Trending HTTP error: {format_crawler_error(exc)}")
 
     if resp.status_code >= 400:
         return CrawlResult(status="error", error=f"GitHub Trending HTTP {resp.status_code}")

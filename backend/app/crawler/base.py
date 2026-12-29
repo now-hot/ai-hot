@@ -36,6 +36,19 @@ class CrawlResult:
     error: str | None = None
 
 
+def format_crawler_error(exc: Exception) -> str:
+    """Return a non-empty error description including the exception type when helpful."""
+    name = type(exc).__name__
+    detail = str(exc).strip()
+    if name == "UnsafeUrlError" and detail:
+        return detail
+    if not detail:
+        return name
+    if detail.startswith(f"{name}:") or name in detail:
+        return detail
+    return f"{name}: {detail}"
+
+
 def parse_datetime_utc(value: Any) -> datetime:
     now = utc_now()
     if value is None:
