@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import uuid
+from typing import Literal
+from urllib.parse import urljoin, urlsplit
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+import httpx
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.crawler.security import UnsafeUrlError, validate_public_http_url
 
 from app.database import ensure_utc, get_db, utc_now
 from app.integrations.glean_archiver import archive_markdown_to_glean
@@ -86,6 +96,213 @@ async def preview_studio_post(payload: GeneratePostRequest, db: Session = Depend
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+_RELAY_MAX_REQ_BYTES = 64 * 1024
+_RELAY_MAX_RESP_BYTES = 512 * 1024
+_RELAY_TIMEOUT_SECONDS = 60.0
+_RELAY_MAX_CONCURRENT = 8
+_RELAY_SEMAPHORE = asyncio.Semaphore(_RELAY_MAX_CONCURRENT)
+_RELAY_BLOCKED_PORTS = frozenset({22, 25, 53, 110, 111, 143, 445, 587, 3306, 3389, 5432, 6379, 27017})
+
+
+class _RelayMessage(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: str = Field(min_length=1, max_length=48000)
+
+
+class _PersonalAiRelayRequest(BaseModel):
+    base_url: str = Field(min_length=8, max_length=512)
+    api_key: SecretStr = SecretStr("")
+    model: str = Field(min_length=1, max_length=160)
+    messages: list[_RelayMessage] = Field(min_length=1, max_length=12)
+    json_mode: bool = False
+
+
+def _self_hostnames() -> set[str]:
+    hosts: set[str] = set()
+    for raw in (settings.aihot_public_origin, settings.aihot_admin_origin):
+        h = (urlsplit((raw or "").strip()).hostname or "").lower()
+        if h:
+            hosts.add(h)
+    return hosts
+
+
+def _normalize_relay_target(raw_base: str) -> str:
+    clean = (raw_base or "").strip().rstrip("/")
+    parts = urlsplit(clean)
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise UnsafeUrlError("仅支持公网 HTTP/HTTPS 接口地址。")
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise UnsafeUrlError("接口地址不能包含凭据、查询参数或片段。")
+    try:
+        port = parts.port
+    except ValueError:
+        raise UnsafeUrlError("接口地址端口格式无效。") from None
+    if port in _RELAY_BLOCKED_PORTS:
+        raise UnsafeUrlError("目标端口不允许中转访问。")
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if not host or host in _self_hostnames():
+        raise UnsafeUrlError("请填写独立的外部模型服务商地址。")
+    target = clean if parts.path.rstrip("/").endswith("/chat/completions") else f"{clean}/chat/completions"
+    if len(target) > 512:
+        raise UnsafeUrlError("接口地址过长。")
+    return target
+
+
+async def _post_relay_upstream(
+    target_url: str,
+    *,
+    api_key: str,
+    body: dict,
+) -> tuple[int, bytes]:
+    """Stateless, SSRF-safe POST to an external OpenAI-compatible chat completions endpoint."""
+    current_url = target_url
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    async with asyncio.timeout(_RELAY_TIMEOUT_SECONDS):
+        async with httpx.AsyncClient(timeout=httpx.Timeout(_RELAY_TIMEOUT_SECONDS)) as client:
+            for _hop in range(2):
+                await asyncio.to_thread(
+                    validate_public_http_url,
+                    current_url,
+                    allow_private=False,
+                    resolve_dns=True,
+                )
+                cur_parts = urlsplit(current_url)
+                if cur_parts.scheme not in ("http", "https") or not cur_parts.path.rstrip("/").endswith("/chat/completions"):
+                    raise UnsafeUrlError("仅允许转发至公网 /chat/completions 接口。")
+                if cur_parts.port in _RELAY_BLOCKED_PORTS:
+                    raise UnsafeUrlError("目标端口不允许中转访问。")
+                if (cur_parts.hostname or "").lower() in _self_hostnames():
+                    raise UnsafeUrlError("请填写独立的外部模型服务商地址。")
+
+                async with client.stream(
+                    "POST",
+                    current_url,
+                    headers=headers,
+                    json=body,
+                    follow_redirects=False,
+                ) as resp:
+                    if resp.status_code in (301, 302, 307, 308):
+                        location = (resp.headers.get("location") or "").strip()
+                        if not location:
+                            raise UnsafeUrlError("上游重定向缺少目标地址。")
+                        next_url = urljoin(current_url, location)
+                        next_parts = urlsplit(next_url)
+                        # Never downgrade an HTTPS request to plain HTTP on redirect.
+                        if cur_parts.scheme == "https" and next_parts.scheme != "https":
+                            raise UnsafeUrlError("禁止从 HTTPS 重定向降级到 HTTP。")
+                        if (
+                            next_parts.scheme not in ("http", "https")
+                            or next_parts.username
+                            or next_parts.password
+                            or next_parts.query
+                            or next_parts.fragment
+                            or next_parts.port in _RELAY_BLOCKED_PORTS
+                            or not next_parts.path.rstrip("/").endswith("/chat/completions")
+                        ):
+                            raise UnsafeUrlError("上游跳转目标不符合安全策略。")
+                        if (next_parts.hostname or "").lower() != (cur_parts.hostname or "").lower():
+                            headers.pop("Authorization", None)
+                        current_url = next_url
+                        continue
+
+                    declared_len = resp.headers.get("content-length")
+                    if declared_len and declared_len.isdigit() and int(declared_len) > _RELAY_MAX_RESP_BYTES:
+                        raise UnsafeUrlError("模型返回体过大。")
+
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in resp.aiter_bytes():
+                        total += len(chunk)
+                        if total > _RELAY_MAX_RESP_BYTES:
+                            raise UnsafeUrlError("模型返回体过大。")
+                        chunks.append(chunk)
+                    return resp.status_code, b"".join(chunks)
+
+    raise UnsafeUrlError("上游接口重定向次数过多。")
+
+
+@router.post("/relay")
+async def relay_personal_ai_chat(request: Request):
+    """Stateless CORS fallback for Personal AI. Never stores or logs API keys or prompts."""
+    raw_body = await request.body()
+    if len(raw_body) > _RELAY_MAX_REQ_BYTES:
+        raise HTTPException(status_code=413, detail="请求内容过长。")
+    # Validate manually so Pydantic never echoes api_key in 422 details.
+    try:
+        payload = _PersonalAiRelayRequest.model_validate_json(raw_body)
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="请求格式无效，请检查模型配置与消息内容。") from None
+
+    if sum(len(m.content) for m in payload.messages) > 60000:
+        raise HTTPException(status_code=413, detail="消息内容过长，请精简材料后重试。")
+
+    api_key = payload.api_key.get_secret_value().strip()
+    if api_key and (len(api_key) > 512 or re.search(r"[^!-~]", api_key)):
+        raise HTTPException(status_code=422, detail="请检查 API Key 中的空格或特殊字符。")
+
+    try:
+        target_url = _normalize_relay_target(payload.base_url)
+    except UnsafeUrlError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    upstream_body: dict = {
+        "model": payload.model.strip(),
+        "messages": [{"role": m.role, "content": m.content} for m in payload.messages],
+        "stream": False,
+    }
+    if payload.json_mode:
+        upstream_body["response_format"] = {"type": "json_object"}
+
+    async with _RELAY_SEMAPHORE:
+        try:
+            status_code, content_bytes = await _post_relay_upstream(
+                target_url,
+                api_key=api_key,
+                body=upstream_body,
+            )
+        except UnsafeUrlError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except TimeoutError:
+            raise HTTPException(status_code=504, detail="模型响应超时，请稍后重试。") from None
+        except httpx.HTTPError:
+            raise HTTPException(status_code=502, detail="无法连接到模型接口，请检查 API Base URL 与服务商状态。") from None
+
+    # Never echo upstream error body: it can contain credentials or request fragments.
+    if status_code in (401, 403):
+        raise HTTPException(status_code=401, detail="认证失败，请检查 API Key 和模型权限。")
+    if status_code == 429:
+        raise HTTPException(status_code=429, detail="已达请求上限，请检查额度或稍后重试。")
+    if status_code >= 400:
+        raise HTTPException(status_code=502, detail=f"服务商返回 HTTP {status_code}，请检查接口地址与模型名称。")
+
+    try:
+        parsed = json.loads(content_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(status_code=502, detail="服务商返回了非 JSON 内容，请检查 API Base URL 是否正确（通常以 /v1 结尾）。") from None
+
+    choices = parsed.get("choices") if isinstance(parsed, dict) else None
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+    if choice is None:
+        raise HTTPException(status_code=502, detail="未收到文本回复，请确认模型兼容 Chat Completions。")
+    finish_reason = choice.get("finish_reason")
+    msg = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    output = msg.get("content")
+    if finish_reason != "length" and (not isinstance(output, str) or not output.strip()):
+        raise HTTPException(status_code=502, detail="未收到文本回复，请确认模型兼容 Chat Completions。")
+
+    return JSONResponse(
+        content={
+            "content": output.strip() if isinstance(output, str) else "",
+            "finish_reason": finish_reason if isinstance(finish_reason, str) else "",
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/skills", response_model=list[ContentSkillOut])

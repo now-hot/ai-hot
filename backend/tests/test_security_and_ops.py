@@ -299,3 +299,130 @@ def test_source_packs_discourse_matching_and_triage_state(client, db_session):
     )
     assert r_mcp.status_code == 200
     assert r_mcp.json()["result"]["structuredContent"]["count"] >= 1
+
+
+
+def test_personal_ai_relay_blocks_ssrf_and_invalid_targets(client, monkeypatch):
+    from app.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "aihot_public_mode", True)
+    monkeypatch.setattr(app_settings, "aihot_public_origin", "https://aihot.toolscc.xyz")
+
+    bad_urls = [
+        "ftp://8.8.8.8/v1",
+        "http://127.0.0.1:11434/v1",
+        "https://127.0.0.1/v1",
+        "http://192.168.1.10:3000/v1",
+        "http://10.0.0.5:3000/v1",
+        "http://172.22.0.2:8000/v1",
+        "http://100.100.174.15:3000/v1",
+        "https://169.254.169.254/v1",
+        "https://localhost/v1",
+        "http://8.8.8.8:22/v1",
+        "https://user:pass@api.example.com/v1",
+        "https://api.example.com/v1?foo=bar",
+        "https://aihot.toolscc.xyz/v1",
+    ]
+    for bad in bad_urls:
+        r = client.post(
+            "/api/studio/relay",
+            json={
+                "base_url": bad,
+                "api_key": "sk-secret-do-not-echo",
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "user", "content": "ping"}],
+            },
+        )
+        assert r.status_code == 400, (bad, r.status_code, r.text)
+        assert "sk-secret-do-not-echo" not in r.text
+
+    # Validation error must never echo api_key
+    r_bad = client.post(
+        "/api/studio/relay",
+        json={"base_url": "https://api.example.com/v1", "api_key": "sk-super-secret-key", "model": "", "messages": []},
+    )
+    assert r_bad.status_code == 422
+    assert "sk-super-secret-key" not in r_bad.text
+
+    # Oversized payload rejected with 413
+    r_big = client.post(
+        "/api/studio/relay",
+        json={
+            "base_url": "https://api.example.com/v1",
+            "api_key": "sk-ok",
+            "model": "m",
+            "messages": [{"role": "user", "content": "a" * 70000}],
+        },
+    )
+    assert r_big.status_code == 413
+
+
+def test_personal_ai_relay_forwards_and_masks_upstream_errors(client, monkeypatch):
+    from app.config import settings as app_settings
+    from app.routers import studio as studio_router
+
+    monkeypatch.setattr(app_settings, "aihot_public_mode", True)
+
+    seen: list[tuple[str, dict]] = []
+
+    async def fake_post(target_url: str, *, api_key: str, body: dict):
+        seen.append((target_url, body))
+        if body["model"] == "bad-key":
+            return 401, b'{"error":"invalid key sk-leaked-upstream"}'
+        if body["model"] == "html-page":
+            return 200, b"<html>not json</html>"
+        return 200, json.dumps({"choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]}).encode("utf-8")
+
+    monkeypatch.setattr(studio_router, "_post_relay_upstream", fake_post)
+
+    # Normalizes base URL, full /chat/completions URL, and public http://IP:port
+    for base in (
+        "https://relay.example.com/v1",
+        "https://relay.example.com/v1/chat/completions",
+        "http://8.8.8.8:3000/v1",
+    ):
+        r = client.post(
+            "/api/studio/relay",
+            json={
+                "base_url": base,
+                "api_key": "sk-user-key",
+                "model": "deepseek-chat",
+                "messages": [{"role": "user", "content": "ping"}],
+                "json_mode": False,
+            },
+        )
+        assert r.status_code == 200, r.text
+        assert r.headers.get("cache-control") == "no-store"
+        assert r.json() == {"content": "OK", "finish_reason": "stop"}
+
+    assert [u for u, _ in seen] == [
+        "https://relay.example.com/v1/chat/completions",
+        "https://relay.example.com/v1/chat/completions",
+        "http://8.8.8.8:3000/v1/chat/completions",
+    ]
+
+    # Upstream 401 never leaks upstream error body
+    r_unauth = client.post(
+        "/api/studio/relay",
+        json={
+            "base_url": "https://relay.example.com/v1",
+            "api_key": "sk-wrong",
+            "model": "bad-key",
+            "messages": [{"role": "user", "content": "ping"}],
+        },
+    )
+    assert r_unauth.status_code == 401
+    assert "sk-leaked-upstream" not in r_unauth.text
+
+    # Non-JSON 200 from wrong base URL returns clean 502 guidance
+    r_html = client.post(
+        "/api/studio/relay",
+        json={
+            "base_url": "https://relay.example.com/v1",
+            "api_key": "sk-ok",
+            "model": "html-page",
+            "messages": [{"role": "user", "content": "ping"}],
+        },
+    )
+    assert r_html.status_code == 502
+    assert "非 JSON" in r_html.json()["detail"]

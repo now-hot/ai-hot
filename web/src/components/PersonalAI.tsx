@@ -29,10 +29,26 @@ const presets: {
 
 function defaults(index = 0) {
   const item = presets[index] || presets[0];
-  return { index, base: item.base, model: item.model, key: "", preference: "" };
+  return { index, base: item.base, model: item.model, key: "", preference: "", allowRelay: !item.local };
 }
 
 type Config = ReturnType<typeof defaults>;
+// Remember bases that already hit browser CORS in this tab so later calls skip the failed preflight.
+const relayFallbackBases = new Set<string>();
+
+function isLocalBaseUrl(rawBase: string): boolean {
+  try {
+    const url = new URL(rawBase.trim());
+    return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function resolveChatCompletionsUrl(base: string): string {
+  const clean = base.replace(/\/+$/, "");
+  return clean.endsWith("/chat/completions") ? clean : `${clean}/chat/completions`;
+}
 type Session = { config: Config; controller: AbortController };
 const SessionContext = createContext<{
   session: Session | null;
@@ -50,7 +66,8 @@ function parseStoredConfig(raw: string | null): Config | null {
     const model = typeof obj.model === "string" ? obj.model : "";
     const key = typeof obj.key === "string" ? obj.key : "";
     const preference = typeof obj.preference === "string" ? obj.preference : "";
-    return validate({ index, base, model, key, preference });
+    const allowRelay = typeof obj.allowRelay === "boolean" ? obj.allowRelay : !isLocalBaseUrl(base);
+    return validate({ index, base, model, key, preference, allowRelay });
   } catch {
     return null;
   }
@@ -112,8 +129,17 @@ function validate(draft: Config): Config {
     throw new Error("请填写完整的 API 地址。");
   }
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.protocol !== "https:" && !(local && url.protocol === "http:")) {
-    throw new Error("仅本机服务可使用 HTTP，其他地址请使用 HTTPS。");
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error("仅支持 HTTP 或 HTTPS 接口地址。");
+  }
+  if (
+    url.protocol === "http:" &&
+    !local &&
+    draft.allowRelay === false &&
+    typeof window !== "undefined" &&
+    window.location.protocol === "https:"
+  ) {
+    throw new Error("当前页面为 HTTPS，访问公网 HTTP/IP 地址需勾选「遇到跨域或 HTTP 限制时经本站安全中转」。");
   }
   if (typeof window !== "undefined" && (url.username || url.password || /[?#]/.test(url.href) || url.origin === window.location.origin)) {
     throw new Error("请使用独立的服务商地址，地址中不能包含凭据、查询参数或片段。");
@@ -123,13 +149,77 @@ function validate(draft: Config): Config {
   if (!model) throw new Error("请填写模型名称。");
   if (!key && !local) throw new Error("请填写服务商的 API Key。");
   if (/[^!-~]/.test(key)) throw new Error("请检查 API Key 中的空格或特殊字符。");
-  return { ...draft, model, key, base: url.href.replace(/\/+$/, ""), preference: draft.preference.trim() };
+  return {
+    ...draft,
+    model,
+    key,
+    base: url.href.replace(/\/+$/, ""),
+    preference: draft.preference.trim(),
+    allowRelay: local ? false : draft.allowRelay !== false,
+  };
 }
 
-async function request(config: Config, instruction: string, material: string, signal: AbortSignal, format: "text" | "json" = "text") {
+async function requestViaRelay(
+  config: Config,
+  messages: { role: string; content: string }[],
+  jsonMode: boolean,
+  signal: AbortSignal,
+  timeout: AbortSignal,
+): Promise<string> {
+  let response: Response;
+  try {
+    response = await fetch("/api/studio/relay", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        base_url: config.base,
+        api_key: config.key,
+        model: config.model,
+        messages,
+        json_mode: jsonMode,
+      }),
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.any([signal, timeout]),
+    });
+  } catch {
+    if (signal.aborted) throw new DOMException("请求已取消。", "AbortError");
+    if (timeout.aborted) throw new Error("模型响应超时，请稍后重试。");
+    throw new Error("无法连接中转服务，请稍后重试。");
+  }
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = typeof payload?.detail === "string" && payload.detail.trim()
+      ? payload.detail.trim()
+      : `中转请求失败（HTTP ${response.status}），请稍后重试。`;
+    throw new Error(detail);
+  }
+  if (payload?.finish_reason === "length") {
+    throw new Error("模型输出超出长度限制，请精简材料或换用支持长文本的模型。");
+  }
+  const output = payload?.content;
+  if (typeof output !== "string" || !output.trim()) {
+    throw new Error("未收到文本回复，请确认模型兼容 Chat Completions。");
+  }
+  return output.trim();
+}
+
+async function request(
+  config: Config,
+  instruction: string,
+  material: string,
+  signal: AbortSignal,
+  format: "text" | "json" = "text",
+): Promise<{ text: string; viaRelay: boolean }> {
   const { model, base, key, preference } = config;
   const presetMeta = presets[config.index];
   const isCustomOrOpenRouter = Boolean(presetMeta?.custom || presetMeta?.label === "OpenRouter");
+  const jsonMode = format === "json" && !isCustomOrOpenRouter;
+  const local = isLocalBaseUrl(base);
+  const canRelay = config.allowRelay !== false && !local && (base.startsWith("https://") || base.startsWith("http://"));
+  const needsRelayForHttp =
+    base.startsWith("http://") && !local && typeof window !== "undefined" && window.location.protocol === "https:";
   const timeout = AbortSignal.timeout(60000);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (key) headers.Authorization = `Bearer ${key}`;
@@ -138,17 +228,23 @@ async function request(config: Config, instruction: string, material: string, si
       format === "json" ? "严格按指定结构只返回一个 JSON 对象，不加说明或代码围栏。" : "只返回纯文本。"].filter(Boolean).join("\n") },
     { role: "user", content: material },
   ];
+
+  if (canRelay && (needsRelayForHttp || relayFallbackBases.has(base))) {
+    const text = await requestViaRelay(config, messages, jsonMode, signal, timeout);
+    return { text, viaRelay: true };
+  }
+
   let response: Response;
   let output: unknown;
   let incomplete = false;
   try {
-    response = await fetch(`${base}/chat/completions`, {
+    response = await fetch(resolveChatCompletionsUrl(base), {
       method: "POST",
       headers,
       body: JSON.stringify({
         model, messages, stream: false,
         // A custom or multi-router compatible endpoint may implement messages but lack strict json_object mode.
-        ...(format === "json" && !isCustomOrOpenRouter ? { response_format: { type: "json_object" } } : {}),
+        ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
       }),
       credentials: "omit",
       referrerPolicy: "no-referrer",
@@ -156,23 +252,30 @@ async function request(config: Config, instruction: string, material: string, si
       cache: "no-store",
       signal: AbortSignal.any([signal, timeout]),
     });
-    if (response.ok) {
-      const choice = (await response.json())?.choices?.[0];
-      incomplete = choice?.finish_reason === "length";
-      output = choice?.message?.content;
-    }
   } catch {
     if (signal.aborted) throw new DOMException("请求已取消。", "AbortError");
     if (timeout.aborted) throw new Error("模型响应超时，请稍后重试。");
+    if (canRelay) {
+      const text = await requestViaRelay(config, messages, jsonMode, signal, timeout);
+      relayFallbackBases.add(base);
+      return { text, viaRelay: true };
+    }
     throw new Error("无法直接连接模型，请检查地址、网络及服务商的浏览器跨域设置。");
   }
   // Never echo a provider's error body: it can include credentials or request data.
   if ([401, 403].includes(response.status)) throw new Error("认证失败，请检查 API Key 和模型权限。");
   if (response.status === 429) throw new Error("已达请求上限，请检查额度或稍后重试。");
   if (!response.ok) throw new Error(`服务商返回 HTTP ${response.status}，请检查接口地址与模型名称。`);
+  try {
+    const choice = (await response.json())?.choices?.[0];
+    incomplete = choice?.finish_reason === "length";
+    output = choice?.message?.content;
+  } catch {
+    throw new Error("服务商返回了非 JSON 内容，请检查 API Base URL 是否正确（通常以 /v1 结尾）。");
+  }
   if (incomplete) throw new Error("模型输出超出长度限制，请精简材料或换用支持长文本的模型。");
   if (typeof output !== "string" || !output.trim()) throw new Error("未收到文本回复，请确认模型兼容 Chat Completions。");
-  return output.trim();
+  return { text: output.trim(), viaRelay: false };
 }
 
 export function usePersonalAI() {
@@ -180,7 +283,8 @@ export function usePersonalAI() {
   const generate = useCallback(async (instruction: string, material: string, signal?: AbortSignal, format: "text" | "json" = "text") => {
     if (!session) throw new Error("请先配置个人 AI。");
     const lifetime = session.controller.signal;
-    return request(session.config, instruction, material, signal ? AbortSignal.any([lifetime, signal]) : lifetime, format);
+    const result = await request(session.config, instruction, material, signal ? AbortSignal.any([lifetime, signal]) : lifetime, format);
+    return result.text;
   }, [session]);
   return { configured: !!session, model: session?.config.model ?? "", generate };
 }
@@ -233,8 +337,16 @@ export function PersonalAISettings() {
       setTesting(true);
       test.current = new AbortController();
       const { signal } = test.current;
-      await request({ ...config, preference: "" }, "只回复 OK。", "连接测试", signal);
-      if (!signal.aborted) setNotice({ text: "连接成功，模型已响应。" });
+      // Clear cached relay decision when explicitly testing so we re-check direct connectivity.
+      relayFallbackBases.delete(config.base);
+      const res = await request({ ...config, preference: "" }, "只回复 OK。", "连接测试", signal);
+      if (!signal.aborted) {
+        setNotice({
+          text: res.viaRelay
+            ? "连接成功（已通过本站无状态安全中转连通该接口）。"
+            : "连接成功，模型已响应。",
+        });
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       setNotice({ text: error instanceof Error ? error.message : "处理失败，请重试。", error: true });
@@ -284,7 +396,7 @@ export function PersonalAISettings() {
           </label>
           <label className="min-w-0">
             API Base URL
-            <input className={field} value={draft.base} type="url" placeholder="https://api.example.com/v1" spellCheck={false}
+            <input className={field} value={draft.base} type="url" placeholder="https://api.example.com/v1 或 http://IP:端口/v1" spellCheck={false}
               onChange={(e) => { update({ base: e.target.value }); }} />
           </label>
           <div className="min-w-0 sm:col-span-2">
@@ -318,9 +430,29 @@ export function PersonalAISettings() {
               <span className="ml-1 text-ink-2">（勾选后新开标签页如发帖工坊自动就绪；不勾选则仅保留在当前标签页会话，关闭标签页即清除）</span>
             </span>
           </label>
+          {!isLocalBaseUrl(draft.base) && (
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-[13px] font-normal text-ink sm:col-span-2">
+              <input
+                type="checkbox"
+                checked={draft.allowRelay}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  if (!checked) relayFallbackBases.delete(draft.base.trim().replace(/\/+$/, ""));
+                  update({ allowRelay: checked });
+                }}
+                className="mt-1 h-4 w-4 shrink-0 accent-accent"
+              />
+              <span>
+                <strong className="font-semibold">遇到跨域或公网 HTTP 限制时经本站安全中转</strong>
+                <span className="ml-1 text-ink-2">（适用于未开启浏览器 CORS 的第三方中转站，或公网 http://IP:端口 接口；仅无状态转发，不保存 API Key 或内容）</span>
+              </span>
+            </label>
+          )}
           <p className="flex items-start gap-2.5 rounded-lg bg-subtle px-4 py-3 text-[13px] font-normal leading-6 sm:col-span-2">
             <ShieldCheck className="mt-1 h-4 w-4 shrink-0 text-accent-fg" />
-            所有测试和生成均由你的浏览器直连所选服务商，API Key 及请求内容绝不经过 AI HOT 服务器，可随时一键清除。
+            {!isLocalBaseUrl(draft.base) && draft.allowRelay
+              ? "默认由你的浏览器直连服务商；当服务商未开启跨域或使用公网 HTTP/IP 地址时，自动经 AI HOT 服务器无状态透传，不落库、不记录日志、不保存 API Key（不支持内网 IP）。"
+              : "所有测试和生成均由你的浏览器直连所选服务商，API Key 及请求内容绝不经过 AI HOT 服务器，可随时一键清除。"}
           </p>
           <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
             <button type="submit" className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-accent px-4 font-semibold text-white shadow-[0_5px_16px_rgba(37,99,235,0.2)] transition hover:brightness-105 disabled:opacity-50 sm:px-5">

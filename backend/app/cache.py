@@ -40,6 +40,7 @@ _CACHE_POLICY_RULES: tuple[tuple[re.Pattern[str], int, int], ...] = (
 READONLY_POST_PATHS = frozenset({
     "/api/express/ask",
     "/api/studio/preview",
+    "/api/studio/relay",
     "/api/digests/preview",
     "/mcp",
 })

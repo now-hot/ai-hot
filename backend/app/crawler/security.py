@@ -22,7 +22,15 @@ def _is_blocked_ip(ip_str: str) -> bool:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return True
-    if addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_multicast or addr.is_reserved or addr.is_unspecified:
+    if (
+        not addr.is_global
+        or addr.is_loopback
+        or addr.is_private
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    ):
         return True
     # Explicitly block IPv4-mapped IPv6 addresses pointing to private/internal targets
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:

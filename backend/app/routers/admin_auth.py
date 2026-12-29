@@ -63,6 +63,7 @@ GUEST_ROUTES = {
     ("GET", "/api/search/command"),
     ("GET", "/api/studio/public-skills"),
     ("POST", "/api/studio/preview"),
+    ("POST", "/api/studio/relay"),
     ("GET", "/api/digests/profiles"),
     ("POST", "/api/digests/preview"),
 }

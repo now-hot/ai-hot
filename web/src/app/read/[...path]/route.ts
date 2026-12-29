@@ -130,21 +130,36 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const [area, action] = path;
   const muse = area === "muse" && (action === "submissions" || action === "reports");
   const expressPublic = area === "express" && (action === "ask" || action === "recommendations");
-  if (path.length !== 2 || (!muse && !expressPublic && ((area !== "studio" && area !== "digests") || action !== "generate"))) {
+  const studioRelay = area === "studio" && action === "relay";
+  if (path.length !== 2 || (!muse && !expressPublic && !studioRelay && ((area !== "studio" && area !== "digests") || action !== "generate"))) {
     return new Response(null, { status: 404 });
   }
   if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
     return Response.json({ detail: "需要 JSON 请求。" }, { status: 415 });
   }
   const body = await request.text();
-  if (new TextEncoder().encode(body).length > 16384) return Response.json({ detail: "内容过长。" }, { status: 413 });
-  const target = muse ? `/api/muse/${action}` : expressPublic ? `/api/express/${action}` : `/api/${area}/preview`;
+  const maxBodyBytes = studioRelay ? 65536 : 16384;
+  if (new TextEncoder().encode(body).length > maxBodyBytes) return Response.json({ detail: "内容过长。" }, { status: 413 });
+  const target = studioRelay
+    ? "/api/studio/relay"
+    : muse
+      ? `/api/muse/${action}`
+      : expressPublic
+        ? `/api/express/${action}`
+        : `/api/${area}/preview`;
   try {
     const response = await fetch(serverBackendUrl() + target, {
       method: "POST", headers: { "Content-Type": "application/json" }, body,
       cache: "no-store", redirect: "error", signal: AbortSignal.timeout(65000),
     });
     if (!response.ok) {
+      if (studioRelay) {
+        const failure = await response.json().catch(() => null);
+        const detail = typeof failure?.detail === "string" && failure.detail.trim()
+          ? failure.detail.trim().slice(0, 160)
+          : "中转请求失败，请稍后重试。";
+        return Response.json({ detail }, { status: response.status, headers: { "Cache-Control": "no-store" } });
+      }
       if (muse || expressPublic) {
         const details: Record<number, string> = {
           404: "资源已失效。", 409: expressPublic ? "该账号已在监测名单或待审核队列中。" : "该链接已收录或已提交。",
@@ -162,6 +177,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       const detail = response.status === 404 ? "所选内容已不可用。" :
         response.status < 500 ? "请检查选题和素材后重试。" : "处理失败，请稍后重试。";
       return Response.json({ detail }, { status: response.status });
+    }
+    if (studioRelay) {
+      return Response.json(await response.json(), { headers: { "Cache-Control": "no-store" } });
     }
     return Response.json(publicJson(await response.text()), { headers: { "Cache-Control": "no-store" } });
   } catch {
