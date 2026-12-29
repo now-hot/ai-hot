@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PageLink as Link, usePageNavigation } from "@/components/PageNavigation";
 import {
   ArrowUpRight,
@@ -152,8 +152,21 @@ function ExpressCard({
   const [copiedCard, setCopiedCard] = useState(false);
 
   const zhText = (post.translated_text || post.original_text || "").trim();
-  const isLong = zhText.length > 320 || zhText.split("\n").length > 6;
-  const displayZh = !expandedText && isLong ? zhText.slice(0, 310).trimEnd() + "…" : zhText;
+  // X-style folding: clamp body to a few lines and offer 「显示更多」 only when it actually overflows.
+  const bodyRef = useRef<HTMLParagraphElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el || expandedText) return;
+    const check = () => setOverflowing(el.scrollHeight - el.clientHeight > 2);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [zhText, expandedText]);
+  const [quoteExpanded, setQuoteExpanded] = useState(false);
+  const mediaCount = post.media.length;
+  const hasVideo = post.media.some((m) => m.type === "video");
   const reposters = post.reposted_by || [];
 
   async function copyDispatch() {
@@ -298,14 +311,21 @@ function ExpressCard({
 
       {/* Translated body */}
       <div className="mt-3.5 space-y-2.5">
-        <p className="whitespace-pre-line text-[15px] leading-[1.82] text-ink">{displayZh}</p>
-        {isLong && (
+        <p
+          ref={bodyRef}
+          className={`whitespace-pre-line break-words text-[15px] leading-[1.75] text-ink [overflow-wrap:anywhere] ${
+            expandedText ? "" : "line-clamp-[8]"
+          }`}
+        >
+          {zhText}
+        </p>
+        {(overflowing || expandedText) && (
           <button
             type="button"
             onClick={() => setExpandedText((v) => !v)}
-            className="text-xs font-semibold text-accent-fg hover:underline"
+            className="text-[13px] font-medium text-accent-fg hover:underline"
           >
-            {expandedText ? "收起全文" : "展开全文"}
+            {expandedText ? "收起" : "显示更多"}
           </button>
         )}
 
@@ -323,41 +343,17 @@ function ExpressCard({
         )}
       </div>
 
-      {/* Media grid */}
-      {post.media.length > 0 && (
-        <div
-          className={`mt-3 grid gap-2 ${
-            post.media.length === 1 ? "max-w-lg grid-cols-1" : "grid-cols-2"
-          }`}
+      {/* Text-first feed: media is not rendered, only a one-line hint linking to the original post */}
+      {mediaCount > 0 && (
+        <a
+          href={post.canonical_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-2 inline-flex items-center gap-1 text-xs text-ink-3 hover:text-accent-fg"
         >
-          {post.media.slice(0, 4).map((m, idx) => (
-            <a
-              key={idx}
-              href={m.url || post.canonical_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group relative block overflow-hidden rounded-xl border border-line bg-subtle"
-            >
-              {m.preview_url || (m.type === "image" && m.url) ? (
-                <img
-                  src={m.preview_url || m.url}
-                  alt={m.alt || "原帖媒体"}
-                  loading="lazy"
-                  className="max-h-60 w-full object-cover transition-transform group-hover:scale-[1.01]"
-                />
-              ) : (
-                <div className="flex h-28 items-center justify-center text-xs text-ink-3">
-                  点击查看原帖视频媒体 ↗
-                </div>
-              )}
-              {m.type === "video" && (
-                <span className="absolute bottom-2 right-2 rounded bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white">
-                  视频{m.duration_sec ? ` · ${m.duration_sec}s` : ""}
-                </span>
-              )}
-            </a>
-          ))}
-        </div>
+          {hasVideo ? "原帖含视频" : `原帖含 ${mediaCount} 张图`} · 去原帖查看
+          <ArrowUpRight size={12} />
+        </a>
       )}
 
       {/* Quoted original post */}
@@ -378,11 +374,20 @@ function ExpressCard({
               </a>
             )}
           </div>
-          <p className="whitespace-pre-line">
+          <p className={`whitespace-pre-line [overflow-wrap:anywhere] ${quoteExpanded ? "" : "line-clamp-4"}`}>
             {showOriginal
               ? post.quoted_post.text
               : post.quoted_post.text_zh || post.quoted_post.text}
           </p>
+          {(post.quoted_post.text_zh || post.quoted_post.text).length > 140 && (
+            <button
+              type="button"
+              onClick={() => setQuoteExpanded((v) => !v)}
+              className="mt-1 text-xs font-medium text-accent-fg hover:underline"
+            >
+              {quoteExpanded ? "收起" : "显示更多"}
+            </button>
+          )}
         </div>
       )}
 
@@ -579,6 +584,62 @@ export function ExpressClient({
   const [officialOnly, setOfficialOnly] = useState(false);
   const [viralOnly, setViralOnly] = useState(false);
   const [watching, setWatching] = useState(true);
+  // Masonry column count follows the xl breakpoint used by the feed layout.
+  const [feedCols, setFeedCols] = useState(1);
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1280px)");
+    const sync = () => setFeedCols(mq.matches ? 2 : 1);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  // Measured card heights drive the masonry split. A height is only updated during
+  // the first moments after mount (images, fonts), so expanding a card later never
+  // moves other cards to the other column.
+  const cardHeights = useRef(new Map<string, { h: number; t: number }>());
+  const cardObserver = useRef<ResizeObserver | null>(null);
+  const relayoutTimer = useRef<number | undefined>(undefined);
+  const [, setLayoutTick] = useState(0);
+  function getCardObserver() {
+    if (cardObserver.current || typeof ResizeObserver === "undefined") return cardObserver.current;
+    cardObserver.current = new ResizeObserver((entries) => {
+      const now = performance.now();
+      let changed = false;
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.cardId;
+        if (!id) continue;
+        const h = entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height;
+        const prev = cardHeights.current.get(id);
+        if (!prev) {
+          cardHeights.current.set(id, { h, t: now });
+          changed = true;
+        } else if (now - prev.t < 2500 && Math.abs(prev.h - h) > 4) {
+          prev.h = h;
+          changed = true;
+        }
+      }
+      if (changed) {
+        window.clearTimeout(relayoutTimer.current);
+        relayoutTimer.current = window.setTimeout(() => setLayoutTick((x) => x + 1), 100);
+      }
+    });
+    return cardObserver.current;
+  }
+  useEffect(() => () => {
+    cardObserver.current?.disconnect();
+    window.clearTimeout(relayoutTimer.current);
+  }, []);
+  useEffect(() => {
+    // Heights measured at another column width are no longer valid.
+    cardHeights.current.clear();
+    setLayoutTick((x) => x + 1);
+  }, [feedCols]);
+  function observeCard(el: HTMLDivElement | null) {
+    const ro = el ? getCardObserver() : null;
+    if (!el || !ro) return;
+    ro.observe(el);
+    return () => ro.unobserve(el);
+  }
   const [groupMode, setGroupMode] = useState<"time" | "category" | "none">("time");
 
   const [visibleCount, setVisibleCount] = useState(PAGE_BATCH);
@@ -1141,6 +1202,61 @@ export function ExpressClient({
         <span className="tabular-nums text-ink-3">{total} 条</span>
       </div>
     );
+  }
+  // Fallback height for cards that have not been measured yet.
+  function estimateCardHeight(p: ExpressPostItem) {
+    const text = (p.translated_text || p.original_text || "").length;
+    return 210 + Math.min(text, 360) * 0.9 + (p.media?.length ? 260 : 0) + (p.quoted_post ? 150 : 0)
+      + ((p.reposted_by?.length || p.propagations?.length) ? 44 : 0);
+  }
+  function renderCard(post: ExpressPostItem) {
+    return (
+      <div key={post.id} ref={observeCard} data-card-id={post.id} className="min-w-0">
+      <ExpressCard
+        post={post}
+        displayTime={displayTime}
+        followed={followSet.has(post.author_handle.toLowerCase())}
+        inBasket={basket.some((b) => b.post_id === post.post_id)}
+        onToggleFollow={toggleFollow}
+        onFilterAuthor={(h) => setAuthorFilter((cur) => (cur.toLowerCase() === h.toLowerCase() ? "" : h))}
+        onFilterCategory={(cat) => setCategory((cur) => (cur === cat ? "" : cat))}
+        onQuickRemix={(items, platform = "x_thread") => {
+          setRemixPlatform(platform);
+          setRemixPosts(items);
+        }}
+        onToggleBasket={toggleBasket}
+      />
+      </div>
+    );
+  }
+  function renderFeed() {
+    const groups: { key: string; header: ReactNode; posts: ExpressPostItem[] }[] = [];
+    visiblePosts.forEach((post, idx) => {
+      const header = renderGroupHeader(post, idx);
+      if (header || groups.length === 0) groups.push({ key: post.id, header, posts: [] });
+      groups[groups.length - 1].posts.push(post);
+    });
+    return groups.map((g) => {
+      const cols: ExpressPostItem[][] = Array.from({ length: feedCols }, () => []);
+      const heights = new Array(feedCols).fill(0);
+      for (const p of g.posts) {
+        const i = heights.indexOf(Math.min(...heights));
+        cols[i].push(p);
+        heights[i] += (cardHeights.current.get(p.id)?.h ?? estimateCardHeight(p)) + 14;
+      }
+      return (
+        <div key={g.key} className="flex min-w-0 flex-col gap-3.5">
+          {g.header}
+          <div className="flex min-w-0 items-start gap-3.5">
+            {cols.map((col, i) => (
+              <div key={i} className="flex min-w-0 flex-1 flex-col gap-3.5">
+                {col.map(renderCard)}
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    });
   }
   const pendingAccounts = useMemo(
     () => (accountsData?.accounts || []).filter((a) => a.status === "pending"),
@@ -1850,7 +1966,7 @@ export function ExpressClient({
       {/* Main Two-Column Layout: Timeline + Right Author/Propagation Hub */}
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
         {/* Left Feed Column */}
-        <section aria-label="X 圈动态时间线" className="grid min-w-0 grid-cols-1 items-start gap-3.5 xl:grid-cols-2">
+        <section aria-label="X 圈动态时间线" className="flex min-w-0 flex-col gap-3.5">
           {visiblePosts.length === 0 ? (
             <div className="page-panel py-16 text-center text-sm text-ink-3 xl:col-span-2">
               {loading
@@ -1861,26 +1977,7 @@ export function ExpressClient({
             </div>
           ) : (
             <>
-              {visiblePosts.map((post, idx) => (
-                <Fragment key={post.id}>
-                  {renderGroupHeader(post, idx)}
-                  <ExpressCard
-                    key={post.id}
-                    post={post}
-                    displayTime={displayTime}
-                    followed={followSet.has(post.author_handle.toLowerCase())}
-                    inBasket={basket.some((b) => b.post_id === post.post_id)}
-                    onToggleFollow={toggleFollow}
-                    onFilterAuthor={(h) => setAuthorFilter((cur) => (cur.toLowerCase() === h.toLowerCase() ? "" : h))}
-                    onFilterCategory={(cat) => setCategory((cur) => (cur === cat ? "" : cat))}
-                    onQuickRemix={(items, platform = "x_thread") => {
-                      setRemixPlatform(platform);
-                      setRemixPosts(items);
-                    }}
-                    onToggleBasket={toggleBasket}
-                  />
-                </Fragment>
-              ))}
+              {renderFeed()}
 
               {finalPosts.length > visibleCount && (
                 <div className="pt-2 text-center xl:col-span-2">
