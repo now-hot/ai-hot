@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import time
+import weakref
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
@@ -30,6 +31,18 @@ from app.pipeline.express_classifier import (
 from app.pipeline.extractor import clean_html_to_excerpt
 
 logger = logging.getLogger("aihot.express")
+
+_EXPRESS_WRITE_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+
+
+def get_express_write_lock() -> asyncio.Lock:
+    """Return a per-event-loop lock serializing express_posts writers inside a worker."""
+    loop = asyncio.get_running_loop()
+    lock = _EXPRESS_WRITE_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _EXPRESS_WRITE_LOCKS[loop] = lock
+    return lock
 
 _CONNECTOR_HEALTH_KEY = "connector_health:express"
 _last_heavy_x_cycle: datetime | None = None
@@ -444,6 +457,8 @@ async def fetch_bsky_monitored_accounts(
             except Exception as exc:
                 return acct, [], str(exc)
 
+    # Release any open read transaction before parallel Bluesky HTTP I/O.
+    db.commit()
     async with build_http_client({"Accept": "application/json"}, timeout_seconds=12.0) as client:
         results = await asyncio.gather(*[_fetch_actor(client, a) for a in bsky_accounts])
 
@@ -693,8 +708,8 @@ async def fetch_x_official_accounts(
                 )
                 if created:
                     new_posts += 1
+            db.commit()
 
-    db.commit()
     return {"batches_polled": min(len(batches), 12), "new_posts": new_posts}
 
 
@@ -790,8 +805,8 @@ async def fetch_x_rsshub_accounts(
                 )
                 if created:
                     new_posts += 1
+            db.commit()
 
-    db.commit()
     return {"accounts_polled": len(targets), "new_posts": new_posts}
 
 
@@ -979,6 +994,8 @@ async def fetch_x_fxtwitter_accounts(
     hit_429 = False
     retry_after_sec = 0
 
+    # Release any open read transaction before entering the FxTwitter HTTP loop.
+    db.commit()
     async with build_http_client(
         {"Accept": "application/json", "User-Agent": "AIHOT-X-Collector/1.0 (+https://aihot.toolscc.xyz)"},
         timeout_seconds=14.0,
@@ -1210,6 +1227,7 @@ async def fetch_x_fxtwitter_accounts(
                     },
                 )
                 logger.info("fxtwitter_account_protected handle=%s rest_id=%s backoff=24h", handle, rest_id or "-")
+                db.commit()
                 if idx + 1 < len(targets) and pacing > 0:
                     await asyncio.sleep(pacing)
                 continue
@@ -1243,6 +1261,7 @@ async def fetch_x_fxtwitter_accounts(
                         len(targets),
                     )
                     break
+                db.commit()
                 if idx + 1 < len(targets) and pacing > 0:
                     await asyncio.sleep(pacing)
                 continue
@@ -1309,6 +1328,7 @@ async def fetch_x_fxtwitter_accounts(
                         effective_code,
                     )
                     break
+                db.commit()
                 if idx + 1 < len(targets) and pacing > 0:
                     await asyncio.sleep(pacing)
                 continue
@@ -1499,6 +1519,8 @@ async def fetch_x_fxtwitter_accounts(
                 },
             )
             acct.last_fetched_at = now
+            # Commit per account BEFORE awaiting sleep/next network request so no PG row lock is ever held across await.
+            db.commit()
 
             if idx + 1 < len(targets) and pacing > 0:
                 await asyncio.sleep(pacing)
@@ -1862,6 +1884,8 @@ async def enrich_x_posts_via_fxtwitter_thread(
     enriched = 0
     failed = 0
     consecutive_errors = 0
+    # Release any read transaction before entering network I/O loop.
+    db.commit()
 
     async with build_http_client(
         {"Accept": "application/json", "User-Agent": "AIHOT-X-Collector/1.0 (+https://aihot.toolscc.xyz)"},
@@ -1896,6 +1920,7 @@ async def enrich_x_posts_via_fxtwitter_thread(
                 if unavail_cnt >= 2:
                     cur_m["fx_unavailable"] = True
                 post.metrics_json = cur_m
+                db.commit()
                 if idx + 1 < len(targets) and pacing > 0:
                     await asyncio.sleep(pacing)
                 continue
@@ -1952,6 +1977,8 @@ async def enrich_x_posts_via_fxtwitter_thread(
             if data["media"] and len(data["media"]) > len(post.media_json or []):
                 post.media_json = list(data["media"])[:6]
             enriched += 1
+            # Commit per post BEFORE sleeping/fetching next thread so no row lock is held across await.
+            db.commit()
 
             if idx + 1 < len(targets) and pacing > 0:
                 await asyncio.sleep(pacing)
@@ -2078,8 +2105,8 @@ async def fetch_x_provider_accounts(
                 )
                 if created:
                     new_posts += 1
+            db.commit()
 
-    db.commit()
     return {"batches_polled": min(len(batches), 10), "new_posts": new_posts}
 
 
@@ -2374,6 +2401,20 @@ async def run_express_collection_cycle(
     translate: bool = True,
 ) -> dict[str, Any]:
     """Run one complete AI Express collection, projection, backlink, repost-merge, and translation cycle."""
+    async with get_express_write_lock():
+        return await _run_express_collection_cycle_unlocked(
+            db,
+            poll_remote=poll_remote,
+            translate=translate,
+        )
+
+
+async def _run_express_collection_cycle_unlocked(
+    db: Session,
+    *,
+    poll_remote: bool = True,
+    translate: bool = True,
+) -> dict[str, Any]:
     cycle_t0 = time.monotonic()
     accounts = db.scalars(select(MonitoredAccount).where(MonitoredAccount.status == "active")).all()
     cutoff = utc_now() - timedelta(days=7)

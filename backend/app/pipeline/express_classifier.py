@@ -683,6 +683,8 @@ async def translate_pending_express_posts(db: Session, *, limit: int = 80) -> in
             p.translation_status = "native_zh"
         else:
             to_translate.append(p)
+    # Flush & release transaction before external translation HTTP I/O so no PG row lock is held across await.
+    db.commit()
 
     translated_count = 0
     if to_translate:
@@ -696,6 +698,7 @@ async def translate_pending_express_posts(db: Session, *, limit: int = 80) -> in
                     translated_count += 1
             else:
                 p.translation_status = "pending"
+        db.commit()
 
         # Translate quoted posts if present
         quote_posts = [
@@ -712,8 +715,8 @@ async def translate_pending_express_posts(db: Session, *, limit: int = 80) -> in
                     qp = dict(p.quoted_post_json or {})
                     qp["text_zh"] = qzh
                     p.quoted_post_json = qp
+            db.commit()
 
-    db.commit()
     return translated_count
 
 

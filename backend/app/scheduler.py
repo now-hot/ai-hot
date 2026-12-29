@@ -109,11 +109,14 @@ async def _scheduled_poll_job(
         if not due:
             return
         concurrency = max(1, int(max_concurrency or settings.crawler_fast_concurrency))
-        result = await fetch_sources_batch(
-            db,
-            due,
-            max_concurrency=concurrency,
-            run_post_ingest=False,
+        result = await asyncio.wait_for(
+            fetch_sources_batch(
+                db,
+                due,
+                max_concurrency=concurrency,
+                run_post_ingest=False,
+            ),
+            timeout=180.0,
         )
         processed = int(result["sources_processed"])
         failed = len(result["errors"])
@@ -184,7 +187,12 @@ async def _scheduled_poll_job(
 async def _scheduled_enrich_job() -> None:
     db = SessionLocal()
     try:
-        stats = await run_post_ingest_enrichment(db)
+        # Express projection/backlink/translation is owned exclusively by _scheduled_express_job (every 2m)
+        # so the 1m enrichment lane never contends on express_posts row locks.
+        stats = await asyncio.wait_for(
+            run_post_ingest_enrichment(db, include_express=False),
+            timeout=180.0,
+        )
         if (
             stats.get("events_translated")
             or stats.get("items_translated")
@@ -194,8 +202,15 @@ async def _scheduled_enrich_job() -> None:
             logger.info("enrich_cycle_done stats=%s", stats)
         ai_cfg = load_ai_config(db)
         if ai_cfg.is_ready and ai_cfg.auto_analyze_on_fetch:
-            await analyze_pending_events(db, limit=ai_cfg.max_events_per_cycle)
+            await asyncio.wait_for(
+                analyze_pending_events(db, limit=ai_cfg.max_events_per_cycle),
+                timeout=120.0,
+            )
+    except asyncio.TimeoutError:
+        db.rollback()
+        logger.warning("Scheduled post-ingest enrichment timed out and was cleanly aborted")
     except Exception:
+        db.rollback()
         logger.exception("Scheduled post-ingest enrichment failed")
     finally:
         db.close()
@@ -264,7 +279,10 @@ async def _scheduled_express_job() -> None:
     try:
         prev_fx = get_fxtwitter_health(db)
         prev_streak = int(prev_fx.get("consecutive_degraded_cycles") or 0)
-        stats = await run_express_collection_cycle(db, poll_remote=True, translate=True)
+        stats = await asyncio.wait_for(
+            run_express_collection_cycle(db, poll_remote=True, translate=True),
+            timeout=240.0,
+        )
         logger.info(
             "express_cycle_done duration_ms=%d fx_polled=%d fx_new=%d fx_failed=%d bsky_polled=%d bsky_new=%d backlinked=%d translated=%d",
             int(stats.get("duration_ms") or 0),
@@ -298,7 +316,11 @@ async def _scheduled_express_job() -> None:
             )
         if settings.webhook_notify_express:
             await notify_breaking_express_posts(db)
+    except asyncio.TimeoutError:
+        db.rollback()
+        logger.warning("Scheduled AI Express collection timed out (240s) and was cleanly aborted")
     except Exception:
+        db.rollback()
         logger.exception("Scheduled AI Express collection failed")
     finally:
         db.close()

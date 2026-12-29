@@ -37,7 +37,7 @@ from app.pipeline.clustering import cluster_item_into_event, recompute_event_agg
 from app.pipeline.extractor import canonicalize_url, compute_content_hash, detect_language
 from app.pipeline.insight_engine import enrich_top_recent_events
 from app.pipeline.translator import translate_untranslated_records
-from app.crawler.express_collector import sync_raw_items_into_express
+from app.crawler.express_collector import get_express_write_lock, sync_raw_items_into_express
 from app.pipeline.express_classifier import backlink_orphan_express_posts, translate_pending_express_posts
 
 logger = logging.getLogger("aihot.crawler")
@@ -325,6 +325,7 @@ async def run_post_ingest_enrichment(
     event_limit: int = 120,
     discourse_limit: int = 80,
     enrich_limit: int = 16,
+    include_express: bool = True,
 ) -> dict:
     """Run free translation and deep event enrichment independently of live source ingestion."""
     translation_stats = {"events_translated": 0, "items_translated": 0}
@@ -339,11 +340,15 @@ async def run_post_ingest_enrichment(
         limit=enrich_limit,
         fetch_remote=True,
     )
-    express_proj = sync_raw_items_into_express(db, lookback_days=7, limit=250)
-    express_linked = backlink_orphan_express_posts(db, lookback_hours=72, limit=120)
+    express_proj = {"new_posts": 0}
+    express_linked = 0
     express_translated = 0
-    if settings.enable_free_translation:
-        express_translated = await translate_pending_express_posts(db, limit=60)
+    if include_express:
+        async with get_express_write_lock():
+            express_proj = sync_raw_items_into_express(db, lookback_days=7, limit=250)
+            express_linked = backlink_orphan_express_posts(db, lookback_hours=72, limit=120)
+            if settings.enable_free_translation:
+                express_translated = await translate_pending_express_posts(db, limit=60)
     return {
         **translation_stats,
         **enrich_stats,

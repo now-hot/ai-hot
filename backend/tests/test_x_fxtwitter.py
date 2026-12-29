@@ -728,3 +728,71 @@ def test_live_post_metric_refresh_monotonic_guard_and_deleted_retirement(db_sess
     r3 = asyncio.run(ec.enrich_x_posts_via_fxtwitter_thread(db_session))
     assert r3 == {"checked": 0, "enriched": 0, "failed": 0}
 
+
+def test_fxtwitter_never_holds_uncommitted_writes_across_await(db_session, monkeypatch):
+    """Regression test: commit per account/post BEFORE any await so concurrent worker jobs never self-deadlock on PG row locks."""
+    from app.pipeline.express_classifier import upsert_express_post_and_propagation
+
+    ec.reset_express_poll_state()
+    monkeypatch.setattr(settings, "x_fxtwitter_enabled", True)
+    monkeypatch.setattr(settings, "x_fxtwitter_request_interval_seconds", 0.0)
+    monkeypatch.setattr(settings, "x_fxtwitter_thread_enrich_limit", 5)
+
+    now = utc_now()
+    stale_refresh = (now - timedelta(minutes=45)).isoformat()
+    pub = now - timedelta(hours=1)
+    for idx in (1, 2):
+        upsert_express_post_and_propagation(
+            db_session,
+            platform="x",
+            external_post_id=f"213700000000000090{idx}",
+            canonical_url=f"https://x.com/karpathy/status/213700000000000090{idx}",
+            original_text=f"Post {idx} about AI systems.",
+            author_handle="karpathy",
+            author_name="Andrej Karpathy",
+            author_role="researcher",
+            metrics={"likes": 10, "views": 100, "fx_thread_enriched": True, "fx_refreshed_at": stale_refresh},
+            published_at=pub,
+        )
+    db_session.commit()
+
+    dirty_counts_at_await: list[tuple[int, int]] = []
+
+    async def fake_get(client, url, **kwargs):
+        # Every time we suspend on HTTP I/O, there must be ZERO pending uncommitted dirty/new ORM objects!
+        dirty_counts_at_await.append((len(db_session.dirty), len(db_session.new)))
+        pid = url.rsplit("/", 1)[-1]
+        return _Resp(
+            200,
+            {
+                "code": 200,
+                "status": _post(pid, handle="karpathy", text=f"Updated {pid}", likes=55, views=900),
+                "thread": [],
+            },
+        )
+
+    monkeypatch.setattr(ec, "safe_http_get", fake_get)
+    stats = asyncio.run(ec.enrich_x_posts_via_fxtwitter_thread(db_session))
+    assert stats == {"checked": 2, "enriched": 2, "failed": 0}
+    assert dirty_counts_at_await == [(0, 0), (0, 0)]
+
+
+def test_postgres_engine_sets_lock_and_idle_in_transaction_timeouts(monkeypatch):
+    """Verify PostgreSQL connections receive lock_timeout, idle_in_transaction_session_timeout, and statement_timeout."""
+    from app import database
+
+    captured: dict = {}
+
+    def fake_create_engine(url, **kwargs):
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(database, "create_engine", fake_create_engine)
+    database.build_engine("postgresql+psycopg://aihot:secret@postgres:5432/aihot")
+    opts = str(captured["kwargs"]["connect_args"].get("options") or "")
+    assert "lock_timeout=15000" in opts
+    assert "idle_in_transaction_session_timeout=60000" in opts
+    assert "statement_timeout=120000" in opts
+
+

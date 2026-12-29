@@ -39,6 +39,13 @@ def build_engine(database_url: str | None = None):
         "pool_pre_ping": True,
     }
     if not url.startswith("sqlite"):
+        # Defense-in-depth PostgreSQL timeouts prevent any cross-coroutine lock wait
+        # or abandoned idle transaction from ever wedging a single-loop worker.
+        connect_args["options"] = (
+            "-c lock_timeout=15000 "
+            "-c idle_in_transaction_session_timeout=60000 "
+            "-c statement_timeout=120000"
+        )
         engine_kwargs.update(
             pool_size=max(2, settings.db_pool_size),
             max_overflow=max(4, settings.db_max_overflow),

@@ -172,6 +172,8 @@ async def translate_untranslated_records(
             events_to_do.append(ev)
 
     ev_translated = 0
+    # Release read/native-zh transaction before awaiting external HTTP translation.
+    db.commit()
     if events_to_do:
         titles_src = [ev.title if not ev.title_zh else "" for ev in events_to_do]
         summaries_src = [(ev.summary or "")[:620] if (ev.summary and not ev.summary_zh) else "" for ev in events_to_do]
@@ -186,6 +188,7 @@ async def translate_untranslated_records(
                     ev_translated += 1
             if ev.summary and not ev.summary_zh:
                 ev.summary_zh = (szh or ev.summary)[:900]
+        db.commit()
 
     # 2. Translate untranslated RawItems (prioritize discourse posts + recent items)
     raw_items = (
@@ -214,6 +217,7 @@ async def translate_untranslated_records(
             items_to_do.append(ri)
 
     item_translated = 0
+    db.commit()
     if items_to_do:
         rt_src = [ri.title if not ri.title_zh else "" for ri in items_to_do]
         re_src = [(ri.excerpt or "")[:560] if (ri.excerpt and not ri.excerpt_zh) else "" for ri in items_to_do]
@@ -228,6 +232,7 @@ async def translate_untranslated_records(
                     item_translated += 1
             if ri.excerpt and not ri.excerpt_zh:
                 ri.excerpt_zh = (ezh or ri.excerpt)[:600]
+        db.commit()
 
     # 3. Translate any untranslated HN top_comments inside recent discourse RawItems
     recent_discourse = (
@@ -249,6 +254,7 @@ async def translate_untranslated_records(
                     comment_refs.append((ri, idx, str(c["text"])))
 
     if comment_refs:
+        db.commit()
         ctexts = [ref[2] for ref in comment_refs]
         ctexts_zh = await translate_texts_en_to_zh(ctexts)
         touched_metrics: dict[str, dict] = {}
