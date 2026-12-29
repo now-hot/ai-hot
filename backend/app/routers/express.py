@@ -140,6 +140,7 @@ def _matches_query(post: ExpressPost, needle: str) -> bool:
     return False
 
 
+_REPLY_LEAD_RE = re.compile(r"^\s*@\w{1,30}\b")
 _MEDIA_BLOG_NOISE_HANDLES = frozenset({"thedecoder_ai", "techcrunch", "theverge", "venturebeat"})
 _GH_REPO_URL_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", re.I)
 _GH_OWNER_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+)(?:/|$)", re.I)
@@ -295,6 +296,14 @@ def _filter_and_dedupe_express_window(
     seen_gh_day: set[tuple[str, str]] = set()
     for p in posts:
         if p.platform == "blog" and p.author_handle.lower() in _MEDIA_BLOG_NOISE_HANDLES:
+            continue
+        # Bare X replies ("@someone ...") without quote context are noise unless widely reposted
+        if (
+            p.platform == "x"
+            and _REPLY_LEAD_RE.match(p.original_text or "")
+            and not p.quoted_post_json
+            and (p.repost_accounts_count or 0) < 2
+        ):
             continue
         if is_foreign_non_zh_en(p.original_text) and (p.language or "").lower() not in ("zh", "en"):
             continue

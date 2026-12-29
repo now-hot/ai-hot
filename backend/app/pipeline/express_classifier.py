@@ -688,7 +688,7 @@ async def translate_pending_express_posts(db: Session, *, limit: int = 80) -> in
 
     translated_count = 0
     if to_translate:
-        srcs = [p.original_text[:720] for p in to_translate]
+        srcs = [p.original_text[:6000] for p in to_translate]
         zh_list = await translate_texts_en_to_zh(srcs)
         for p, zh in zip(to_translate, zh_list):
             if zh and zh.strip():
@@ -708,7 +708,7 @@ async def translate_pending_express_posts(db: Session, *, limit: int = 80) -> in
             and not p.quoted_post_json.get("text_zh")
         ]
         if quote_posts:
-            q_srcs = [str(p.quoted_post_json["text"])[:480] for p in quote_posts]
+            q_srcs = [str(p.quoted_post_json["text"])[:1500] for p in quote_posts]
             q_zhs = await translate_texts_en_to_zh(q_srcs)
             for p, qzh in zip(quote_posts, q_zhs):
                 if qzh:

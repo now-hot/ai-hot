@@ -286,9 +286,9 @@ def test_disabled_and_yielding(db_session, monkeypatch):
 
 
 def test_tiered_intervals_and_fair_overdue_ordering(db_session, monkeypatch):
-    assert ec._fx_interval_minutes(MonitoredAccount(priority=100)) == 5
-    assert ec._fx_interval_minutes(MonitoredAccount(priority=90)) == 10
-    assert ec._fx_interval_minutes(MonitoredAccount(priority=80)) == 20
+    assert ec._fx_interval_minutes(MonitoredAccount(priority=100)) == 4
+    assert ec._fx_interval_minutes(MonitoredAccount(priority=90)) == 8
+    assert ec._fx_interval_minutes(MonitoredAccount(priority=80)) == 15
 
     hi = _acct(db_session, handle="HighTier", priority=100)
     lo = _acct(db_session, handle="LowTier", priority=80)

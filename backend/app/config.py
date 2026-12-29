@@ -85,11 +85,11 @@ class Settings(BaseSettings):
     # connector above is configured, unless X_FXTWITTER_FORCE=true.
     x_fxtwitter_enabled: bool = True
     x_fxtwitter_force: bool = False
-    x_fxtwitter_max_accounts_per_cycle: int = 32
+    x_fxtwitter_max_accounts_per_cycle: int = 40
     x_fxtwitter_base_url: str = "https://api.fxtwitter.com"
     x_fxtwitter_fallback_base_url: str = ""
     # Polite pacing between FxTwitter requests to avoid burst throttling / IP bans
-    x_fxtwitter_request_interval_seconds: float = 0.6
+    x_fxtwitter_request_interval_seconds: float = 0.35
     # Page size for /2/profile/{target}/statuses (smaller than 20 avoids CF Worker truncation)
     x_fxtwitter_timeline_count: int = 15
     # Fallback to /2/profile/{handle}/statuses?with_replies=1 on timeout or HTTP 500

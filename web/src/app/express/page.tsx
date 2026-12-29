@@ -20,13 +20,14 @@ export default async function ExpressPage({
   const initDate = typeof sp.date === "string" && sp.date.trim() ? sp.date.trim() : "today";
   const initPostId = typeof sp.post === "string" ? sp.post.trim() : "";
 
-  const apiQuery = new URLSearchParams({ date: initDate, limit: "100" });
-  if (initPostId) {
-    apiQuery.set("post_id", initPostId);
-  } else {
-    // Match default viral-only view on SSR so the initial HTML payload stays lean & opens 10x faster.
-    apiQuery.set("viral_only", "true");
-  }
+  // Mirror the client's default "全部动态" fetch so the hydrated feed matches the SSR payload.
+  const apiQuery = new URLSearchParams({
+    date: initDate,
+    ai_only: "false",
+    merge_reposts: "true",
+    limit: initDate === "7d" ? "250" : "160",
+  });
+  if (initPostId) apiQuery.set("post_id", initPostId);
 
   const [expressData, accountsData] = await Promise.all([
     serverFetchJson<ExpressResponse>(`/api/express?${apiQuery.toString()}`),

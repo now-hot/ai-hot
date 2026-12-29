@@ -170,7 +170,7 @@ function ExpressCard({
   return (
     <article
       id={`express-${post.post_id}`}
-      className="page-panel p-4 transition-colors hover:border-line-strong sm:p-5"
+      className="page-panel min-w-0 p-4 transition-colors hover:border-line-strong sm:p-5"
     >
       {/* Multi-account merged propagation banner */}
       {reposters.length > 0 && !post.forced_reposter && (
@@ -577,7 +577,7 @@ export function ExpressClient({
   const [mergeReposts, setMergeReposts] = useState(true);
   const [briefOnly, setBriefOnly] = useState(false);
   const [officialOnly, setOfficialOnly] = useState(false);
-  const [viralOnly, setViralOnly] = useState(!initialPostId);
+  const [viralOnly, setViralOnly] = useState(false);
   const [watching, setWatching] = useState(true);
   const [groupMode, setGroupMode] = useState<"time" | "category" | "none">("time");
 
@@ -674,7 +674,7 @@ export function ExpressClient({
       date: dateMode,
       ai_only: "false",
       merge_reposts: String(mergeReposts),
-      limit: viralOnly && !initialPostId ? "100" : "250",
+      limit: viralOnly && !initialPostId ? "100" : dateMode === "7d" ? "250" : "160",
     });
     if (initialPostId && dateMode === initialDate && revision === 0) {
       p.set("post_id", initialPostId);
@@ -1136,7 +1136,7 @@ export function ExpressClient({
     }
     const total = displayPosts.filter((p) => groupInfo(p)?.[0] === info[0]).length;
     return (
-      <div suppressHydrationWarning className="sticky top-[60px] z-10 flex items-center justify-between rounded-lg bg-subtle/95 px-3 py-1.5 text-xs font-semibold text-ink-2 backdrop-blur">
+      <div suppressHydrationWarning className="sticky top-[60px] z-10 flex items-center justify-between xl:col-span-2 rounded-lg bg-subtle/95 px-3 py-1.5 text-xs font-semibold text-ink-2 backdrop-blur">
         <span suppressHydrationWarning>{info[1]}</span>
         <span className="tabular-nums text-ink-3">{total} 条</span>
       </div>
@@ -1850,9 +1850,9 @@ export function ExpressClient({
       {/* Main Two-Column Layout: Timeline + Right Author/Propagation Hub */}
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
         {/* Left Feed Column */}
-        <section aria-label="X 圈动态时间线" className="min-w-0 space-y-3.5">
+        <section aria-label="X 圈动态时间线" className="grid min-w-0 grid-cols-1 items-start gap-3.5 xl:grid-cols-2">
           {visiblePosts.length === 0 ? (
-            <div className="page-panel py-16 text-center text-sm text-ink-3">
+            <div className="page-panel py-16 text-center text-sm text-ink-3 xl:col-span-2">
               {loading
                 ? "正在载入 X 圈监测账号动态…"
                 : onlyFollowed && follows.length === 0
@@ -1883,7 +1883,7 @@ export function ExpressClient({
               ))}
 
               {finalPosts.length > visibleCount && (
-                <div className="pt-2 text-center">
+                <div className="pt-2 text-center xl:col-span-2">
                   <button
                     type="button"
                     onClick={() => setVisibleCount((c) => c + PAGE_BATCH)}

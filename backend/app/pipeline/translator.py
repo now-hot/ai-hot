@@ -39,6 +39,43 @@ def _protect_terms(text: str) -> tuple[str, list[tuple[str, str]]]:
     return _PROTECTED_TOKEN_RE.sub(_sub, text), mapping
 
 
+_CHUNK_MAX = 1400
+_TEXT_MAX = 6000
+_SHORT_BATCH_MAX = 400
+_SENT_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+")
+
+
+def _split_for_translation(text: str) -> list[str]:
+    """Split long text into <=_CHUNK_MAX pieces at paragraph, then sentence boundaries."""
+    clean = (text or "").strip()[:_TEXT_MAX]
+    if not clean:
+        return []
+    if len(clean) <= _CHUNK_MAX:
+        return [clean]
+    units: list[tuple[str, str]] = []
+    for para in clean.split("\n"):
+        sentences = [para] if len(para) <= _CHUNK_MAX else _SENT_SPLIT_RE.split(para)
+        for s_idx, sent in enumerate(sentences):
+            sep = "\n" if s_idx == 0 else " "
+            while len(sent) > _CHUNK_MAX:
+                units.append((sep, sent[:_CHUNK_MAX]))
+                sent = sent[_CHUNK_MAX:]
+                sep = ""
+            units.append((sep, sent))
+    chunks: list[str] = []
+    cur = ""
+    for sep, unit in units:
+        cand = f"{cur}{sep}{unit}" if cur else unit
+        if cur and len(cand) > _CHUNK_MAX:
+            chunks.append(cur)
+            cur = unit
+        else:
+            cur = cand
+    if cur.strip():
+        chunks.append(cur)
+    return [c for c in chunks if c.strip()]
+
+
 def _restore_terms(text: str, mapping: list[tuple[str, str]]) -> str:
     out = text
     for placeholder, original in mapping:
@@ -63,12 +100,14 @@ async def translate_texts_en_to_zh(
     if not indices_to_translate:
         return results
 
-    # Pack into batches <= 1400 chars for fast, reliable HTTP GET requests
+    # Short texts are packed into separator batches; long texts are chunked and translated in full.
+    long_indices = [i for i in indices_to_translate if len(texts[i].strip()) > _SHORT_BATCH_MAX]
+    short_indices = [i for i in indices_to_translate if len(texts[i].strip()) <= _SHORT_BATCH_MAX]
     batches: list[list[int]] = []
     current_batch: list[int] = []
     current_len = 0
-    for idx in indices_to_translate:
-        piece = texts[idx].strip()[:720]
+    for idx in short_indices:
+        piece = texts[idx].strip()
         if current_batch and (current_len + len(piece) + len(_SEPARATOR) > 1550 or len(current_batch) >= 6):
             batches.append(current_batch)
             current_batch = []
@@ -100,7 +139,7 @@ async def translate_texts_en_to_zh(
 
     async def _run_batch(client: httpx.AsyncClient, idxs: list[int]) -> None:
         async with sem:
-            protected_items = [_protect_terms(texts[i].strip()[:720]) for i in idxs]
+            protected_items = [_protect_terms(texts[i].strip()) for i in idxs]
             joined = _SEPARATOR.join(p_txt for p_txt, _ in protected_items)
             try:
                 translated_joined = await _translate_one_str(client, joined)
@@ -127,7 +166,26 @@ async def translate_texts_en_to_zh(
             timeout=httpx.Timeout(timeout_seconds),
             headers={"User-Agent": "Mozilla/5.0"},
         ) as client:
-            await asyncio.gather(*[_run_batch(client, b) for b in batches])
+            async def _translate_chunk(chunk: str) -> str:
+                async with sem:
+                    p_txt, mapping = _protect_terms(chunk)
+                    try:
+                        return _restore_terms(await _translate_one_str(client, p_txt), mapping)
+                    except Exception as exc:
+                        logger.debug("Chunk translation failed: %s", exc)
+                        return chunk
+
+            async def _translate_long(idx: int) -> None:
+                chunks = _split_for_translation(texts[idx])
+                outs = await asyncio.gather(*[_translate_chunk(c) for c in chunks])
+                joined = "\n".join(o.strip() for o in outs if o and o.strip()).strip()
+                if joined:
+                    results[idx] = joined
+
+            await asyncio.gather(
+                *[_run_batch(client, b) for b in batches],
+                *[_translate_long(i) for i in long_indices],
+            )
     except Exception as exc:
         logger.warning("Free translation unavailable (falling back to original text): %s", exc)
 

@@ -68,6 +68,8 @@ _FX_PERMANENT_STATUS = frozenset({400, 404, 410})
 _FX_HARD_ABORT_STATUS = frozenset({400, 410, 503})
 _FX_CIRCUIT_BREAKER_THRESHOLD = 15
 _FX_MAX_POST_AGE_DAYS = 7
+# Bare replies ("@someone ...") without a quote lack context and read as noise in the feed.
+_FX_REPLY_LEAD_RE = re.compile(r"^\s*@\w{1,30}\b")
 _FX_STALE_MINUTES = 8
 _FX_PREFERRED_MODE_TTL_HOURS = 6
 
@@ -818,10 +820,10 @@ def _fx_interval_minutes(acct: MonitoredAccount) -> int:
     ceiling), evenly paced across 2-minute ticks at <=25 accounts/cycle.
     """
     if acct.priority >= 94:
-        return 5
+        return 4
     if acct.priority >= 86:
-        return 10
-    return 20
+        return 8
+    return 15
 
 
 def _fx_due_sort_key(acct: MonitoredAccount, last_fx: datetime | None, now: datetime) -> tuple[float, int]:
@@ -1359,6 +1361,8 @@ async def fetch_x_fxtwitter_accounts(
 
                 text = _fx_post_body_text(post)
                 if not text:
+                    continue
+                if _FX_REPLY_LEAD_RE.match(text) and not (post.get("quote") or post.get("quoted_post")):
                     continue
 
                 post_id = str(post["id"])
