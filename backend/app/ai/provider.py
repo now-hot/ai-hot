@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -239,8 +240,17 @@ async def chat_completion(
     if json_mode:
         body["response_format"] = {"type": "json_object"}
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds)) as client:
-        resp = await client.post(url, headers=headers, json=body)
+    # httpx timeouts apply per read, so a provider that keeps the connection alive
+    # with blank lines while the request is queued (DeepSeek does this) never
+    # trips them. Enforce a total deadline for the whole call.
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds)) as client:
+                resp = await client.post(url, headers=headers, json=body)
+    except TimeoutError:
+        raise RuntimeError(
+            f"AI 服务在 {int(timeout_seconds)} 秒内没有返回结果，可能正在排队或负载较高，请稍后重试。原稿已保留。"
+        ) from None
 
     if resp.status_code >= 400:
         detail = resp.text[:300]
