@@ -799,7 +799,9 @@ def test_postgres_engine_sets_lock_and_idle_in_transaction_timeouts(monkeypatch)
 def test_express_avatar_proxy_security_and_caching(client, monkeypatch):
     """Verify /api/express/avatar enforces host/path/SVG/redirect checks and caches valid images."""
     from app.routers import express as express_router
+    from app.routers.admin_auth import GUEST_ROUTES
 
+    assert ("GET", "/api/express/avatar") in GUEST_ROUTES
     express_router._avatar_cache.clear()
     monkeypatch.setattr(express_router, "validate_public_http_url", lambda url, allow_private=False: url)
 

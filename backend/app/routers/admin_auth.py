@@ -42,6 +42,7 @@ GUEST_ROUTES = {
     ("GET", "/api/events/{event_id}"),
     ("GET", "/api/express"),
     ("GET", "/api/express/accounts"),
+    ("GET", "/api/express/avatar"),
     ("POST", "/api/express/ask"),
     ("POST", "/api/express/recommendations"),
     ("GET", "/api/editions/intraday"),
