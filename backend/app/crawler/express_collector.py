@@ -25,6 +25,7 @@ from app.pipeline.deep_reader import clean_summary_text, is_foreign_non_zh_en
 from app.pipeline.express_classifier import (
     backlink_orphan_express_posts,
     compute_express_scores,
+    promote_breaking_express_posts_to_events,
     translate_pending_express_posts,
     upsert_express_post_and_propagation,
 )
@@ -2227,7 +2228,7 @@ def sync_raw_items_into_express(db: Session, *, lookback_days: int = 14, limit: 
                 updated_posts += 1
             continue
         src = ri.source
-        if src is None:
+        if src is None or src.source_type == "x_express":
             continue
         scanned += 1
         metrics = dict(ri.raw_metrics_json or {})
@@ -2470,6 +2471,7 @@ async def _run_express_collection_cycle_unlocked(
         )
 
     backlinked = backlink_orphan_express_posts(db, lookback_hours=72, limit=120, recent_events=recent_events)
+    promoted = promote_breaking_express_posts_to_events(db, lookback_hours=48, limit=20)
 
     translated = 0
     if translate and settings.enable_free_translation:
@@ -2490,6 +2492,7 @@ async def _run_express_collection_cycle_unlocked(
         "x_thread_checked": thread_stats["checked"],
         "x_thread_enriched": thread_stats["enriched"],
         "backlinked_events": backlinked,
+        "promoted_events": promoted,
         "translated": translated,
         "duration_ms": duration_ms,
     }

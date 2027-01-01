@@ -88,8 +88,8 @@ def test_guest_reads_exclude_private_state_and_never_trigger_enrichment(client, 
 
     detail = client.get(f"/api/events/{ev.id}").json()
     assert detail["glean_archive"] is None
-    overview = client.get("/api/events/overview").json()
-    assert overview["stats"]["bookmarked_events"] == 0
+    related = client.get(f"/api/events/{ev.id}/related")
+    assert related.status_code == 200
     results = client.get("/api/events?unread_only=true&bookmarked_only=true").json()
     entity = client.get("/api/events/entities/Demo").json()
     for card in (detail, results[0], entity["events"][0]):

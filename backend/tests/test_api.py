@@ -33,10 +33,11 @@ def test_health_and_zero_ai_workflow(client):
     assert r_patch.json()["enabled"] is False
     assert r_patch.json()["priority"] == 77
 
-    # Overview works with zero items & zero AI key
-    r_overview = client.get("/api/events/overview")
-    assert r_overview.status_code == 200
-    assert r_overview.json()["ai_enabled"] is False
+    # Events list works with zero items & zero AI key; retired overview endpoint returns 404
+    r_events = client.get("/api/events?realtime_only=true")
+    assert r_events.status_code == 200
+    assert r_events.json() == []
+    assert client.get("/api/events/overview").status_code == 404
 
     # Digest generation works without AI Key
     r_digest = client.post("/api/digests/generate", json={"window_hours": 24, "limit": 10, "use_ai": True})

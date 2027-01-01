@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import timedelta
 import time
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -18,7 +19,7 @@ from app.cache import (
     public_response_cache,
 )
 from app.config import settings
-from app.database import SessionLocal, engine, get_db, init_db
+from app.database import SessionLocal, engine, get_db, init_db, utc_now
 from app.crawler.express_collector import get_fxtwitter_health, sync_raw_items_into_express
 from app.models import DailyEdition, Event, ExpressPost, MonitoredAccount, RawItem, Source
 from app.pipeline.content_skills import seed_builtin_content_skills
@@ -289,6 +290,18 @@ def public_editions(db: Session = Depends(get_db)):
 @app.get("/api/health", tags=["system"])
 def health_check(db: Session = Depends(get_db)):
     ai_cfg = load_ai_config(db)
+    now = utc_now()
+    cutoff_48h = now - timedelta(hours=48)
+    recent_news_items = (
+        db.scalar(
+            select(func.count(RawItem.id)).where(
+                RawItem.content_kind == "news",
+                RawItem.published_at >= cutoff_48h,
+                RawItem.published_at <= now,
+            )
+        )
+        or 0
+    )
     return {
         "ok": True,
         "name": settings.app_name,
@@ -299,6 +312,7 @@ def health_check(db: Session = Depends(get_db)):
         "counts": {
             "sources": db.scalar(select(func.count(Source.id))) or 0,
             "raw_items": db.scalar(select(func.count(RawItem.id))) or 0,
+            "recent_news_items": int(recent_news_items),
             "events": db.scalar(select(func.count(Event.id))) or 0,
             "monitored_accounts": db.scalar(select(func.count(MonitoredAccount.id)).where(MonitoredAccount.status == "active")) or 0,
             "express_posts": db.scalar(select(func.count(ExpressPost.id))) or 0,

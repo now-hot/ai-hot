@@ -1334,6 +1334,8 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 88,
         "poll_interval_minutes": 30,
+        # Upstream repo does not publish GitHub Releases; keep optional to avoid empty polling
+        "enabled": False,
         "config_json": {"repo": "QwenLM/Qwen3", "max_items": 5, "default_entities": ["Qwen", "Alibaba"]},
     },
     {
@@ -1349,6 +1351,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 86,
         "poll_interval_minutes": 45,
+        "enabled": False,
         "config_json": {"repo": "THUDM/GLM-4", "max_items": 5, "default_entities": ["Zhipu"]},
     },
     {
@@ -1364,6 +1367,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 85,
         "poll_interval_minutes": 45,
+        "enabled": False,
         "config_json": {"repo": "bytedance/UI-TARS", "max_items": 5, "default_entities": ["ByteDance"]},
     },
     {
@@ -1379,6 +1383,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "zh",
         "priority": 85,
         "poll_interval_minutes": 60,
+        "enabled": False,
         "config_json": {"repo": "Tencent/Hunyuan3D-2", "max_items": 5, "default_entities": ["Tencent"]},
     },
 

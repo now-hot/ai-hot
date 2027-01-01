@@ -38,10 +38,6 @@ def test_empty_window_does_not_return_historical_or_future_items(client, db_sess
     assert _call(client, "get_community_discourse")["posts"] == []
     assert client.get("/api/events?hours=48").json() == []
     assert [item["title"] for item in client.get("/api/events").json()] == ["old"]
-    radar = client.get("/api/events/overview").json()
-    assert radar["stats"]["items_24h"] == 0
-    for key in ("top_events", "rising_events", "hot_entities", "hot_discussions"):
-        assert radar[key] == []
     digest = client.post("/api/digests/preview", json={"period_type": "4h"}).json()
     assert digest["event_count"] == 0
     assert "最近 4 小时暂无新闻事件" in digest["markdown_content"]

@@ -65,7 +65,7 @@ async function _serverFetchJsonUncached(path: string): Promise<unknown> {
     if (PUBLIC_SITE) {
       const url = new URL(path, serverBackendUrl());
       pathname = url.pathname;
-      const allowed = /^\/api\/(?:events(?:\/(?:overview|[0-9a-f-]{36}|entities\/[^/]+))?|express(?:\/accounts)?|editions(?:\/(?:intraday|weekly))?|digests\/profiles|insights(?:\/[^/]+)?|repos|discourse|graph|topics(?:\/[^/]+)?|rankings(?:\/heat)?|search\/command|studio\/skills|stream\/status)$/;
+      const allowed = /^\/api\/(?:events(?:\/(?:[0-9a-f-]{36}(?:\/related)?|entities\/[^/]+))?|express(?:\/accounts)?|editions(?:\/(?:intraday|weekly))?|digests\/profiles|insights(?:\/[^/]+)?|repos|discourse|graph|topics(?:\/[^/]+)?|rankings(?:\/heat)?|search\/command|studio\/skills|stream\/status)$/;
       if (url.pathname !== "/api/muse" && !allowed.test(url.pathname)) return null;
       url.searchParams.delete("unread_only");
       url.searchParams.delete("bookmarked_only");
@@ -96,8 +96,8 @@ async function _serverFetchJsonUncached(path: string): Promise<unknown> {
         if (!res.ok) return null;
         let parsed: unknown;
         if (resolvedPath === "/api/health") {
-          const { raw_items, events } = (await res.json()).counts;
-          parsed = { raw_items, events };
+          const { raw_items, recent_news_items, events } = (await res.json()).counts;
+          parsed = { raw_items, recent_news_items, events };
         } else {
           parsed = publicJson(await res.text());
         }

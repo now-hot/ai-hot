@@ -27,13 +27,12 @@ function cacheControlForEndpoint(endpoint: string): string | null {
     endpoint === "discourse" ||
     endpoint === "graph" ||
     endpoint.startsWith("events/entities/") ||
-    /^events\/[0-9a-f-]{36}$/i.test(endpoint)
+    /^events\/[0-9a-f-]{36}(?:\/related)?$/i.test(endpoint)
   ) {
     return "public, max-age=20, s-maxage=30, stale-while-revalidate=90";
   }
   if (
     endpoint === "events" ||
-    endpoint === "events/overview" ||
     endpoint === "express" ||
     endpoint === "search/command"
   ) {

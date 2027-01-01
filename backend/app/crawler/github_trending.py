@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import re
 
 from bs4 import BeautifulSoup
@@ -110,6 +111,9 @@ async def fetch_github_trending_ai(source: Source) -> CrawlResult:
 
     entries: list[CrawledEntry] = []
     now = utc_now()
+    # Daily trending is a 24h rolling board, not a breaking launch published at `now`.
+    # Anchor to the midpoint of the 24h window so it never gets a fake "0s ago" freshness spike.
+    board_published_at = now - timedelta(hours=12)
     for r in parsed_repos:
         full_name = r["full_name"]
         url = f"https://github.com/{full_name}"
@@ -151,7 +155,7 @@ async def fetch_github_trending_ai(source: Source) -> CrawlResult:
                 title=title[:500],
                 excerpt=excerpt[:560],
                 author=r["owner"],
-                published_at=now,
+                published_at=board_published_at,
                 language="en",
                 tags=tags[:8],
                 raw_metrics={
@@ -161,6 +165,7 @@ async def fetch_github_trending_ai(source: Source) -> CrawlResult:
                     "stars_today": r["stars_today"],
                     "language": intel.get("language") or r["lang"],
                     "platform": "GitHub Trending",
+                    "published_precision": "daily_board",
                     "repo_intel": intel,
                 },
             )

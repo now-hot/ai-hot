@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
@@ -23,26 +23,42 @@ HEARTBEAT_SECONDS = 15.0
 
 
 def collect_updates(db: Session, since: datetime) -> dict | None:
-    """Return a summary of items ingested after `since`, or None when nothing is new."""
-    since = ensure_utc(since) or utc_now()
-    new_count = db.scalar(select(func.count(RawItem.id)).where(RawItem.first_seen_at > since)) or 0
+    """Return a summary of fresh news items (within 48h) ingested after `since`, or None."""
+    now = utc_now()
+    since = ensure_utc(since) or now
+    fresh_cutoff = now - timedelta(hours=48)
+    fresh_filter = (
+        RawItem.first_seen_at > since,
+        RawItem.content_kind == "news",
+        RawItem.published_at >= fresh_cutoff,
+    )
+    new_count = db.scalar(select(func.count(RawItem.id)).where(*fresh_filter)) or 0
     if new_count == 0:
         return None
 
-    latest_seen = db.scalar(select(func.max(RawItem.first_seen_at)).where(RawItem.first_seen_at > since))
+    latest_seen = db.scalar(select(func.max(RawItem.first_seen_at)).where(*fresh_filter))
     rows = db.execute(
         select(RawItem.title, RawItem.title_zh, Source.name)
         .join(Source, Source.id == RawItem.source_id)
-        .where(RawItem.first_seen_at > since)
+        .where(*fresh_filter)
         .order_by(RawItem.first_seen_at.desc())
         .limit(5)
     ).all()
-    events_touched = db.scalar(select(func.count(Event.id)).where(Event.last_activity_at > since)) or 0
+    events_touched = (
+        db.scalar(
+            select(func.count(Event.id)).where(
+                Event.content_kind == "news",
+                Event.last_activity_at > since,
+                Event.last_activity_at >= fresh_cutoff,
+            )
+        )
+        or 0
+    )
 
     return {
         "new_items": int(new_count),
         "events_touched": int(events_touched),
-        "latest_first_seen_at": (ensure_utc(latest_seen) or utc_now()).isoformat(),
+        "latest_first_seen_at": (ensure_utc(latest_seen) or now).isoformat(),
         "samples": [
             {"title": title_zh or title, "source": source_name}
             for title, title_zh, source_name in rows

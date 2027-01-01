@@ -3,7 +3,7 @@
 
 export const FEED_PAGE_SIZE = 45;
 
-export type FeedTab = "all" | "featured" | "official" | "news" | "repos" | "discourse" | "bookmarked";
+export type FeedTab = "all" | "featured" | "official" | "bookmarked";
 export type FeedSort = "heat" | "recent" | "importance";
 
 export interface FeedQuery {
@@ -28,10 +28,12 @@ export function buildEventsPath(f: FeedQuery, bookmarkedOnly: boolean): string {
   if (f.page > 0) params.set("offset", String(FEED_PAGE_SIZE * f.page));
   if (f.category) params.set("category", f.category);
   if (f.hours !== null) params.set("hours", String(f.hours));
-  if (f.tab === "news") params.set("content_kind", "news");
-  if (f.tab === "discourse") params.set("content_kind", "discourse");
-  if (f.tab === "repos") params.set("credibility", "code_verified");
-  if (f.tab === "official" || f.firstPartyOnly) params.set("first_party_only", "true");
+  if (f.tab !== "bookmarked") params.set("realtime_only", "true");
+  if (f.firstPartyOnly) {
+    params.set("first_party_only", "true");
+  } else if (f.tab === "official") {
+    params.set("credibility", "official_confirmed,code_verified");
+  }
   if (bookmarkedOnly) params.set("bookmarked_only", "true");
   if (f.q.trim()) params.set("q", f.q.trim());
   if (f.entity) params.set("entity", f.entity);

@@ -199,11 +199,17 @@ def _ingest_crawl_result(db: Session, source: Source, result: CrawlResult, durat
             continue
 
         pub_ts = ensure_utc(entry.published_at) or now
+        metrics = dict(entry.raw_metrics or {})
+        # Day-only official changelogs/newsrooms report 00:00:00 UTC without clock time.
+        # When first discovered on the same UTC date, anchor to first_seen_at (`now`) so same-day
+        # releases are not born 15+ hours old and penalized in freshness ranking.
+        if metrics.get("published_precision") in ("day", "inferred_day") and pub_ts.date() == now.date():
+            metrics["published_date"] = pub_ts.date().isoformat()
+            metrics["published_precision"] = "day_first_seen"
+            pub_ts = now
         # Strict freshness cutoff (inspired by ai-daily-digest) so months/years-old archives never pollute live feed
         if pub_ts < freshness_cutoff:
             continue
-
-        metrics = entry.raw_metrics
         if refresh_metrics:
             # A renamed Discourse topic keeps its numeric id. Other URLs can refer
             # to multiple independent stories, so never merge on a URL alone.

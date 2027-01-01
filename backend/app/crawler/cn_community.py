@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from datetime import timedelta
 import re
 
 from app.crawler.base import CrawledEntry, CrawlResult, build_http_client, format_crawler_error, parse_datetime_utc
 from app.crawler.security import safe_http_get
+from app.database import utc_now
 from app.models import Source
 from app.pipeline.classifier import is_ai_relevant
 from app.pipeline.extractor import clean_html_to_excerpt
@@ -207,8 +209,16 @@ async def fetch_juejin(source: Source) -> CrawlResult:
         post_url = f"https://juejin.cn/post/{cid}"
         brief = clean_html_to_excerpt(content.get("brief") or "", max_chars=480)
         excerpt = brief or f"掘金 AI 热榜文章（{views} 阅读 · {likes} 赞 · {collects} 收藏 · {comments} 评论）。"
-        # ctime/mtime are zeroed in the rank payload; the article is currently trending, so treat as fresh
+        # ctime/mtime are often zeroed in the hot-rank payload; avoid fabricating `now` (0s age)
         ctime = int(content.get("ctime") or 0)
+        mtime = int(content.get("mtime") or 0)
+        raw_ts = ctime if ctime > 0 else (mtime if mtime > 0 else 0)
+        if raw_ts > 0:
+            published_at = parse_datetime_utc(raw_ts)
+            precision = "exact"
+        else:
+            published_at = utc_now() - timedelta(hours=18)
+            precision = "undated_rank"
         entries.append(
             CrawledEntry(
                 external_id=f"juejin:{cid}",
@@ -217,7 +227,7 @@ async def fetch_juejin(source: Source) -> CrawlResult:
                 title=title[:500],
                 excerpt=excerpt[:560],
                 author=author.get("name"),
-                published_at=parse_datetime_utc(ctime if ctime > 0 else None),
+                published_at=published_at,
                 language="zh",
                 tags=["juejin", "掘金"],
                 raw_metrics={
@@ -226,6 +236,7 @@ async def fetch_juejin(source: Source) -> CrawlResult:
                     "views": views,
                     "hot_rank": int(counter.get("hot_rank") or 0),
                     "platform": "掘金",
+                    "published_precision": precision,
                 },
             )
         )

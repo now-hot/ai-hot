@@ -172,7 +172,7 @@ export function RadarClient({
   function prefetchEventDetail(eventId: string) {
     if (!eventId || detailCacheRef.current.has(eventId)) return;
     if (typeof window !== "undefined" && !window.matchMedia("(min-width: 1024px)").matches) return;
-    prefetchJson(`/api/events/${encodeURIComponent(eventId)}`, 30_000);
+    prefetchJson(`/api/events/${encodeURIComponent(eventId)}?lite=true`, 30_000);
   }
 
   async function selectEvent(eventId: string | null) {
@@ -187,7 +187,7 @@ export function RadarClient({
       return;
     }
     readerScrollRef.current?.scrollTo({ top: 0 });
-    const path = `/api/events/${encodeURIComponent(eventId)}`;
+    const path = `/api/events/${encodeURIComponent(eventId)}?lite=true`;
     const cached = detailCacheRef.current.get(eventId) ?? getCachedJson<EventDetail>(path, 45_000);
     if (cached) {
       detailCacheRef.current.set(eventId, cached);
@@ -216,7 +216,7 @@ export function RadarClient({
       seedCachedJson(buildEventsPath(DEFAULT_FEED, false), initialEvents);
     }
     if (initialDetail) {
-      seedCachedJson(`/api/events/${encodeURIComponent(initialDetail.id)}`, initialDetail);
+      seedCachedJson(`/api/events/${encodeURIComponent(initialDetail.id)}?lite=true`, initialDetail);
     }
     try {
       setCompact(localStorage.getItem("aihot.compact") === "1");
@@ -522,13 +522,17 @@ export function RadarClient({
         try {
           const res = await apiFetch("/api/stream/status", { cache: "default", signal: controller.signal });
           if (!res.ok) throw new Error();
-          const { raw_items } = await res.json();
+          const statusPayload = await res.json();
+          const counter = Number.isFinite(statusPayload?.recent_news_items)
+            ? statusPayload.recent_news_items
+            : statusPayload?.raw_items;
           if (controller.signal.aborted) return;
-          if (!Number.isFinite(raw_items)) throw new Error();
-          // Announce new items instead of reordering the list under the reader.
-          liveLatest.current = raw_items;
-          if (liveBaseline.current === null) liveBaseline.current = raw_items;
-          else if (raw_items > liveBaseline.current) setPendingNew(raw_items - liveBaseline.current);
+          if (!Number.isFinite(counter)) throw new Error();
+          // Announce new fresh news items instead of reordering the list under the reader.
+          liveLatest.current = counter;
+          if (liveBaseline.current === null) liveBaseline.current = counter;
+          else if (counter > liveBaseline.current) setPendingNew(counter - liveBaseline.current);
+          else if (counter < liveBaseline.current) liveBaseline.current = counter;
           setLiveConnected(true);
         } catch {
           if (!controller.signal.aborted) setLiveConnected(false);

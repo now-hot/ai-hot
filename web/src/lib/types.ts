@@ -260,24 +260,6 @@ export interface EventDetail extends EventCard {
   linked_posts?: LinkedPostSummary[];
 }
 
-export interface RadarOverview {
-  stats: {
-    enabled_sources: number;
-    items_24h: number;
-    total_items: number;
-    total_events: number;
-    verified_events: number;
-    ai_analyzed_events: number;
-    discourse_posts: number;
-    bookmarked_events: number;
-  };
-  top_events: EventCard[];
-  rising_events: EventCard[];
-  hot_discussions: RawItem[];
-  hot_entities: { name: string; count: number }[];
-  ai_enabled: boolean;
-}
-
 export type CommunityChannel = "all" | "x" | "forum" | "social" | "articles";
 
 export interface DiscoursePost {

@@ -6,13 +6,15 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.database import ensure_utc, utc_now
-from app.models import Event, ExpressPost, ExpressPropagation, MonitoredAccount
-from app.pipeline.classifier import MAJOR_ENTITIES, extract_entities, is_ai_relevant
-from app.pipeline.clustering import compute_event_similarity
-from app.pipeline.extractor import detect_language
+from app.models import Event, EventItem, ExpressPost, ExpressPropagation, MonitoredAccount, RawItem, Source
+from app.pipeline.classifier import MAJOR_ENTITIES, classify_category, extract_entities, is_ai_relevant
+from app.pipeline.clustering import cluster_item_into_event, compute_event_similarity, recompute_event_aggregates
+from app.pipeline.deep_reader import is_foreign_non_zh_en
+from app.pipeline.editorial import _PROMO
+from app.pipeline.extractor import canonicalize_url, compute_content_hash, detect_language
 from app.pipeline.translator import translate_texts_en_to_zh
 
 # 10 primary categories aligned with real-world AI express taxonomy
@@ -773,3 +775,233 @@ def backlink_orphan_express_posts(
     if linked:
         db.commit()
     return linked
+
+
+EXPRESS_BRIDGE_SOURCE_SLUG = "express-x-firstparty"
+
+_EXPRESS_TO_EVENT_CATEGORY: dict[str, str] = {
+    "new_model": "model_release",
+    "product_launch": "product",
+    "research_eval": "research",
+    "funding": "funding",
+    "safety_policy": "policy",
+    "compute_chip": "industry",
+    "tutorial": "ai_coding",
+    "enterprise": "product",
+    "business": "industry",
+    "opinion": "industry",
+}
+_URL_STRIP_RE = re.compile(r"https?://\S+")
+
+
+def _ensure_express_bridge_source(db: Session) -> Source:
+    src = db.scalar(select(Source).where(Source.slug == EXPRESS_BRIDGE_SOURCE_SLUG))
+    if src is not None:
+        return src
+    src = Source(
+        slug=EXPRESS_BRIDGE_SOURCE_SLUG,
+        name="X 官方一手快讯",
+        source_type="x_express",
+        url="https://x.com/",
+        group_name="official",
+        content_kind="news",
+        pack_slug="official-labs",
+        credibility_tier="official",
+        default_category="product",
+        language="en",
+        priority=96,
+        poll_interval_minutes=1440,
+        # Populated directly by the Express -> Events bridge, not polled by the generic crawler lane
+        enabled=False,
+        config_json={"internal_bridge": True},
+    )
+    db.add(src)
+    db.flush()
+    return src
+
+
+def _is_promotable_express_post(post: ExpressPost) -> bool:
+    """Strict quality gate for promoting breaking first-party X/Bluesky posts into homepage Events."""
+    if not post.is_ai_relevant or post.platform not in ("x", "bluesky"):
+        return False
+    text = (post.original_text or "").strip()
+    if not text or text.startswith("@"):
+        return False
+    if _PROMO.search(text) or _PROMO.search(post.translated_text or ""):
+        return False
+    if is_foreign_non_zh_en(text):
+        return False
+
+    body_no_url = _URL_STRIP_RE.sub("", text).strip()
+    min_len = 28 if (post.quoted_post_json or post.media_json) else 40
+    if len(body_no_url) < min_len:
+        return False
+
+    imp = float(post.importance_score or 0.0)
+    if post.is_official and post.author_role in ("company", "founder"):
+        return (
+            post.express_category in ("new_model", "product_launch", "research_eval", "compute_chip", "funding", "safety_policy")
+            and imp >= 72.0
+        )
+    if post.author_role == "founder":
+        metrics = post.metrics_json if isinstance(post.metrics_json, dict) else {}
+        likes = int(metrics.get("likes") or 0)
+        views = int(metrics.get("views") or 0)
+        has_traction = int(post.repost_accounts_count or 0) >= 1 or likes >= 500 or views >= 50_000
+        return (
+            post.express_category in ("new_model", "product_launch", "funding")
+            and imp >= 78.0
+            and has_traction
+        )
+    return False
+
+
+def _build_express_event_title(text: str, author_name: str, author_org: str) -> str:
+    clean = (text or "").strip()
+    if not clean:
+        return (author_org or author_name or "AI Update")[:140]
+    first_line = next((ln.strip() for ln in clean.splitlines() if ln.strip()), clean)
+    first_line = _URL_STRIP_RE.sub("", first_line).strip()
+    if not first_line:
+        first_line = _URL_STRIP_RE.sub("", clean).strip()
+    if len(first_line) > 130:
+        cut = first_line[:130]
+        for sep in ("。", "！", "？", ". ", "! ", "? "):
+            idx = cut.rfind(sep)
+            if idx >= 40:
+                cut = cut[: idx + len(sep)].strip()
+                break
+        else:
+            cut = cut.rstrip(" ,;:-") + "…"
+        first_line = cut
+
+    label = (author_org or author_name or "").strip()
+    if label:
+        lower_line = first_line.lower()
+        tokens = [t.strip().lower() for t in (author_org, author_name) if t and len(t.strip()) >= 2]
+        if tokens and not any(tok in lower_line for tok in tokens):
+            first_line = f"{label}: {first_line}"
+    return first_line[:512]
+
+
+def promote_breaking_express_posts_to_events(
+    db: Session,
+    *,
+    lookback_hours: int = 48,
+    limit: int = 20,
+) -> int:
+    """Promote unlinked breaking first-party X/Bluesky ExpressPosts into homepage Events via clustering."""
+    now = utc_now()
+    cutoff = now - timedelta(hours=max(1, lookback_hours))
+    candidates = db.scalars(
+        select(ExpressPost)
+        .where(
+            ExpressPost.event_id.is_(None),
+            ExpressPost.is_ai_relevant.is_(True),
+            ExpressPost.platform.in_(("x", "bluesky")),
+            ExpressPost.published_at >= cutoff,
+            ExpressPost.published_at <= now + timedelta(minutes=5),
+        )
+        .order_by(ExpressPost.importance_score.desc(), ExpressPost.published_at.desc())
+        .limit(max(limit * 4, 40))
+    ).all()
+
+    eligible = [p for p in candidates if _is_promotable_express_post(p)][:limit]
+    if not eligible:
+        return 0
+
+    bridge_source = _ensure_express_bridge_source(db)
+    promoted = 0
+
+    for post in eligible:
+        canon_url = canonicalize_url(post.canonical_url)
+        if not canon_url:
+            continue
+
+        existing_ri = db.scalar(
+            select(RawItem)
+            .where(RawItem.canonical_url == canon_url)
+            .options(selectinload(RawItem.event_links))
+        )
+        if existing_ri is not None:
+            if existing_ri.event_links:
+                post.event_id = existing_ri.event_links[0].event_id
+                post.raw_item_id = existing_ri.id
+                continue
+            ev = cluster_item_into_event(db, existing_ri, bridge_source)
+            post.event_id = ev.id
+            post.raw_item_id = existing_ri.id
+            promoted += 1
+            continue
+
+        title = _build_express_event_title(post.original_text, post.author_name, post.author_org)
+        title_zh = (
+            _build_express_event_title(post.translated_text, post.author_name, post.author_org)
+            if post.translated_text and post.translated_text.strip()
+            else (title if post.language == "zh" else None)
+        )
+        excerpt = (post.original_text or "").strip()[:600]
+        excerpt_zh = (
+            post.translated_text.strip()[:600]
+            if post.translated_text and post.translated_text.strip()
+            else (excerpt if post.language == "zh" else None)
+        )
+        lang = post.language or detect_language(post.original_text)
+        category = _EXPRESS_TO_EVENT_CATEGORY.get(post.express_category) or classify_category(title, excerpt)
+        metrics = post.metrics_json if isinstance(post.metrics_json, dict) else {}
+        pub_ts = ensure_utc(post.published_at) or now
+        seen_ts = ensure_utc(post.first_seen_at) or now
+
+        raw_item = RawItem(
+            source_id=bridge_source.id,
+            external_id=f"express:{post.platform}:{post.external_post_id}"[:512],
+            canonical_url=canon_url,
+            title=title,
+            title_zh=title_zh,
+            excerpt=excerpt,
+            excerpt_zh=excerpt_zh,
+            author=f"@{post.author_handle}"[:160] if post.author_handle else None,
+            language=lang,
+            content_kind="news",
+            discussion_url=canon_url,
+            category=category,
+            entities_json=list(post.entities_json or []),
+            tags_json=list(dict.fromkeys([post.platform, post.express_category, *(post.tags_json or [])]))[:10],
+            raw_metrics_json={
+                "platform": "X" if post.platform == "x" else "Bluesky",
+                "express_post_id": post.id,
+                "points": int(metrics.get("likes") or 0),
+                "impressions": int(metrics.get("views") or 0),
+                "reposts": int(metrics.get("reposts") or 0),
+                "num_comments": int(metrics.get("replies") or 0),
+            },
+            content_hash=compute_content_hash(title, canon_url),
+            published_at=pub_ts,
+            first_seen_at=seen_ts,
+        )
+        db.add(raw_item)
+        db.flush()
+
+        ev = cluster_item_into_event(db, raw_item, bridge_source)
+        if not post.is_official:
+            link = db.scalar(
+                select(EventItem).where(EventItem.event_id == ev.id, EventItem.raw_item_id == raw_item.id)
+            )
+            if link is not None:
+                link.role = "community"
+                db.flush()
+                recompute_event_aggregates(db, ev)
+
+        if title_zh and not ev.title_zh:
+            ev.title_zh = title_zh
+        if excerpt_zh and not ev.summary_zh:
+            ev.summary_zh = excerpt_zh
+
+        post.event_id = ev.id
+        post.raw_item_id = raw_item.id
+        promoted += 1
+
+    if promoted:
+        bridge_source.total_items = (bridge_source.total_items or 0) + promoted
+        db.commit()
+    return promoted

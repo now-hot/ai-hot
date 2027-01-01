@@ -21,6 +21,7 @@ from app.integrations.notifier import (
     notify_daily_edition_payload,
 )
 from app.models import SystemSetting
+from app.pipeline.clustering import refresh_recent_event_heat_scores
 from app.pipeline.editions import ensure_daily_edition
 from app.pipeline.intraday_brief import ensure_intraday_snapshots
 from app.pipeline.weekly_brief import ensure_weekly_snapshot
@@ -284,7 +285,7 @@ async def _scheduled_express_job() -> None:
             timeout=240.0,
         )
         logger.info(
-            "express_cycle_done duration_ms=%d fx_polled=%d fx_new=%d fx_failed=%d bsky_polled=%d bsky_new=%d backlinked=%d translated=%d",
+            "express_cycle_done duration_ms=%d fx_polled=%d fx_new=%d fx_failed=%d bsky_polled=%d bsky_new=%d backlinked=%d promoted=%d translated=%d",
             int(stats.get("duration_ms") or 0),
             int(stats.get("x_fxtwitter_polled") or 0),
             int(stats.get("x_fxtwitter_new") or 0),
@@ -292,6 +293,7 @@ async def _scheduled_express_job() -> None:
             int(stats.get("bsky_polled") or 0),
             int(stats.get("bsky_new") or 0),
             int(stats.get("backlinked_events") or 0),
+            int(stats.get("promoted_events") or 0),
             int(stats.get("translated") or 0),
         )
         fx_health = get_fxtwitter_health(db)
@@ -324,6 +326,20 @@ async def _scheduled_express_job() -> None:
         logger.exception("Scheduled AI Express collection failed")
     finally:
         db.close()
+
+
+def _decay_event_heat_sync() -> int:
+    with SessionLocal() as db:
+        return refresh_recent_event_heat_scores(db, lookback_hours=168)
+
+
+async def _scheduled_decay_heat_job() -> None:
+    try:
+        updated = await asyncio.to_thread(_decay_event_heat_sync)
+        if updated:
+            logger.info("event_heat_decay_done updated=%d", updated)
+    except Exception:
+        logger.exception("Scheduled event heat decay failed")
 
 
 def start_scheduler(*, source_type: str | None = None) -> None:
@@ -367,6 +383,16 @@ def start_scheduler(*, source_type: str | None = None) -> None:
         trigger="interval",
         minutes=1,
         id="enrich_and_translate_job",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    # Periodic heat_score decay so persisted rankings stay fresh even when no new articles merge
+    scheduler.add_job(
+        _scheduled_decay_heat_job,
+        trigger="interval",
+        minutes=15,
+        id="decay_event_heat_job",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

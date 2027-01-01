@@ -3,10 +3,10 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, selectinload
 
 from app.database import ensure_utc, utc_now
 from app.models import Event, EventItem, RawItem, Source
@@ -151,6 +151,8 @@ def compute_scores(
     max_priority: int,
     engagement_points: int,
     last_activity_at,
+    *,
+    now: datetime | None = None,
 ) -> tuple[float, float]:
     cred_pts = CREDIBILITY_WEIGHT.get(credibility_status, 10.0)
     cat_pts = CATEGORY_WEIGHT.get(category, 7.0)
@@ -162,15 +164,74 @@ def compute_scores(
 
     importance = min(100.0, round(cred_pts + cat_pts + entity_pts + cross_source_pts + priority_pts + community_pts, 1))
 
-    now = utc_now()
-    ref_time = ensure_utc(last_activity_at) or now
-    age_hours = max(0.0, (now - ref_time).total_seconds() / 3600.0)
+    ref_now = ensure_utc(now) or utc_now()
+    ref_time = ensure_utc(last_activity_at) or ref_now
+    age_hours = max(0.0, (ref_now - ref_time).total_seconds() / 3600.0)
     # Time decay: fresh bursts stay hot; fades smoothly over 72h
     freshness = math.exp(-age_hours / 30.0)
     velocity_boost = min(28.0, (distinct_sources - 1) * 11.0 + community_pts * 1.5)
     heat = min(100.0, round((importance * 0.72 + velocity_boost) * freshness, 1))
 
     return importance, heat
+
+
+def effective_heat_score(ev: Event, now: datetime | None = None) -> float:
+    """Compute live time-decayed heat_score at `now` without double-decaying persisted scores."""
+    ref_now = ensure_utc(now) or utc_now()
+    ref_time = ensure_utc(ev.last_activity_at) or ref_now
+    age_hours = max(0.0, (ref_now - ref_time).total_seconds() / 3600.0)
+    freshness = math.exp(-age_hours / 30.0)
+
+    links = [lk for lk in (ev.item_links or []) if lk.raw_item is not None]
+    if links:
+        distinct_sources = max(1, len({lk.raw_item.source_id for lk in links}))
+        engagement = sum(_extract_engagement(lk.raw_item.raw_metrics_json) for lk in links)
+        community_pts = min(12.0, math.log1p(max(0, engagement)) * 2.1)
+        velocity_boost = min(28.0, (distinct_sources - 1) * 11.0 + community_pts * 1.5)
+        importance = float(ev.importance_score or 0.0)
+        return min(100.0, round((importance * 0.72 + velocity_boost) * freshness, 1))
+
+    base = float(ev.heat_score or 0.0)
+    if base <= 0.0:
+        return 0.0
+    return min(100.0, round(base * freshness, 1))
+
+
+def refresh_recent_event_heat_scores(
+    db: Session,
+    *,
+    lookback_hours: int = 168,
+    now: datetime | None = None,
+) -> int:
+    """Periodically decay persisted `events.heat_score` for recent source-backed events (idempotent)."""
+    ref_now = ensure_utc(now) or utc_now()
+    cutoff = ref_now - timedelta(hours=max(1, lookback_hours))
+    rows = (
+        db.scalars(
+            select(Event)
+            .where(Event.last_activity_at >= cutoff, Event.last_activity_at <= ref_now)
+            .options(
+                defer(Event.deep_article_json),
+                defer(Event.deep_brief_json),
+                defer(Event.ai_analysis_json),
+                selectinload(Event.item_links).selectinload(EventItem.raw_item),
+            )
+            .order_by(Event.last_activity_at.desc())
+            .limit(600)
+        )
+        .all()
+    )
+    updated = 0
+    for ev in rows:
+        if not any(lk.raw_item is not None for lk in (ev.item_links or [])):
+            continue
+        new_heat = effective_heat_score(ev, now=ref_now)
+        if abs(float(ev.heat_score or 0.0) - new_heat) >= 0.2:
+            ev.heat_score = new_heat
+            updated += 1
+    if updated:
+        db.commit()
+    return updated
 
 
 def x_engagement(metrics: dict) -> int:

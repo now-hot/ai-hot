@@ -189,13 +189,10 @@ class EventStateUpdate(BaseModel):
     is_read: bool | None = None
 
 
-class RadarOverviewOut(BaseModel):
-    stats: dict[str, Any]
-    top_events: list[EventCardOut]
-    rising_events: list[EventCardOut]
-    hot_discussions: list[RawItemOut] = Field(default_factory=list)
-    hot_entities: list[dict[str, Any]]
-    ai_enabled: bool
+class EventRelatedOut(BaseModel):
+    event_id: str
+    related_events: list[EventCardOut] = Field(default_factory=list)
+    related_repos: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class DigestOut(BaseModel):

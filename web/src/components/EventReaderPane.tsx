@@ -62,7 +62,8 @@ import {
   saveStudioBriefSnapshot,
   writeStudioBundle,
 } from "@/lib/eventDraftBundle";
-import type { EventDetail, EventNote, ExpressPostItem, LinkedPostSummary, OpinionQuote } from "@/lib/types";
+import { fetchJsonCached } from "@/lib/clientCache";
+import type { EventCard, EventDetail, EventNote, ExpressPostItem, LinkedPostSummary, OpinionQuote, RelatedRepoMini } from "@/lib/types";
 import { saveReadingState, useReadingState } from "@/lib/reading";
 
 type ReaderTab = "facts" | "sources" | "opinions" | "reflections" | "network";
@@ -568,6 +569,48 @@ export function EventReaderPane({
 
   // Strictly real third-party count (no AI omissions or AI perspectives!)
   const opinionCount = normalizedOpinions.length + uncoveredDiscussions.length;
+  const eventRef = useRef(event);
+  eventRef.current = event;
+  const [relatedLoaded, setRelatedLoaded] = useState(
+    () => !showStandaloneLink || (event.related_events?.length ?? 0) > 0 || (event.related_repos?.length ?? 0) > 0
+  );
+  const [loadingRelated, setLoadingRelated] = useState(false);
+
+  useEffect(() => {
+    setRelatedLoaded(
+      !showStandaloneLink || (event.related_events?.length ?? 0) > 0 || (event.related_repos?.length ?? 0) > 0
+    );
+    setLoadingRelated(false);
+  }, [event.id, showStandaloneLink]);
+
+  useEffect(() => {
+    if (!showStandaloneLink || activeTab !== "network" || relatedLoaded) return;
+    const controller = new AbortController();
+    setLoadingRelated(true);
+    fetchJsonCached<{ event_id: string; related_events: EventCard[]; related_repos: RelatedRepoMini[] }>(
+      `/api/events/${encodeURIComponent(event.id)}/related`,
+      { freshMs: 60_000, signal: controller.signal }
+    )
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setRelatedLoaded(true);
+        const latest = eventRef.current;
+        if (latest.id !== event.id) return;
+        onEventUpdated({
+          ...latest,
+          related_events: data.related_events ?? [],
+          related_repos: data.related_repos ?? [],
+        });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRelatedLoaded(true);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingRelated(false);
+      });
+    return () => controller.abort();
+  }, [showStandaloneLink, activeTab, relatedLoaded, event.id]);
+
   const networkCount =
     event.entities_json.length + (event.related_events?.length || 0) + (event.related_repos?.length || 0);
   const sidebar = !showStandaloneLink && networkCount > 0;
@@ -1182,7 +1225,7 @@ export function EventReaderPane({
               },
             ] as const
           )
-            .filter(({ id }) => (id !== "network" || networkCount > 0) && (id !== "sources" || timeline.length > 0))
+            .filter(({ id }) => (id !== "network" || showStandaloneLink || networkCount > 0) && (id !== "sources" || timeline.length > 0))
             .map(({ id, label, short, icon: Icon, count, accentCount }) => (
               <button
                 key={id}
@@ -2444,6 +2487,18 @@ export function EventReaderPane({
                 ))}
               </div>
             </div>
+          )}
+
+          {loadingRelated && (
+            <div role="status" aria-label="正在加载关联动态" className="space-y-3 motion-safe:animate-pulse">
+              <div className="h-4 w-24 rounded bg-line" />
+              <div className="h-10 rounded bg-subtle" />
+              <div className="h-10 rounded bg-subtle" />
+            </div>
+          )}
+
+          {!loadingRelated && relatedLoaded && networkCount === 0 && (
+            <p className="text-sm text-ink-3">暂无关联实体、相关动态或开源项目。</p>
           )}
 
           {event.related_events?.length > 0 && (

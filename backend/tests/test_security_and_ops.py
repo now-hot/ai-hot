@@ -94,7 +94,7 @@ def test_zero_ai_mode_never_invokes_llm(client, db_session, monkeypatch):
     cluster_item_into_event(db_session, ri, src)
     db_session.commit()
 
-    assert client.get("/api/events/overview").status_code == 200
+    assert client.get("/api/events?realtime_only=true").status_code == 200
     assert client.post("/api/digests/generate", json={"window_hours": 24, "limit": 5, "use_ai": True}).status_code == 200
     assert client.get("/api/sources/metrics").status_code == 200
     assert client.get("/api/sources/export").status_code == 200
