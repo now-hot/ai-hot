@@ -130,6 +130,22 @@ def _compact_ai_analysis(ai: dict | None) -> dict | None:
     return out or None
 
 
+def _format_raw_item_source_label(ri: RawItem) -> str:
+    src = ri.source
+    if src is None:
+        return ""
+    if src.source_type == "x_express":
+        metrics = ri.raw_metrics_json if isinstance(ri.raw_metrics_json, dict) else {}
+        plat = "Bluesky" if str(metrics.get("platform") or "").lower() == "bluesky" else "X"
+        handle = str(metrics.get("author_handle") or (ri.author or "").lstrip("@")).strip()
+        name = str(metrics.get("author_name") or "").split("(", 1)[0].strip()
+        if name and handle and name.lower() != handle.lower():
+            return f"{plat} · {name} (@{handle})"
+        if handle:
+            return f"{plat} · @{handle}"
+    return src.name
+
+
 def _serialize_event_card(
     ev: Event,
     *,
@@ -145,9 +161,11 @@ def _serialize_event_card(
     comment_count = len(brief.get("opinion_synthesis") or []) if brief else 0
     for link in ev.item_links:
         ri = link.raw_item
-        if ri and ri.source and ri.source.name not in seen:
-            seen.add(ri.source.name)
-            source_names.append(ri.source.name)
+        if ri and ri.source:
+            label = _format_raw_item_source_label(ri)
+            if label and label not in seen:
+                seen.add(label)
+                source_names.append(label)
         if ri and isinstance(ri.raw_metrics_json, dict):
             if ri.raw_metrics_json.get("repo"):
                 has_repo = True

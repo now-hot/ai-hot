@@ -2554,8 +2554,8 @@ async def _run_express_collection_cycle_unlocked(
             recent_events=recent_events,
         )
 
+    promoted = promote_breaking_express_posts_to_events(db, lookback_hours=48, limit=24)
     backlinked = backlink_orphan_express_posts(db, lookback_hours=72, limit=120, recent_events=recent_events)
-    promoted = promote_breaking_express_posts_to_events(db, lookback_hours=48, limit=20)
 
     translated = 0
     if translate and settings.enable_free_translation:

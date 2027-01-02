@@ -113,7 +113,10 @@ def default_digest_quota(limit: int, db: Session | None = None) -> QuotaPolicy:
 def event_source_key(ev: Event) -> str:
     anchor = _anchor_event_item(ev)
     if anchor and anchor.raw_item and anchor.raw_item.source:
-        return anchor.raw_item.source.slug or anchor.raw_item.source.id
+        ri = anchor.raw_item
+        if ri.source.source_type == "x_express" and ri.author:
+            return f"x_express:{ri.author.strip().lower()}"
+        return ri.source.slug or ri.source.id
     return f"event:{ev.id}"
 
 

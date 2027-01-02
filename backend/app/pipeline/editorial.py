@@ -272,7 +272,11 @@ def select_highlights(
     balanced = apply_quota(
         deduped,
         policy,
-        source_key=lambda pair: pair[1].source_id,
+        source_key=lambda pair: (
+            f"x_express:{pair[1].author.strip().lower()}"
+            if pair[1].source and pair[1].source.source_type == "x_express" and pair[1].author
+            else pair[1].source_id
+        ),
         category_key=lambda pair: pair[0].category or "industry",
         platform_key=lambda pair: event_platform_key(pair[0]),
     )

@@ -794,7 +794,7 @@ _EXPRESS_TO_EVENT_CATEGORY: dict[str, str] = {
 _URL_STRIP_RE = re.compile(r"https?://\S+")
 _EXPRESS_FLUFF_RE = re.compile(
     r"^\s*(?:congrats(?:ulations)?\s+to\b|happy\s+new\s+year\b|merry\s+christmas\b|happy\s+holidays\b|"
-    r"good\s+morning\b|thank\s+you\s+to\b|shout\s*out\s+to\b)|"
+    r"good\s+morning\b|thank\s+you\s+to\b|shout\s*out\s+to\b|祝.{0,24}(?:新年快乐|元旦快乐|节日快乐)|新年快乐|元旦快乐)|"
     r"\b(?:bringing\s+this\s+energy\s+into\s+20\d{2}|we['’]?re\s+hiring|join\s+our\s+team|apply\s+now\b|"
     r"register\s+now\s+for\s+our\s+webinar)\b",
     re.I,
@@ -877,32 +877,51 @@ def _is_promotable_express_post(post: ExpressPost) -> bool:
     if isinstance(post.quoted_post_json, dict):
         quoted_text = _URL_STRIP_RE.sub("", str(post.quoted_post_json.get("text") or "")).strip()
     signal_text = f"{body_no_url}\n{quoted_text}".strip()
-    if not is_ai_relevant(signal_text) or not _has_concrete_express_news_signal(signal_text):
+    if not is_ai_relevant(signal_text, title_only=True):
         return False
 
+    has_news_signal = _has_concrete_express_news_signal(signal_text)
     imp = float(post.importance_score or 0.0)
+    metrics = post.metrics_json if isinstance(post.metrics_json, dict) else {}
+    likes = int(metrics.get("likes") or 0)
+    views = int(metrics.get("views") or 0)
+    peer_reposts = int(post.repost_accounts_count or 0)
+
+    # Path A: Official lab / founder breaking release or major official statement
     if post.is_official and post.author_role in ("company", "founder"):
-        return (
-            post.express_category in _EXPRESS_NEWS_SIGNAL_CATEGORIES
-            and imp >= 72.0
-        )
-    if post.author_role == "founder":
-        metrics = post.metrics_json if isinstance(post.metrics_json, dict) else {}
-        likes = int(metrics.get("likes") or 0)
-        views = int(metrics.get("views") or 0)
-        has_traction = int(post.repost_accounts_count or 0) >= 1 or likes >= 500 or views >= 50_000
-        return (
-            post.express_category in ("new_model", "product_launch", "funding")
-            and imp >= 78.0
-            and has_traction
-        )
+        if has_news_signal and post.express_category in _EXPRESS_NEWS_SIGNAL_CATEGORIES and imp >= 72.0:
+            return True
+        if imp >= 72.0 and (peer_reposts >= 2 or likes >= 3_000 or views >= 300_000):
+            return True
+    if post.author_role == "founder" and has_news_signal:
+        has_traction = peer_reposts >= 1 or likes >= 500 or views >= 50_000
+        if post.express_category in _EXPRESS_NEWS_SIGNAL_CATEGORIES and imp >= 76.0 and has_traction:
+            return True
+
+    # Path B: High-heat viral AI posts from tracked people on X (founders, researchers, developers, bloggers, CN creators)
+    if (
+        post.author_role in ("founder", "researcher", "developer", "blogger", "investor", "cn_creator")
+        and len(body_no_url) >= 45
+        and imp >= 55.0
+    ):
+        if peer_reposts >= 2 and (likes >= 2_500 or views >= 250_000):
+            return True
+        if (likes >= 4_500 or views >= 450_000) and (imp >= 57.0 or peer_reposts >= 1 or has_news_signal):
+            return True
+
     return False
 
 
-def _build_express_event_title(text: str, author_name: str, author_org: str) -> str:
+def _build_express_event_title(
+    text: str,
+    author_name: str,
+    author_org: str,
+    *,
+    author_role: str = "company",
+) -> str:
     clean = (text or "").strip()
     if not clean:
-        return (author_org or author_name or "AI Update")[:140]
+        return (author_name or author_org or "AI Update")[:140]
     first_line = next((ln.strip() for ln in clean.splitlines() if ln.strip()), clean)
     first_line = _URL_STRIP_RE.sub("", first_line).strip()
     if not first_line:
@@ -918,36 +937,55 @@ def _build_express_event_title(text: str, author_name: str, author_org: str) -> 
             cut = cut.rstrip(" ,;:-") + "…"
         first_line = cut
 
-    label = (author_org or author_name or "").strip()
-    if label:
+    primary_label = (
+        (author_org or author_name).strip()
+        if author_role == "company"
+        else (author_name or author_org).strip()
+    )
+    if primary_label:
+        short_label = primary_label.split("(", 1)[0].strip() or primary_label
         lower_line = first_line.lower()
-        tokens = [t.strip().lower() for t in (author_org, author_name) if t and len(t.strip()) >= 2]
+        tokens = [t.strip().lower() for t in (short_label, author_name, author_org) if t and len(t.strip()) >= 2]
         if tokens and not any(tok in lower_line for tok in tokens):
-            first_line = f"{label}: {first_line}"
+            first_line = f"{short_label}: {first_line}"
     return first_line[:512]
+
+
+def _express_promotion_rank_key(post: ExpressPost) -> float:
+    metrics = post.metrics_json if isinstance(post.metrics_json, dict) else {}
+    likes = max(0, int(metrics.get("likes") or 0))
+    views = max(0, int(metrics.get("views") or 0))
+    peer_reposts = max(0, int(post.repost_accounts_count or 0))
+    return (
+        float(post.importance_score or 0.0)
+        + min(30.0, math.log1p(likes) * 2.4 + math.log1p(views / 100.0) * 0.9 + peer_reposts * 4.0)
+    )
 
 
 def promote_breaking_express_posts_to_events(
     db: Session,
     *,
     lookback_hours: int = 48,
-    limit: int = 20,
+    limit: int = 24,
 ) -> int:
-    """Promote unlinked breaking first-party X/Bluesky ExpressPosts into homepage Events via clustering."""
+    """Promote unpromoted breaking first-party & high-heat X/Bluesky ExpressPosts into homepage Events."""
     now = utc_now()
     cutoff = now - timedelta(hours=max(1, lookback_hours))
-    candidates = db.scalars(
-        select(ExpressPost)
-        .where(
-            ExpressPost.event_id.is_(None),
-            ExpressPost.is_ai_relevant.is_(True),
-            ExpressPost.platform.in_(("x", "bluesky")),
-            ExpressPost.published_at >= cutoff,
-            ExpressPost.published_at <= now + timedelta(minutes=5),
-        )
-        .order_by(ExpressPost.importance_score.desc(), ExpressPost.published_at.desc())
-        .limit(max(limit * 4, 40))
-    ).all()
+    candidates = list(
+        db.scalars(
+            select(ExpressPost)
+            .where(
+                ExpressPost.raw_item_id.is_(None),
+                ExpressPost.is_ai_relevant.is_(True),
+                ExpressPost.platform.in_(("x", "bluesky")),
+                ExpressPost.published_at >= cutoff,
+                ExpressPost.published_at <= now + timedelta(minutes=5),
+            )
+            .order_by(ExpressPost.published_at.desc())
+            .limit(max(limit * 10, 200))
+        ).all()
+    )
+    candidates.sort(key=_express_promotion_rank_key, reverse=True)
 
     eligible = [p for p in candidates if _is_promotable_express_post(p)][:limit]
     if not eligible:
@@ -977,9 +1015,19 @@ def promote_breaking_express_posts_to_events(
             promoted += 1
             continue
 
-        title = _build_express_event_title(post.original_text, post.author_name, post.author_org)
+        title = _build_express_event_title(
+            post.original_text,
+            post.author_name,
+            post.author_org,
+            author_role=post.author_role,
+        )
         title_zh = (
-            _build_express_event_title(post.translated_text, post.author_name, post.author_org)
+            _build_express_event_title(
+                post.translated_text,
+                post.author_name,
+                post.author_org,
+                author_role=post.author_role,
+            )
             if post.translated_text and post.translated_text.strip()
             else (title if post.language == "zh" else None)
         )
@@ -1013,6 +1061,10 @@ def promote_breaking_express_posts_to_events(
             raw_metrics_json={
                 "platform": "X" if post.platform == "x" else "Bluesky",
                 "express_post_id": post.id,
+                "author_handle": post.author_handle or "",
+                "author_name": post.author_name or "",
+                "author_role": post.author_role or "",
+                "repost_accounts_count": int(post.repost_accounts_count or 0),
                 "points": int(metrics.get("likes") or 0),
                 "impressions": int(metrics.get("views") or 0),
                 "reposts": int(metrics.get("reposts") or 0),

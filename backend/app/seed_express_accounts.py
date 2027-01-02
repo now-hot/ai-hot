@@ -25,6 +25,7 @@ def _acct(
     bio: str = "",
     *,
     x_handle: str | None = None,
+    rest_id: str = "",
     bsky_actor: str = "",
     rss_url: str = "",
     github_repo: str = "",
@@ -33,7 +34,7 @@ def _acct(
     is_official: bool = False,
 ) -> dict:
     xh = handle if x_handle is None else x_handle
-    return {
+    spec: dict = {
         "handle": handle,
         "display_name": display_name,
         "role": role,
@@ -50,6 +51,9 @@ def _acct(
         "is_official": is_official or role == "company",
         "status": "active",
     }
+    if rest_id:
+        spec["connector_state_json"] = {"fx": {"rest_id": rest_id, "schema_ver": 2}}
+    return spec
 
 
 INITIAL_MONITORED_ACCOUNTS: list[dict] = [
@@ -130,6 +134,16 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           priority=94, is_official=True),
     _acct("cognition", "Cognition (Devin)", "company", "Cognition", ["Devin", "Coding Agent"], "首个自主 AI 软件工程师 Devin 研发团队官方动态",
           priority=92, is_official=True),
+    _acct("SpaceXSI", "SpaceX Super Intelligence", "company", "SpaceXSI / xAI", ["Grok", "Frontier Lab", "Compute"], "SpaceX 与 xAI 超级智能实验室官方发布（Grok 前沿模型与工程基准首发）",
+          rest_id="1661523610111193088", entities=["xAI", "Grok"], priority=98, is_official=True),
+    _acct("river_ai_inc", "River AI", "company", "River AI", ["Open-Weight", "Foundation Model"], "2.66T 参数高效预训练前沿开源基础模型 River-1 研发团队",
+          rest_id="2060421403355357184", priority=93, is_official=True),
+    _acct("perplexitydevs", "Perplexity Developers", "company", "Perplexity", ["API", "CLI", "Coding Agent"], "Perplexity 官方开发者平台、CLI 与 Agent 工具集成更新",
+          rest_id="1902403003887284224", entities=["Perplexity"], priority=90, is_official=True),
+    _acct("vercel_dev", "Vercel Developers", "company", "Vercel", ["AI SDK", "v0", "WebGPU"], "Vercel 开发者工程团队，AI SDK、vgpu 与前端编码 Agent 工具链动态",
+          rest_id="1333485844053839878", entities=["Vercel"], priority=90, is_official=True),
+    _acct("SandAI_HQ", "Sand.ai", "company", "Sand.ai", ["Video Model", "Open-Weight", "Multimodal"], "482B 参数开源前沿视频生成基础模型 MAGI-2 研发团队",
+          rest_id="1904872379471585282", priority=88, is_official=True),
 
     # === 2. 创始人及核心高管 (founder) ===
     _acct("sama", "Sam Altman", "founder", "OpenAI", ["OpenAI", "GPT", "Strategy"], "OpenAI CEO，模型发布预告与战略思考",
@@ -186,6 +200,14 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           priority=90),
     _acct("AndrewYNg", "Andrew Ng (吴恩达)", "founder", "DeepLearning.AI", ["Agentic Workflow", "Education", "AI Fund"], "DeepLearning.AI 与 AI Fund 创始人、斯坦福教授",
           priority=92),
+    _acct("ilyasut", "Ilya Sutskever", "founder", "Safe Superintelligence (SSI)", ["Superintelligence", "Scaling", "Research"], "SSI 联合创始人、前 OpenAI 联合创始人兼首席科学家",
+          rest_id="1720046887", priority=96),
+    _acct("mustafasuleyman", "Mustafa Suleyman", "founder", "Microsoft AI", ["Microsoft AI", "Copilot", "Strategy"], "Microsoft AI CEO、DeepMind 与 Inflection AI 联合创始人",
+          rest_id="2314443930", entities=["Microsoft"], priority=95),
+    _acct("drfeifei", "Fei-Fei Li (李飞飞)", "founder", "World Labs / Stanford", ["Spatial Intelligence", "World Models", "Vision"], "World Labs 联合创始人、斯坦福 HAI 联席院长，空间智能与世界模型领军学者",
+          rest_id="130745589", priority=94),
+    _acct("pirroh", "Michele Catasta", "founder", "Replit", ["Coding Agent", "Multi-Agent", "Vibe Coding"], "Replit 总裁兼 AI 负责人，主导自主编程 Agent 编排与产品落地",
+          rest_id="19888273", priority=89),
 
     # === 3. AI 研究人员 (researcher) ===
     _acct("karpathy", "Andrej Karpathy", "researcher", "Eureka Labs", ["LLM", "Education", "AI Coding"], "前 OpenAI 联合创始人、Tesla AI 总监，LLM 与 Vibe Coding 风向标",
@@ -248,6 +270,14 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           entities=["Hugging Face"], priority=94),
     _acct("scaling01", "Scaling01", "researcher", "Epoch AI", ["Benchmarks", "LisanBench", "Evals"], "Epoch AI 研究员，高频发布新模型第一手独立盲测与跑分",
           priority=91),
+    _acct("Trinkle23897", "Jiayi Weng (翁家翌)", "researcher", "OpenAI", ["RLHF", "Post-Training", "Reasoning"], "OpenAI 后训练与强化学习核心研究员、开源强化学习框架天授作者",
+          rest_id="2593208798", entities=["OpenAI", "GPT"], priority=93),
+    _acct("danintheory", "Dan Roberts", "researcher", "OpenAI", ["Math Reasoning", "Scaling Theory", "OpenAI"], "OpenAI 数学推理与深度学习理论研究负责人，《The Principles of Deep Learning Theory》作者",
+          rest_id="45825798", entities=["OpenAI", "GPT"], priority=91),
+    _acct("RyanGreenblatt", "Ryan Greenblatt", "researcher", "Redwood Research", ["AI Control", "ARC-AGI", "Evals"], "Redwood Research 首席科学家，前沿推理评测、ARC-AGI 与 AI 安全控制核心研究者",
+          rest_id="1705245484628226048", priority=90),
+    _acct("ngundotra", "Noah Gundotra", "researcher", "SpaceXSI / xAI", ["Grok", "Evals", "Reasoning"], "SpaceXSI / xAI 研究员，负责 Grok 模型工程软件评测与推理能力验证",
+          rest_id="2316628692", entities=["xAI", "Grok"], priority=89),
 
     # === 4. 独立开发者及开源作者 (developer) ===
     _acct("simonw", "Simon Willison", "developer", "Datasette", ["LLM Tools", "AI Coding", "Eval"], "Django 联合创始人，全球最活跃的 LLM 工具一手实测与工程拆解者",
@@ -302,6 +332,10 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           github_repo="yetone/avante.nvim", priority=90),
     _acct("HiTw93", "Tw93", "developer", "Pake / MiaoYan", ["OpenSource", "Mac Tools", "AI Workflow"], "Pake 与妙言开源作者，高频分享一线 AI 编程工具链实践",
           priority=89),
+    _acct("poteto", "Lauren Tan (poteto)", "developer", "xAI / Grok", ["Grok", "Prompting", "AI Engineering"], "xAI 核心工程师（前 Meta / Netflix 技术负责人），高频分享 Grok 前沿能力实测与高阶提示词",
+          rest_id="2832427459", entities=["xAI", "Grok"], priority=92),
+    _acct("NielsRogge", "Niels Rogge", "developer", "Hugging Face", ["Transformers", "Multimodal", "Open-Weight"], "Hugging Face Transformers 核心工程师，第一时间集成与拆解开源视觉/多模态大模型",
+          rest_id="133818617", entities=["Hugging Face"], priority=89),
 
     # === 5. AI 资讯与测评博主 (blogger) ===
     _acct("emollick", "Ethan Mollick", "blogger", "Wharton", ["Enterprise AI", "Agent", "Productivity"], "沃顿商学院教授，One Useful Thing 作者，新模型深度应用场景首测",
@@ -328,6 +362,8 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           priority=92),
     _acct("rowancheung", "Rowan Cheung", "blogger", "The Rundown AI", ["Breaking AI", "Product Demos"], "The Rundown AI 创始人，高频汇总全球 AI 新品发布与一手演示",
           priority=90),
+    _acct("GergelyOrosz", "Gergely Orosz", "blogger", "The Pragmatic Engineer", ["Software Engineering", "AI Coding", "Industry"], "The Pragmatic Engineer 作者，全球软件工程与 AI 编程工具链最具影响力的深度观察者",
+          rest_id="30192824", priority=92),
 
     # === 6. 投资人与行业分析师 (investor) ===
     _acct("eladgil", "Elad Gil", "investor", "Gil Capital", ["AI Market", "Funding", "Infra"], "硅谷顶级 AI 独立投资人（早期投资 Perplexity、Character、Harvey 等）",
@@ -362,6 +398,12 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
           priority=93),
     _acct("xiaohu", "小互 (xiaohu.ai)", "cn_creator", "xiaohu.ai", ["AI News", "Product Demos", "Overseas AI"], "中文区高活跃度海外 AI 新品首发播报与实测博主",
           priority=93),
+    _acct("localhost_4173", "低空飞行", "cn_creator", "独立开发者", ["AI Coding", "Benchmarks", "Agent"], "中文区高热度大模型横向实测与 AI 编程一线开发者",
+          rest_id="974517717200875529", priority=90),
+    _acct("CuiMao", "CuiMao", "cn_creator", "独立开发者", ["AI Coding", "WebGPU", "Demos"], "中文区高互动 AI 编程与全栈 3D/WebGPU 生成式实战创作者",
+          rest_id="1558317849508122629", priority=89),
+    _acct("nexttokentv", "Next Token｜词元之外", "cn_creator", "Next Token", ["Founders", "Podcast", "CN AI"], "中文 AI 创业者、研究员与投资人深度对话播客栏目",
+          rest_id="2118986277957877760", priority=87),
 ]
 
 
@@ -427,12 +469,28 @@ def seed_monitored_accounts(db: Session) -> int:
             if not acct.domain_tags and spec.get("domain_tags"):
                 acct.domain_tags = spec["domain_tags"]
                 updated = True
+            if not acct.organization and spec.get("organization"):
+                acct.organization = spec["organization"]
+                updated = True
             if acct.priority <= 75 and spec["priority"] > acct.priority:
                 acct.priority = spec["priority"]
                 acct.poll_interval_minutes = spec["poll_interval_minutes"]
+                if acct.role == "blogger" and spec.get("role") and spec["role"] != "blogger":
+                    acct.role = spec["role"]
                 if acct.display_name.lower() in (acct.handle.lower(), "tibo") and spec.get("display_name"):
                     acct.display_name = spec["display_name"]
                 updated = True
+            spec_fx = ((spec.get("connector_state_json") or {}).get("fx") or {})
+            spec_rest_id = str(spec_fx.get("rest_id") or "").strip()
+            if spec_rest_id:
+                cur_state = dict(acct.connector_state_json) if isinstance(acct.connector_state_json, dict) else {}
+                cur_fx = dict(cur_state.get("fx")) if isinstance(cur_state.get("fx"), dict) else {}
+                if not str(cur_fx.get("rest_id") or "").strip():
+                    cur_fx["rest_id"] = spec_rest_id
+                    cur_fx.setdefault("schema_ver", 2)
+                    cur_state["fx"] = cur_fx
+                    acct.connector_state_json = cur_state
+                    updated = True
             # Unlock accounts previously trapped in long 404/500 backoffs or pinned to media-only mode
             if isinstance(acct.connector_state_json, dict) and isinstance(acct.connector_state_json.get("fx"), dict):
                 fx_sub = dict(acct.connector_state_json["fx"])

@@ -22,7 +22,7 @@ ENTITY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Google", re.compile(r"\bgoogle\b", re.I)),
     ("DeepMind", re.compile(r"\bdeepmind\b", re.I)),
     ("Gemini", re.compile(r"\bgemini\b|\bgemma\b|\bveo\b", re.I)),
-    ("xAI", re.compile(r"\bxai\b|\bx\.ai\b", re.I)),
+    ("xAI", re.compile(r"\bxai\b|\bx\.ai\b|\bspacexsi\b", re.I)),
     ("Grok", re.compile(r"\bgrok\b", re.I)),
     ("Meta", re.compile(r"\bmeta\s+ai\b|\bmeta\b.*\bllama\b|\bllama[-\s]?[234]\b", re.I)),
     ("Meta Muse", MUSE_RE),
@@ -89,13 +89,15 @@ MAJOR_ENTITIES = {
 AI_RELEVANCE_RE = re.compile(
     r"(?<![a-zA-Z0-9])("
     r"ai|llm|llms|gpt|chatgpt|claude|gemini|grok|deepseek|qwen|llama|mistral|openai|anthropic|deepmind|"
-    r"xai|x\.ai|perplexity|midjourney|elevenlabs|windsurf|chatbot|chatbots|sam\s+altman|dario\s+amodei|karpathy|"
+    r"xai|x\.ai|spacexsi|river-1|antigravity|opus\s+[345](?:\.\d+)?|sonnet\s+[345](?:\.\d+)?|world\s+models?|"
+    r"perplexity|midjourney|elevenlabs|windsurf|chatbot|chatbots|sam\s+altman|dario\s+amodei|karpathy|"
     r"hugging\s?face|transformer|diffusion|multimodal|reasoning\s+model|agent|agentic|mcp|"
-    r"model\s+context\s+protocol|vllm|ollama|cursor|codex|copilot|rag|embedding|fine-?tun|"
+    r"model\s+context\s+protocol|vllm|ollama|cursor|codex|copilot|(?-i:RAG)|retrieval[- ]augmented|"
+    r"rag\s+(?:pipeline|system|agent|retrieval|vector|chunk|eval)|embedding|fine-?tun|"
     r"benchmark|token|inference|neural|machine\s+learning|foundation\s+model|open-?weight|"
     r"sora|veo|kimi|glm|doubao|minimax|langchain|langgraph|openhands|dify|openclaw|nvidia|gpu"
     r")(?![a-zA-Z0-9])|大模型|人工智能|智能体|多模态|推理模型|开源模型|算力|提示词|编程助手|"
-    r"机器学习|深度学习|神经网络|具身智能|千问|通义|智谱|豆包|文心|混元|月之暗面",
+    r"机器学习|深度学习|神经网络|具身智能|世界模型|反重力|千问|通义|智谱|豆包|文心|混元|月之暗面",
     re.I,
 )
 
@@ -104,13 +106,15 @@ AI_RELEVANCE_RE = re.compile(
 TITLE_AI_RELEVANCE_RE = re.compile(
     r"(?<![a-zA-Z0-9])("
     r"ai|llm|llms|gpt|chatgpt|claude|gemini|grok|deepseek|qwen|llama|mistral|openai|anthropic|deepmind|"
-    r"xai|x\.ai|perplexity|midjourney|elevenlabs|windsurf|chatbot|chatbots|sam\s+altman|dario\s+amodei|karpathy|"
+    r"xai|x\.ai|spacexsi|river-1|antigravity|opus\s+[345](?:\.\d+)?|sonnet\s+[345](?:\.\d+)?|world\s+models?|"
+    r"perplexity|midjourney|elevenlabs|windsurf|chatbot|chatbots|sam\s+altman|dario\s+amodei|karpathy|"
     r"hugging\s?face|transformer|diffusion|multimodal|reasoning\s+model|agentic|mcp|"
-    r"model\s+context\s+protocol|vllm|ollama|codex|copilot|rag|embedding|fine-?tun|"
+    r"model\s+context\s+protocol|vllm|ollama|codex|copilot|(?-i:RAG)|retrieval[- ]augmented|"
+    r"rag\s+(?:pipeline|system|agent|retrieval|vector|chunk|eval)|embedding|fine-?tun|"
     r"foundation\s+model|open-?weight|sora|veo|kimi|glm|doubao|minimax|langchain|langgraph|"
     r"openhands|dify|openclaw|cursor\s*(?:ai|ide|tab|agent)|ai\s+agent|coding\s+agent|nvidia|blackwell|cuda"
     r")(?![a-zA-Z0-9])|大模型|人工智能|智能体|多模态|推理模型|开源模型|算力|提示词|编程助手|"
-    r"机器学习|深度学习|神经网络|具身智能|千问|通义|智谱|豆包|文心|混元|月之暗面|英伟达",
+    r"机器学习|深度学习|神经网络|具身智能|世界模型|反重力|千问|通义|智谱|豆包|文心|混元|月之暗面|英伟达",
     re.I,
 )
 

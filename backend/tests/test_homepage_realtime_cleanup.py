@@ -851,3 +851,126 @@ async def test_bsky_400_backoff_fx_early_failure_backoff_and_unconfigured_bridge
     db_session.commit()
     due_slugs = {s.slug for s in select_due_sources(db_session)}
     assert bridge_src.slug not in due_slugs
+
+
+def test_high_heat_x_people_seeded_and_promoted_with_author_attribution(client, db_session):
+    from app.pipeline.quota import event_source_key
+
+    seed_monitored_accounts(db_session)
+    for expected_handle, expected_rest_id in (
+        ("SpaceXSI", "1661523610111193088"),
+        ("ilyasut", "1720046887"),
+        ("mustafasuleyman", "2314443930"),
+        ("drfeifei", "130745589"),
+        ("GergelyOrosz", "30192824"),
+        ("Trinkle23897", "2593208798"),
+        ("poteto", "2832427459"),
+        ("localhost_4173", "974517717200875529"),
+    ):
+        acct = db_session.scalar(select(MonitoredAccount).where(MonitoredAccount.handle == expected_handle))
+        assert acct is not None and acct.status == "active", expected_handle
+        assert acct.connector_state_json["fx"]["rest_id"] == expected_rest_id
+
+    now = utc_now()
+    stale_ev = Event(
+        slug=f"stale-old-ev-{uuid4().hex[:6]}",
+        title="Four-day-old stale discussion thread",
+        summary="Old thread outside 48h window.",
+        category="industry",
+        content_kind="discourse",
+        credibility_status="community_buzz",
+        importance_score=50.0,
+        heat_score=10.0,
+        last_activity_at=now - timedelta(hours=96),
+    )
+    db_session.add(stale_ev)
+    db_session.flush()
+
+    tibo_viral = ExpressPost(
+        platform="x",
+        external_post_id="2200000000000001101",
+        canonical_url="https://x.com/thsottiaux/status/2200000000000001101",
+        author_handle="thsottiaux",
+        author_name="Tibo (Thibault Sottiaux)",
+        author_role="researcher",
+        author_org="OpenAI",
+        is_official=False,
+        original_text="On OpenAI Codex CLI performance: we landed a new sandboxed execution path cutting agent tool latency in half.",
+        translated_text="关于 OpenAI Codex CLI 性能：我们上线了新的沙箱执行路径，将智能体工具调用延迟降低了一半。",
+        is_ai_relevant=True,
+        express_category="opinion",
+        entities_json=["OpenAI", "Codex"],
+        metrics_json={"likes": 13846, "views": 2833380, "reposts": 610},
+        repost_accounts_count=2,
+        importance_score=84.5,
+        published_at=now - timedelta(hours=3),
+        first_seen_at=now - timedelta(hours=3),
+        last_activity_at=now - timedelta(hours=3),
+    )
+    # Simulate a viral post that had been loosely backlinked (`event_id != None`, `raw_item_id == None`) to a >48h stale event
+    varun_backlinked = ExpressPost(
+        platform="x",
+        external_post_id="2200000000000001102",
+        canonical_url="https://x.com/_mohansolo/status/2200000000000001102",
+        author_handle="_mohansolo",
+        author_name="Varun Mohan",
+        author_role="founder",
+        author_org="Google DeepMind",
+        is_official=False,
+        event_id=stale_ev.id,
+        raw_item_id=None,
+        original_text="Hey folks, resetting all Gemini Antigravity coding agent quotas for developers starting right now.",
+        translated_text="大家好，从现在起我们将为开发者全面重置 Gemini Antigravity 编程智能体配额。",
+        is_ai_relevant=True,
+        express_category="opinion",
+        entities_json=["Google", "Gemini"],
+        metrics_json={"likes": 12997, "views": 820876, "reposts": 420},
+        repost_accounts_count=3,
+        importance_score=88.9,
+        published_at=now - timedelta(hours=2),
+        first_seen_at=now - timedelta(hours=2),
+        last_activity_at=now - timedelta(hours=2),
+    )
+    # Huge-likes NON-AI rant by a founder must NEVER leak onto the AI homepage
+    elon_offtopic = ExpressPost(
+        platform="x",
+        external_post_id="2200000000000001103",
+        canonical_url="https://x.com/elonmusk/status/2200000000000001103",
+        author_handle="elonmusk",
+        author_name="Elon Musk",
+        author_role="founder",
+        author_org="xAI",
+        is_official=False,
+        original_text="The New York Times is truly the worst rag that has ever stained the face of the Earth and deserves zero trust.",
+        is_ai_relevant=True,
+        express_category="opinion",
+        metrics_json={"likes": 285840, "views": 10673696},
+        repost_accounts_count=2,
+        importance_score=80.9,
+        published_at=now - timedelta(hours=1),
+        first_seen_at=now - timedelta(hours=1),
+        last_activity_at=now - timedelta(hours=1),
+    )
+    db_session.add_all([tibo_viral, varun_backlinked, elon_offtopic])
+    db_session.commit()
+
+    promoted = promote_breaking_express_posts_to_events(db_session, lookback_hours=48, limit=10)
+    assert promoted == 2
+    db_session.refresh(tibo_viral)
+    db_session.refresh(varun_backlinked)
+    db_session.refresh(elon_offtopic)
+    assert tibo_viral.raw_item_id is not None and tibo_viral.event_id is not None
+    assert varun_backlinked.raw_item_id is not None and varun_backlinked.event_id != stale_ev.id
+    assert elon_offtopic.raw_item_id is None and elon_offtopic.event_id is None
+
+    ev_tibo = db_session.get(Event, tibo_viral.event_id)
+    ev_varun = db_session.get(Event, varun_backlinked.event_id)
+    assert event_source_key(ev_tibo) != event_source_key(ev_varun)
+    assert (ev_varun.title_zh or "").startswith("Varun Mohan:")
+
+    feed = client.get("/api/events?realtime_only=true&hours=48").json()
+    by_id = {c["id"]: c for c in feed}
+    assert tibo_viral.event_id in by_id
+    assert varun_backlinked.event_id in by_id
+    assert by_id[tibo_viral.event_id]["source_names"] == ["X · Tibo (@thsottiaux)"]
+    assert by_id[varun_backlinked.event_id]["source_names"] == ["X · Varun Mohan (@_mohansolo)"]
