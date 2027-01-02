@@ -792,6 +792,40 @@ _EXPRESS_TO_EVENT_CATEGORY: dict[str, str] = {
     "opinion": "industry",
 }
 _URL_STRIP_RE = re.compile(r"https?://\S+")
+_EXPRESS_FLUFF_RE = re.compile(
+    r"^\s*(?:congrats(?:ulations)?\s+to\b|happy\s+new\s+year\b|merry\s+christmas\b|happy\s+holidays\b|"
+    r"good\s+morning\b|thank\s+you\s+to\b|shout\s*out\s+to\b)|"
+    r"\b(?:bringing\s+this\s+energy\s+into\s+20\d{2}|we['’]?re\s+hiring|join\s+our\s+team|apply\s+now\b|"
+    r"register\s+now\s+for\s+our\s+webinar)\b",
+    re.I,
+)
+_EXPRESS_NEWS_SIGNAL_CATEGORIES = frozenset({
+    "new_model",
+    "product_launch",
+    "research_eval",
+    "compute_chip",
+    "funding",
+    "safety_policy",
+})
+_EXPRESS_CONCRETE_SIGNAL_RE = re.compile(
+    r"\b(introduc(?:ing|es)|announc(?:ing|es|ed)|launch(?:ing|ed|es)|releas(?:ing|ed|es)|"
+    r"shipp(?:ing|ed)|open[- ]?sourc(?:ed|ing|e)|open[- ]?weight|now\s+available|rolling\s+out|"
+    r"available\s+(?:today|now|in\s+beta|on)|api|sdk|v\d+\.\d+|benchmark|leaderboard|ranks?\s+#?\d|"
+    r"\d+(?:\.\d+)?%|arxiv|paper|technical\s+report|raises?|raised|acquir(?:es|ed)|"
+    r"gpt-?\d|claude|gemini|grok|deepseek|qwen|llama|mistral|glm|kimi|minimax|blackwell|rubin|gb\d{3})\b|"
+    r"正式发布|正式上线|重磅发布|现已上线|正式开源|开放权重|新模型|技术报告|论文|融资|收购|排名第",
+    re.I,
+)
+
+
+def _has_concrete_express_news_signal(text: str) -> bool:
+    if _EXPRESS_CONCRETE_SIGNAL_RE.search(text):
+        return True
+    return any(
+        pattern.search(text)
+        for cat, pattern in EXPRESS_CATEGORY_RULES
+        if cat in _EXPRESS_NEWS_SIGNAL_CATEGORIES
+    )
 
 
 def _ensure_express_bridge_source(db: Session) -> Source:
@@ -833,14 +867,23 @@ def _is_promotable_express_post(post: ExpressPost) -> bool:
         return False
 
     body_no_url = _URL_STRIP_RE.sub("", text).strip()
-    min_len = 28 if (post.quoted_post_json or post.media_json) else 40
+    min_len = 38 if post.quoted_post_json else 40
     if len(body_no_url) < min_len:
+        return False
+    if _EXPRESS_FLUFF_RE.search(body_no_url):
+        return False
+
+    quoted_text = ""
+    if isinstance(post.quoted_post_json, dict):
+        quoted_text = _URL_STRIP_RE.sub("", str(post.quoted_post_json.get("text") or "")).strip()
+    signal_text = f"{body_no_url}\n{quoted_text}".strip()
+    if not is_ai_relevant(signal_text) or not _has_concrete_express_news_signal(signal_text):
         return False
 
     imp = float(post.importance_score or 0.0)
     if post.is_official and post.author_role in ("company", "founder"):
         return (
-            post.express_category in ("new_model", "product_launch", "research_eval", "compute_chip", "funding", "safety_policy")
+            post.express_category in _EXPRESS_NEWS_SIGNAL_CATEGORIES
             and imp >= 72.0
         )
     if post.author_role == "founder":

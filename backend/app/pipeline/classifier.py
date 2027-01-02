@@ -89,6 +89,7 @@ MAJOR_ENTITIES = {
 AI_RELEVANCE_RE = re.compile(
     r"(?<![a-zA-Z0-9])("
     r"ai|llm|llms|gpt|chatgpt|claude|gemini|grok|deepseek|qwen|llama|mistral|openai|anthropic|deepmind|"
+    r"xai|x\.ai|perplexity|midjourney|elevenlabs|windsurf|chatbot|chatbots|sam\s+altman|dario\s+amodei|karpathy|"
     r"hugging\s?face|transformer|diffusion|multimodal|reasoning\s+model|agent|agentic|mcp|"
     r"model\s+context\s+protocol|vllm|ollama|cursor|codex|copilot|rag|embedding|fine-?tun|"
     r"benchmark|token|inference|neural|machine\s+learning|foundation\s+model|open-?weight|"
@@ -98,11 +99,12 @@ AI_RELEVANCE_RE = re.compile(
     re.I,
 )
 
-# Stricter AI headline matcher for general non-AI feeds (V2EX, IT之家, OSChina, etc.)
+# Stricter AI headline matcher for general non-AI feeds (V2EX, IT之家, OSChina, general tech media, etc.)
 # Excludes ambiguous standalone words (token/cursor/agent/gpu) that cause off-topic forum noise.
 TITLE_AI_RELEVANCE_RE = re.compile(
     r"(?<![a-zA-Z0-9])("
     r"ai|llm|llms|gpt|chatgpt|claude|gemini|grok|deepseek|qwen|llama|mistral|openai|anthropic|deepmind|"
+    r"xai|x\.ai|perplexity|midjourney|elevenlabs|windsurf|chatbot|chatbots|sam\s+altman|dario\s+amodei|karpathy|"
     r"hugging\s?face|transformer|diffusion|multimodal|reasoning\s+model|agentic|mcp|"
     r"model\s+context\s+protocol|vllm|ollama|codex|copilot|rag|embedding|fine-?tun|"
     r"foundation\s+model|open-?weight|sora|veo|kimi|glm|doubao|minimax|langchain|langgraph|"

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import feedparser
 
 from app.config import settings
@@ -8,6 +10,24 @@ from app.crawler.github_deep import clean_release_notes, fetch_repo_deep_intel
 from app.crawler.security import safe_http_get
 from app.models import Source
 from app.pipeline.extractor import clean_html_to_excerpt
+
+_PRERELEASE_TAG_RE = re.compile(
+    r"(?:^|[.\-_/ ])(?:nightly|canary|dev|snapshot|preview|alpha|beta|rc)(?:[.\-_]?\d+|\b)",
+    re.I,
+)
+_ROLLING_BUILD_TAG_RE = re.compile(r"^b\d{4,}$", re.I)
+
+
+def is_prerelease_tag(tag: str, *, is_prerelease: bool = False) -> bool:
+    """Return True for nightly/canary/preview/alpha/beta/rc tags or explicit GitHub prereleases."""
+    if is_prerelease:
+        return True
+    return bool(_PRERELEASE_TAG_RE.search((tag or "").strip()))
+
+
+def is_rolling_ci_build_tag(tag: str) -> bool:
+    """Return True for continuous per-commit build tags such as llama.cpp `b13895`."""
+    return bool(_ROLLING_BUILD_TAG_RE.fullmatch((tag or "").strip()))
 
 
 def _compose_release_excerpt(repo: str, tag: str, raw_body: str, repo_intel: dict) -> tuple[str, list[str]]:
@@ -30,7 +50,13 @@ def _compose_release_excerpt(repo: str, tag: str, raw_body: str, repo_intel: dic
     return excerpt[:560], highlights
 
 
-async def _fetch_github_releases_atom(repo: str, max_items: int, repo_intel: dict) -> CrawlResult:
+async def _fetch_github_releases_atom(
+    repo: str,
+    max_items: int,
+    repo_intel: dict,
+    *,
+    include_prereleases: bool = False,
+) -> CrawlResult:
     atom_url = f"https://github.com/{repo}/releases.atom"
     try:
         async with build_http_client({"Accept": "application/atom+xml, application/xml"}) as client:
@@ -42,12 +68,20 @@ async def _fetch_github_releases_atom(repo: str, max_items: int, repo_intel: dic
 
     parsed = feedparser.parse(resp.text)
     entries: list[CrawledEntry] = []
-    for raw in parsed.entries[:max_items]:
+    seen_rolling_build = False
+    scan_limit = max_items if include_prereleases else min(30, max(max_items * 3, 15))
+    for raw in parsed.entries[:scan_limit]:
         rel_name = (raw.get("title") or "").strip()
         link = (raw.get("link") or "").strip()
         if not rel_name or not link:
             continue
         tag = link.rstrip("/").split("/")[-1]
+        if not include_prereleases and is_prerelease_tag(tag):
+            continue
+        if is_rolling_ci_build_tag(tag):
+            if seen_rolling_build:
+                continue
+            seen_rolling_build = True
         title = f"{repo} {rel_name}" if repo.lower() not in rel_name.lower() else rel_name
         raw_summary = raw.get("summary") or ""
         if not raw_summary and raw.get("content"):
@@ -80,6 +114,8 @@ async def _fetch_github_releases_atom(repo: str, max_items: int, repo_intel: dic
                 },
             )
         )
+        if len(entries) >= max_items:
+            break
     return CrawlResult(status="ok", entries=entries)
 
 
@@ -96,13 +132,15 @@ async def fetch_github_releases(source: Source) -> CrawlResult:
     cfg = source.config_json or {}
     repo = cfg.get("repo", "")
     max_items = int(cfg.get("max_items", 8))
+    include_prereleases = bool(cfg.get("include_prereleases", False))
+    per_page = max_items if include_prereleases else min(30, max(max_items * 3, 15))
 
     # Fetch cached README + repo metadata once per repo (zero GitHub REST API quota)
     repo_intel = await fetch_repo_deep_intel(repo) if repo else {}
 
     try:
         async with build_http_client(headers) as client:
-            resp = await safe_http_get(client, source.url, params={"per_page": max_items})
+            resp = await safe_http_get(client, source.url, params={"per_page": per_page})
     except Exception as exc:
         return CrawlResult(status="error", error=f"GitHub HTTP error: {format_crawler_error(exc)}")
 
@@ -111,7 +149,12 @@ async def fetch_github_releases(source: Source) -> CrawlResult:
 
     if resp.status_code == 403 and resp.headers.get("x-ratelimit-remaining") == "0":
         if repo:
-            return await _fetch_github_releases_atom(repo, max_items, repo_intel)
+            return await _fetch_github_releases_atom(
+                repo,
+                max_items,
+                repo_intel,
+                include_prereleases=include_prereleases,
+            )
         return CrawlResult(
             status="error",
             error="GitHub API rate limit reached (configure free GITHUB_TOKEN in .env for 5000 req/hr)",
@@ -125,7 +168,8 @@ async def fetch_github_releases(source: Source) -> CrawlResult:
         return CrawlResult(status="error", error="Unexpected GitHub releases payload")
 
     entries: list[CrawledEntry] = []
-    for rel in data[:max_items]:
+    seen_rolling_build = False
+    for rel in data[:per_page]:
         if rel.get("draft"):
             continue
         html_url = rel.get("html_url")
@@ -133,6 +177,13 @@ async def fetch_github_releases(source: Source) -> CrawlResult:
         rel_name = (rel.get("name") or tag_name).strip()
         if not html_url or not rel_name:
             continue
+        is_pre = bool(rel.get("prerelease", False))
+        if not include_prereleases and is_prerelease_tag(tag_name, is_prerelease=is_pre):
+            continue
+        if is_rolling_ci_build_tag(tag_name):
+            if seen_rolling_build:
+                continue
+            seen_rolling_build = True
 
         prefix = repo or source.name.replace("GitHub · ", "")
         title = f"{prefix} {rel_name}"
@@ -158,7 +209,7 @@ async def fetch_github_releases(source: Source) -> CrawlResult:
                 raw_metrics={
                     "repo": repo,
                     "tag": tag_name,
-                    "prerelease": bool(rel.get("prerelease", False)),
+                    "prerelease": is_pre,
                     "stars": repo_intel.get("stars", 0),
                     "forks": repo_intel.get("forks", 0),
                     "language": repo_intel.get("language", ""),
@@ -167,6 +218,8 @@ async def fetch_github_releases(source: Source) -> CrawlResult:
                 },
             )
         )
+        if len(entries) >= max_items:
+            break
 
     return CrawlResult(
         status="ok",

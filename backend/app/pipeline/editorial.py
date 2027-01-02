@@ -6,14 +6,99 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
-from sqlalchemy import String, cast, or_, select
+from sqlalchemy import String, cast, inspect as sa_inspect, or_, select
 from sqlalchemy.orm import Session, defer, selectinload
 
+from app.crawler.github import is_prerelease_tag
 from app.database import ensure_utc
 from app.models import Event, EventItem, RawItem
 from app.pipeline.quota import QuotaPolicy, apply_quota, event_platform_key
+
+_REPO_TITLE_PREFIX_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s+")
+
+
+def _unloaded_event_attrs(obj: Any) -> set[str] | frozenset[str]:
+    try:
+        return sa_inspect(obj).unloaded
+    except Exception:
+        return frozenset()
+
+
+def event_repo_key(ev: Event) -> str:
+    """Return canonical lowercase repo slug when an Event is a GitHub release/build update."""
+    unloaded = _unloaded_event_attrs(ev)
+    brief = (
+        ev.deep_brief_json
+        if "deep_brief_json" not in unloaded and isinstance(ev.deep_brief_json, dict)
+        else {}
+    )
+    repo_intel = brief.get("repo_intel") if isinstance(brief.get("repo_intel"), dict) else {}
+    if repo_intel.get("repo"):
+        return str(repo_intel["repo"]).strip().lower()
+    if "item_links" not in unloaded:
+        for lk in ev.item_links or ():
+            ri = lk.raw_item
+            if ri is not None and isinstance(ri.raw_metrics_json, dict) and ri.raw_metrics_json.get("repo"):
+                return str(ri.raw_metrics_json["repo"]).strip().lower()
+    if ev.primary_url and "github.com/" in ev.primary_url.lower() and "/releases/" in ev.primary_url.lower():
+        parts = ev.primary_url.split("github.com/", 1)[1].split("/")
+        if len(parts) >= 2:
+            return f"{parts[0]}/{parts[1]}".lower()
+    m = _REPO_TITLE_PREFIX_RE.match(ev.title or "")
+    if m:
+        return m.group(1).lower()
+    return ""
+
+
+def is_prerelease_repo_event(ev: Event) -> bool:
+    """Return True when an Event is backed only by a pre-release/nightly/preview GitHub release."""
+    if not event_repo_key(ev):
+        return False
+    unloaded = _unloaded_event_attrs(ev)
+    tag_candidates: list[str] = []
+    marked_prerelease = False
+    if "item_links" not in unloaded and ev.item_links:
+        for lk in ev.item_links:
+            ri = lk.raw_item
+            if ri is None:
+                continue
+            if ri.source is not None and ri.source.source_type != "github_release":
+                return False
+            metrics = ri.raw_metrics_json if isinstance(ri.raw_metrics_json, dict) else {}
+            if metrics.get("prerelease") is True:
+                marked_prerelease = True
+            if metrics.get("tag"):
+                tag_candidates.append(str(metrics["tag"]))
+    if marked_prerelease:
+        return True
+    url = (ev.primary_url or "").strip()
+    if "/releases/tag/" in url:
+        tag_candidates.append(url.split("/releases/tag/", 1)[1].split("?", 1)[0].split("#", 1)[0])
+    m = _REPO_TITLE_PREFIX_RE.match(ev.title or "")
+    if m:
+        rest = (ev.title or "")[m.end():].strip()
+        if rest.lower().startswith("release "):
+            rest = rest[8:].strip()
+        first_tok = rest.split()[0] if rest else ""
+        if first_tok:
+            tag_candidates.append(first_tok)
+    return any(is_prerelease_tag(t) for t in tag_candidates if t)
+
+
+def collapse_same_repo_releases(events: list[Event]) -> list[Event]:
+    """Keep at most 1 highest-ranked/latest release per GitHub repository so build spam never floods feeds."""
+    seen_repos: set[str] = set()
+    out: list[Event] = []
+    for ev in events:
+        rk = event_repo_key(ev)
+        if rk:
+            if rk in seen_repos:
+                continue
+            seen_repos.add(rk)
+        out.append(ev)
+    return out
 
 
 class Progress(NamedTuple):
@@ -146,6 +231,8 @@ def select_highlights(
             continue
         if _PROMO.search(event.title) or _PROMO.search(event.title_zh or ""):
             continue
+        if is_prerelease_repo_event(event):
+            continue
         reports = [
             link.raw_item for link in event.item_links
             if link.raw_item.content_kind == "news" and start <= ensure_utc(link.raw_item.published_at) < end
@@ -161,13 +248,18 @@ def select_highlights(
             candidates.append((score, event, lead))
 
     deduped: list[tuple[Event, RawItem]] = []
-    seen_titles, seen_hashes = set(), set()
+    seen_titles, seen_hashes, seen_repos = set(), set(), set()
     for _, event, lead in sorted(candidates, key=lambda candidate: -candidate[0]):
         titles = {_key(t) for t in (event.title, event.title_zh, lead.title) if t}
+        repo_key = event_repo_key(event)
         if seen_titles & titles or (lead.content_hash and lead.content_hash in seen_hashes):
+            continue
+        if repo_key and repo_key in seen_repos:
             continue
         seen_titles.update(titles)
         seen_hashes.add(lead.content_hash)
+        if repo_key:
+            seen_repos.add(repo_key)
         deduped.append((event, lead))
 
     policy = QuotaPolicy(

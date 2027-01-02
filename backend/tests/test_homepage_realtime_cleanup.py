@@ -10,10 +10,10 @@ from sqlalchemy import select
 
 from app import scheduler
 from app.config import settings
-from app.crawler import cn_community, github_trending
+from app.crawler import cn_community, express_collector as ec, github, github_trending
 from app.crawler.base import CrawledEntry, CrawlResult
 from app.crawler.express_collector import sync_raw_items_into_express
-from app.crawler.manager import _ingest_crawl_result
+from app.crawler.manager import _ingest_crawl_result, select_due_sources
 from app.database import utc_now
 from app.models import Event, EventItem, ExpressPost, MonitoredAccount, RawItem, Source
 from app.pipeline.clustering import effective_heat_score, refresh_recent_event_heat_scores
@@ -499,3 +499,355 @@ def test_stream_collect_updates_only_counts_fresh_news(db_session):
     db_session.commit()
     upd = collect_updates(db_session, since)
     assert upd is not None and upd["new_items"] == 1
+
+
+@pytest.mark.asyncio
+async def test_github_releases_filters_prereleases_collapses_all_views_and_decays_entity_heat(
+    client, db_session, monkeypatch
+):
+    async def _fake_repo_intel(_repo):
+        return {"stars": 65000, "forks": 9000, "language": "C++", "about": "LLM inference in C/C++"}
+
+    payload = [
+        {
+            "id": 1,
+            "html_url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.36.0-nightly.20270101",
+            "tag_name": "v0.36.0-nightly.20270101",
+            "name": "Release v0.36.0-nightly.20270101",
+            "prerelease": False,
+            "draft": False,
+            "body": "Automated nightly build",
+            "published_at": "2027-01-01T12:00:00Z",
+        },
+        {
+            "id": 2,
+            "html_url": "https://github.com/QwenLM/qwen-code/releases/tag/cli-rs-v0.1.0-preview.12",
+            "tag_name": "cli-rs-v0.1.0-preview.12",
+            "name": "cli-rs-v0.1.0-preview.12",
+            "prerelease": True,
+            "draft": False,
+            "body": "Preview CLI build",
+            "published_at": "2027-01-01T11:00:00Z",
+        },
+        {
+            "id": 3,
+            "html_url": "https://github.com/QwenLM/qwen-code/releases/tag/b13895",
+            "tag_name": "b13895",
+            "name": "b13895",
+            "prerelease": False,
+            "draft": False,
+            "body": "- Added GGUF KV cache quantization optimization",
+            "published_at": "2027-01-01T10:00:00Z",
+        },
+        {
+            "id": 4,
+            "html_url": "https://github.com/QwenLM/qwen-code/releases/tag/b13894",
+            "tag_name": "b13894",
+            "name": "b13894",
+            "prerelease": False,
+            "draft": False,
+            "body": "- Older rolling CI build",
+            "published_at": "2027-01-01T09:00:00Z",
+        },
+        {
+            "id": 5,
+            "html_url": "https://github.com/QwenLM/qwen-code/releases/tag/v0.35.0",
+            "tag_name": "v0.35.0",
+            "name": "v0.35.0 Stable",
+            "prerelease": False,
+            "draft": False,
+            "body": "- Major stable release with MCP tool streaming",
+            "published_at": "2027-01-01T08:00:00Z",
+        },
+    ]
+
+    async def _fake_gh_get(_client, _url, **_kw):
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(github, "fetch_repo_deep_intel", _fake_repo_intel)
+    monkeypatch.setattr(github, "safe_http_get", _fake_gh_get)
+    gh_src = db_session.scalar(select(Source).where(Source.slug == "gh-llama-cpp"))
+    res = await github.fetch_github_releases(gh_src)
+    assert res.status == "ok"
+    assert [e.raw_metrics["tag"] for e in res.entries] == ["b13895", "v0.35.0"]
+
+    # Pre-existing DB rows: multiple llama.cpp builds + nightly/preview must collapse/filter in ALL homepage tabs
+    b_latest = _make_sourced_event(
+        db_session,
+        gh_src,
+        title="ggml-org/llama.cpp b13895",
+        credibility="code_verified",
+        importance=65.0,
+        age_hours=1.0,
+        entities=["llama.cpp"],
+        raw_metrics={"repo": "ggml-org/llama.cpp", "tag": "b13895"},
+    )
+    b_older = _make_sourced_event(
+        db_session,
+        gh_src,
+        title="ggml-org/llama.cpp b13894",
+        credibility="code_verified",
+        importance=64.0,
+        age_hours=2.0,
+        entities=["llama.cpp"],
+        raw_metrics={"repo": "ggml-org/llama.cpp", "tag": "b13894"},
+    )
+    ev_nightly = _make_sourced_event(
+        db_session,
+        gh_src,
+        title="QwenLM/qwen-code Release v0.36.0-nightly.20270101",
+        credibility="code_verified",
+        importance=75.0,
+        age_hours=0.5,
+        entities=["Qwen"],
+        raw_metrics={"repo": "QwenLM/qwen-code", "tag": "v0.36.0-nightly.20270101"},
+    )
+    ev_old_entity = _make_sourced_event(
+        db_session,
+        gh_src,
+        title="ggml-org/llama.cpp v1.0.0 major release",
+        credibility="code_verified",
+        importance=70.0,
+        heat=95.0,
+        age_hours=120.0,
+        entities=["llama.cpp"],
+        raw_metrics={"repo": "ggml-org/llama.cpp", "tag": "v1.0.0"},
+    )
+    db_session.commit()
+
+    for query_path in (
+        "/api/events?realtime_only=true&sort=recent&hours=48",
+        "/api/events?realtime_only=true&sort=heat&hours=48&credibility=official_confirmed,code_verified",
+        "/api/events?realtime_only=true&featured=true&hours=48",
+    ):
+        ids = [c["id"] for c in client.get(query_path).json()]
+        assert b_latest.id in ids, query_path
+        assert b_older.id not in ids, query_path
+        assert ev_nightly.id not in ids, query_path
+
+    # Entity profile endpoint returns live time-decayed heat_score rather than stale frozen 95.0
+    ent_profile = client.get("/api/events/entities/llama.cpp?days=30").json()
+    old_card = next(e for e in ent_profile["events"] if e["id"] == ev_old_entity.id)
+    assert old_card["heat_score"] < 15.0
+
+
+def test_express_promotion_rejects_fluff_and_media_filters_offtopic(client, db_session):
+    seed_monitored_accounts(db_session)
+    nv_acct = db_session.scalar(select(MonitoredAccount).where(MonitoredAccount.handle == "NVIDIAAI"))
+    xai_acct = db_session.scalar(select(MonitoredAccount).where(MonitoredAccount.handle == "xai"))
+    now = utc_now()
+
+    fluff_new_year = ExpressPost(
+        platform="x",
+        external_post_id="2200000000000000901",
+        canonical_url="https://x.com/NVIDIAAI/status/2200000000000000901",
+        primary_account_id=nv_acct.id if nv_acct else None,
+        author_handle="NVIDIAAI",
+        author_name="NVIDIA AI",
+        author_role="company",
+        author_org="NVIDIA",
+        is_official=True,
+        original_text="Bringing this energy into 2027. 🔥",
+        translated_text="将这种能量带入 2027 年。🔥",
+        is_ai_relevant=True,
+        express_category="product_launch",
+        media_json=[{"type": "video", "url": "https://pbs.twimg.com/ext_tw_video/1.mp4"}],
+        importance_score=76.6,
+        published_at=now - timedelta(minutes=25),
+        first_seen_at=now - timedelta(minutes=24),
+        last_activity_at=now - timedelta(minutes=24),
+    )
+    fluff_congrats = ExpressPost(
+        platform="x",
+        external_post_id="2200000000000000902",
+        canonical_url="https://x.com/NVIDIAAI/status/2200000000000000902",
+        primary_account_id=nv_acct.id if nv_acct else None,
+        author_handle="NVIDIAAI",
+        author_name="NVIDIA AI",
+        author_role="company",
+        author_org="NVIDIA",
+        is_official=True,
+        original_text="Congrats to @River_AI_inc on River-1-Base, pretrained from scratch on NVIDIA GB300 GPUs!",
+        is_ai_relevant=True,
+        express_category="product_launch",
+        importance_score=76.6,
+        published_at=now - timedelta(minutes=20),
+        first_seen_at=now - timedelta(minutes=20),
+        last_activity_at=now - timedelta(minutes=20),
+    )
+    grok_launch = ExpressPost(
+        platform="x",
+        external_post_id="2200000000000000903",
+        canonical_url="https://x.com/xai/status/2200000000000000903",
+        primary_account_id=xai_acct.id if xai_acct else None,
+        author_handle="xai",
+        author_name="xAI",
+        author_role="company",
+        author_org="xAI",
+        is_official=True,
+        original_text="Introducing Grok 5, now available in beta",
+        is_ai_relevant=True,
+        express_category="product_launch",
+        media_json=[{"type": "image", "url": "https://pbs.twimg.com/media/grok5.jpg"}],
+        importance_score=88.0,
+        published_at=now - timedelta(minutes=15),
+        first_seen_at=now - timedelta(minutes=15),
+        last_activity_at=now - timedelta(minutes=15),
+    )
+    db_session.add_all([fluff_new_year, fluff_congrats, grok_launch])
+    db_session.commit()
+
+    promoted = promote_breaking_express_posts_to_events(db_session, lookback_hours=48, limit=10)
+    assert promoted == 1
+    db_session.refresh(fluff_new_year)
+    db_session.refresh(fluff_congrats)
+    db_session.refresh(grok_launch)
+    assert fluff_new_year.event_id is None
+    assert fluff_congrats.event_id is None
+    assert grok_launch.event_id is not None
+
+    # General tech media sources enforce title_ai_filter_only on realtime homepage feed
+    tc_src = db_session.scalar(select(Source).where(Source.slug == "techcrunch-ai"))
+    verge_src = db_session.scalar(select(Source).where(Source.slug == "the-verge-ai"))
+    assert tc_src.config_json.get("title_ai_filter_only") is True
+    assert verge_src.config_json.get("title_ai_filter_only") is True
+
+    ev_offtopic = _make_sourced_event(
+        db_session,
+        tc_src,
+        title="How to take back control of your feeds if you insist on using social media",
+    )
+    ev_on_topic = _make_sourced_event(
+        db_session,
+        verge_src,
+        title="Anthropic says it inadvertently sent chat data to third parties",
+    )
+    db_session.commit()
+
+    rt_ids = {c["id"] for c in client.get("/api/events?realtime_only=true&hours=48").json()}
+    assert ev_on_topic.id in rt_ids
+    assert ev_offtopic.id not in rt_ids
+
+
+@pytest.mark.asyncio
+async def test_bsky_400_backoff_fx_early_failure_backoff_and_unconfigured_bridge_skip(db_session, monkeypatch):
+    ec.reset_express_poll_state()
+
+    # 1. Deprecated Bluesky handles are cleaned by seed_monitored_accounts
+    ylecun = db_session.scalar(select(MonitoredAccount).where(MonitoredAccount.handle == "ylecun"))
+    if ylecun is None:
+        seed_monitored_accounts(db_session)
+        ylecun = db_session.scalar(select(MonitoredAccount).where(MonitoredAccount.handle == "ylecun"))
+    ylecun.bsky_actor = "ylecun.bsky.social"
+    db_session.commit()
+    seed_monitored_accounts(db_session)
+    db_session.refresh(ylecun)
+    assert ylecun.bsky_actor == ""
+
+    # 2. Any 400/404 Bluesky actor backs off for >= 6h instead of hammering every 10m
+    bad_bsky = MonitoredAccount(
+        handle="badbsky",
+        display_name="Bad Bsky",
+        role="researcher",
+        x_handle="",
+        bsky_actor="nonexistent.bsky.social",
+        priority=90,
+        status="active",
+    )
+    db_session.add(bad_bsky)
+    db_session.commit()
+
+    bsky_calls: list[str] = []
+
+    async def _fake_bsky_get(_client, url, **_kw):
+        bsky_calls.append(url)
+        return httpx.Response(400, json={"error": "InvalidRequest", "message": "Actor not found"})
+
+    monkeypatch.setattr(ec, "safe_http_get", _fake_bsky_get)
+    s1 = await ec.fetch_bsky_monitored_accounts(db_session, [bad_bsky])
+    assert s1["accounts_polled"] == 1 and len(bsky_calls) == 1
+    assert bad_bsky.connector_state_json["bsky"]["fail_streak"] == 1
+    bsky_calls.clear()
+    s2 = await ec.fetch_bsky_monitored_accounts(db_session, [bad_bsky])
+    assert s2["accounts_polled"] == 0 and bsky_calls == []
+
+    # 3. FxTwitter: early-cycle 500 account (polled BEFORE first 200 OK) gets backed off once cycle has a success,
+    #    and media-rescued account skips middle ?with_replies=1 on next poll within 30m while still probing /statuses
+    monkeypatch.setattr(settings, "x_fxtwitter_enabled", True)
+    monkeypatch.setattr(settings, "x_fxtwitter_force", True)
+    monkeypatch.setattr(settings, "x_fxtwitter_request_interval_seconds", 0.0)
+
+    early_broken = MonitoredAccount(
+        handle="EarlyBroken500",
+        display_name="Early Broken",
+        role="company",
+        x_handle="EarlyBroken500",
+        priority=100,
+        status="active",
+        connector_state_json={"fx": {"rest_id": "999001", "schema_ver": 2}},
+    )
+    media_rescued = MonitoredAccount(
+        handle="MediaRescuedAcct",
+        display_name="Media Rescued",
+        role="company",
+        x_handle="MediaRescuedAcct",
+        priority=95,
+        status="active",
+        connector_state_json={"fx": {"rest_id": "999002", "schema_ver": 2}},
+    )
+    db_session.add_all([early_broken, media_rescued])
+    db_session.commit()
+
+    fx_calls: list[str] = []
+
+    async def _fake_fx_get(_client, url, **_kw):
+        fx_calls.append(url)
+        if "id:999002/media" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "results": [
+                        {
+                            "id": "2137000000000009999",
+                            "text": "Official GPU inference benchmark announcement.",
+                            "created_timestamp": int(utc_now().timestamp()),
+                            "author": {"id": "999002", "screen_name": "MediaRescuedAcct", "name": "Media Rescued"},
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(500, json={"code": 500})
+
+    monkeypatch.setattr(ec, "safe_http_get", _fake_fx_get)
+    fx_res1 = await ec.fetch_x_fxtwitter_accounts(db_session, [early_broken, media_rescued])
+    assert fx_res1 == {"accounts_polled": 2, "new_posts": 1, "failed": 1}
+    db_session.refresh(early_broken)
+    db_session.refresh(media_rescued)
+    assert early_broken.connector_state_json["fx"].get("backoff_until") is not None
+    assert media_rescued.connector_state_json["fx"].get("preferred_mode") is None
+    assert media_rescued.connector_state_json["fx"].get("media_rescued_at") is not None
+
+    # Advance media_rescued past its 4m poll interval (<30m): early_broken stays backed off,
+    # and media_rescued probes /statuses then jumps straight to /media without wasting ?with_replies=1
+    past_5m = utc_now() - timedelta(minutes=5)
+    media_rescued.last_fetched_at = past_5m
+    ec._fx_last_polled_at[media_rescued.id] = past_5m
+    db_session.commit()
+    fx_calls.clear()
+
+    fx_res2 = await ec.fetch_x_fxtwitter_accounts(db_session, [early_broken, media_rescued])
+    assert fx_res2 == {"accounts_polled": 1, "new_posts": 0, "failed": 0}
+    assert not any("id:999001" in u for u in fx_calls)
+    assert any("id:999002/statuses?count=" in u for u in fx_calls)
+    assert any("id:999002/media" in u for u in fx_calls)
+    assert not any("with_replies=1" in u for u in fx_calls)
+
+    # 4. Unconfigured rsshub_bridge sources are skipped by select_due_sources even if enabled=True in legacy DBs
+    monkeypatch.setattr(settings, "rsshub_base_url", "")
+    bridge_src = db_session.scalar(select(Source).where(Source.source_type == "rsshub_bridge").limit(1))
+    bridge_src.enabled = True
+    bridge_src.last_fetched_at = None
+    db_session.commit()
+    due_slugs = {s.slug for s in select_due_sources(db_session)}
+    assert bridge_src.slug not in due_slugs

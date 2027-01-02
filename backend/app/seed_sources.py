@@ -867,7 +867,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "en",
         "priority": 82,
         "poll_interval_minutes": 20,
-        "config_json": {"max_items": 12},
+        "config_json": {"ai_filter_only": True, "title_ai_filter_only": True, "max_items": 12},
     },
     {
         "slug": "the-verge-ai",
@@ -882,7 +882,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "en",
         "priority": 80,
         "poll_interval_minutes": 20,
-        "config_json": {"max_items": 12},
+        "config_json": {"ai_filter_only": True, "title_ai_filter_only": True, "max_items": 12},
     },
     {
         "slug": "wired-ai",
@@ -897,7 +897,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "en",
         "priority": 78,
         "poll_interval_minutes": 30,
-        "config_json": {"max_items": 10},
+        "config_json": {"ai_filter_only": True, "title_ai_filter_only": True, "max_items": 10},
     },
     {
         "slug": "ars-technica-ai",
@@ -927,7 +927,7 @@ INITIAL_SOURCES: list[dict] = [
         "language": "en",
         "priority": 78,
         "poll_interval_minutes": 60,
-        "config_json": {"max_items": 10},
+        "config_json": {"ai_filter_only": True, "max_items": 10},
     },
     {
         "slug": "ithome-ai",
@@ -1695,12 +1695,13 @@ def seed_initial_sources(db: Session) -> int:
                 existing.content_kind = spec["content_kind"]
                 changed = True
             spec_cfg = spec.get("config_json") or {}
-            if spec_cfg.get("title_ai_filter_only"):
-                cur_cfg = dict(existing.config_json or {})
-                if not cur_cfg.get("title_ai_filter_only"):
-                    cur_cfg["title_ai_filter_only"] = True
-                    existing.config_json = cur_cfg
-                    changed = True
+            for flag_key in ("title_ai_filter_only", "ai_filter_only"):
+                if spec_cfg.get(flag_key):
+                    cur_cfg = dict(existing.config_json or {})
+                    if not cur_cfg.get(flag_key):
+                        cur_cfg[flag_key] = True
+                        existing.config_json = cur_cfg
+                        changed = True
             if spec["slug"] == "github-trending-ai":
                 if existing.credibility_tier != spec["credibility_tier"]:
                     existing.credibility_tier = spec["credibility_tier"]

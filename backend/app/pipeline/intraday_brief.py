@@ -14,55 +14,16 @@ from app.database import ensure_utc, utc_now
 from app.models import DailyBriefSnapshot, DailyEdition, Event, EventItem, ExpressPost, RawItem
 from app.pipeline.deep_reader import clean_summary_text, extract_hard_signals, is_low_quality_summary
 from app.pipeline.digest import CATEGORY_LABELS, CREDIBILITY_LABELS
-from app.pipeline.editorial import selection_reason
+from app.pipeline.editorial import (
+    _unloaded_event_attrs as _unloaded_attrs,
+    collapse_same_repo_releases,
+    event_repo_key as _event_repo_key,
+    is_prerelease_repo_event,
+    selection_reason,
+)
 from app.pipeline.history_context import build_prior_context_map
 from app.pipeline.profiles import build_event_profile_view, get_profile, list_profiles, rank_events_for_profile
 from app.pipeline.quota import balance_events, load_editorial_quota
-
-_REPO_TITLE_PREFIX_RE = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s+")
-
-
-def _unloaded_attrs(obj: Any) -> set[str] | frozenset[str]:
-    try:
-        return sa_inspect(obj).unloaded
-    except Exception:
-        return frozenset()
-
-
-def _event_repo_key(ev: Event) -> str:
-    """Return canonical lowercase repo slug when an Event is a GitHub release/build update."""
-    unloaded = _unloaded_attrs(ev)
-    brief = (
-        ev.deep_brief_json
-        if "deep_brief_json" not in unloaded and isinstance(ev.deep_brief_json, dict)
-        else {}
-    )
-    repo_intel = brief.get("repo_intel") if isinstance(brief.get("repo_intel"), dict) else {}
-    if repo_intel.get("repo"):
-        return str(repo_intel["repo"]).strip().lower()
-    if ev.primary_url and "github.com/" in ev.primary_url.lower() and "/releases/" in ev.primary_url.lower():
-        parts = ev.primary_url.split("github.com/", 1)[1].split("/")
-        if len(parts) >= 2:
-            return f"{parts[0]}/{parts[1]}".lower()
-    m = _REPO_TITLE_PREFIX_RE.match(ev.title or "")
-    if m:
-        return m.group(1).lower()
-    return ""
-
-
-def collapse_same_repo_releases(events: list[Event]) -> list[Event]:
-    """Keep at most 1 highest-ranked/latest release per GitHub repository so build spam never floods briefs."""
-    seen_repos: set[str] = set()
-    out: list[Event] = []
-    for ev in events:
-        rk = _event_repo_key(ev)
-        if rk:
-            if rk in seen_repos:
-                continue
-            seen_repos.add(rk)
-        out.append(ev)
-    return out
-
 
 def event_has_substantive_summary(ev: Event) -> bool:
     unloaded = _unloaded_attrs(ev)

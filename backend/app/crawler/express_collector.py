@@ -48,6 +48,8 @@ def get_express_write_lock() -> asyncio.Lock:
 _CONNECTOR_HEALTH_KEY = "connector_health:express"
 _last_heavy_x_cycle: datetime | None = None
 _bsky_last_polled_at: dict[str, datetime] = {}
+_bsky_fail_streak: dict[str, int] = {}
+_bsky_backoff_until: dict[str, datetime] = {}
 _rsshub_last_polled_at: dict[str, datetime] = {}
 _fx_last_polled_at: dict[str, datetime] = {}
 _fx_fail_streak: dict[str, int] = {}
@@ -73,6 +75,7 @@ _FX_MAX_POST_AGE_DAYS = 7
 _FX_REPLY_LEAD_RE = re.compile(r"^\s*@\w{1,30}\b")
 _FX_STALE_MINUTES = 8
 _FX_PREFERRED_MODE_TTL_HOURS = 6
+_FX_MEDIA_RESCUE_SKIP_REPLIES_MINUTES = 30
 
 
 def _fx_pacing_delay() -> float:
@@ -153,6 +156,14 @@ def _get_acct_fx_backoff(acct: MonitoredAccount, fx_key: str) -> tuple[int, date
     return int(sub.get("fail_streak") or 0), _parse_iso_dt(sub.get("backoff_until"))
 
 
+def _get_acct_bsky_backoff(acct: MonitoredAccount, bsky_key: str) -> tuple[int, datetime | None]:
+    if bsky_key in _bsky_backoff_until or bsky_key in _bsky_fail_streak:
+        return int(_bsky_fail_streak.get(bsky_key, 0)), _bsky_backoff_until.get(bsky_key)
+    cstate = acct.connector_state_json if isinstance(acct.connector_state_json, dict) else {}
+    sub = cstate.get("bsky") if isinstance(cstate.get("bsky"), dict) else {}
+    return int(sub.get("fail_streak") or 0), _parse_iso_dt(sub.get("backoff_until"))
+
+
 def _load_express_health_store(db: Session | None) -> dict[str, Any]:
     if db is None:
         return {}
@@ -184,6 +195,8 @@ def reset_express_poll_state() -> None:
     global _last_heavy_x_cycle
     _last_heavy_x_cycle = None
     _bsky_last_polled_at.clear()
+    _bsky_fail_streak.clear()
+    _bsky_backoff_until.clear()
     _rsshub_last_polled_at.clear()
     _fx_last_polled_at.clear()
     _fx_fail_streak.clear()
@@ -438,7 +451,16 @@ async def fetch_bsky_monitored_accounts(
     max_concurrency: int = 5,
 ) -> dict[str, int]:
     """Zero-API-key live account polling via Bluesky public AppView, capturing original posts, reposts & quotes."""
-    bsky_accounts = [a for a in accounts if a.bsky_actor and a.status == "active"]
+    now_pre = utc_now()
+    bsky_accounts: list[MonitoredAccount] = []
+    for a in accounts:
+        if not a.bsky_actor or a.status != "active":
+            continue
+        bsky_key = a.id or a.bsky_actor.lower()
+        _, bsky_until = _get_acct_bsky_backoff(a, bsky_key)
+        if bsky_until is not None and now_pre < bsky_until:
+            continue
+        bsky_accounts.append(a)
     if not bsky_accounts:
         return {"accounts_polled": 0, "new_posts": 0, "propagations": 0}
 
@@ -473,8 +495,31 @@ async def fetch_bsky_monitored_accounts(
     for acct, feed_rows, err in results:
         bsky_key = acct.id or acct.bsky_actor.lower()
         _bsky_last_polled_at[bsky_key] = now
-        _set_acct_connector_state(acct, "bsky", {"last_polled_at": now})
         acct.last_fetched_at = now
+        if err in ("HTTP 400", "HTTP 404"):
+            prev_streak, _ = _get_acct_bsky_backoff(acct, bsky_key)
+            streak = prev_streak + 1
+            until = now + timedelta(hours=min(6 * (2 ** (streak - 1)), 24))
+            _bsky_fail_streak[bsky_key] = streak
+            _bsky_backoff_until[bsky_key] = until
+            _set_acct_connector_state(
+                acct,
+                "bsky",
+                {
+                    "last_polled_at": now,
+                    "fail_streak": streak,
+                    "backoff_until": until,
+                    "last_error": err,
+                },
+            )
+            continue
+        _bsky_fail_streak.pop(bsky_key, None)
+        _bsky_backoff_until.pop(bsky_key, None)
+        _set_acct_connector_state(
+            acct,
+            "bsky",
+            {"last_polled_at": now, "fail_streak": None, "backoff_until": None, "last_error": None},
+        )
         if err or not feed_rows:
             continue
         for row in feed_rows:
@@ -899,7 +944,7 @@ def _fx_mode_url(base: str, target_ref: str, mode: str, count: int) -> str:
     return f"{base}/2/profile/{target_ref}/statuses?count={count}"
 
 
-def _fx_candidate_modes(preferred_mode: str) -> list[str]:
+def _fx_candidate_modes(preferred_mode: str, *, skip_with_replies: bool = False) -> list[str]:
     modes: list[str] = []
     if preferred_mode == "with_replies" and settings.x_fxtwitter_with_replies_fallback:
         modes.append("with_replies")
@@ -907,7 +952,11 @@ def _fx_candidate_modes(preferred_mode: str) -> list[str]:
         modes.append("media")
     if "statuses" not in modes:
         modes.append("statuses")
-    if settings.x_fxtwitter_with_replies_fallback and "with_replies" not in modes:
+    if (
+        settings.x_fxtwitter_with_replies_fallback
+        and not skip_with_replies
+        and "with_replies" not in modes
+    ):
         modes.append("with_replies")
     if settings.x_fxtwitter_media_fallback and "media" not in modes:
         modes.append("media")
@@ -996,6 +1045,7 @@ async def fetch_x_fxtwitter_accounts(
     circuit_broke = False
     hit_429 = False
     retry_after_sec = 0
+    early_transient_failures: list[tuple[MonitoredAccount, str, str]] = []
 
     # Release any open read transaction before entering the FxTwitter HTTP loop.
     db.commit()
@@ -1019,6 +1069,13 @@ async def fetch_x_fxtwitter_accounts(
                 mode_set_at is None or (now - mode_set_at) >= timedelta(hours=_FX_PREFERRED_MODE_TTL_HOURS)
             ):
                 preferred_mode = "statuses"
+            media_rescued_at = _parse_iso_dt(fx_sub.get("media_rescued_at"))
+            skip_with_replies = bool(
+                preferred_mode == "statuses"
+                and settings.x_fxtwitter_media_fallback
+                and media_rescued_at is not None
+                and (now - media_rescued_at) < timedelta(minutes=_FX_MEDIA_RESCUE_SKIP_REPLIES_MINUTES)
+            )
 
             status_code: int | None = None
             payload: dict[str, Any] = {}
@@ -1065,7 +1122,7 @@ async def fetch_x_fxtwitter_accounts(
                 except Exception:
                     return None
 
-            modes = _fx_candidate_modes(preferred_mode)
+            modes = _fx_candidate_modes(preferred_mode, skip_with_replies=skip_with_replies)
 
             for attempt_base_idx in range(active_base_idx, len(base_urls)):
                 base = base_urls[attempt_base_idx]
@@ -1253,6 +1310,8 @@ async def fetch_x_fxtwitter_accounts(
                             "schema_ver": 2,
                         },
                     )
+                else:
+                    early_transient_failures.append((acct, fx_key, rest_id))
                 consecutive_upstream_errors += 1
                 if consecutive_upstream_errors >= _FX_CIRCUIT_BREAKER_THRESHOLD and (
                     succeeded == 0 or consecutive_upstream_errors >= 2 * _FX_CIRCUIT_BREAKER_THRESHOLD
@@ -1315,6 +1374,8 @@ async def fetch_x_fxtwitter_accounts(
                                 "schema_ver": 2,
                             },
                         )
+                    elif effective_code != 429:
+                        early_transient_failures.append((acct, fx_key, rest_id))
                     consecutive_upstream_errors += 1
 
                 if effective_code == 429 or (
@@ -1520,6 +1581,7 @@ async def fetch_x_fxtwitter_accounts(
                     "rest_id": rest_id or None,
                     "preferred_mode": pref_to_save,
                     "mode_set_at": mode_ts_to_save,
+                    "media_rescued_at": now if used_mode == "media" else None,
                     "schema_ver": 2,
                 },
             )
@@ -1529,6 +1591,25 @@ async def fetch_x_fxtwitter_accounts(
 
             if idx + 1 < len(targets) and pacing > 0:
                 await asyncio.sleep(pacing)
+
+    if succeeded > 0 and early_transient_failures:
+        for e_acct, e_key, e_rest_id in early_transient_failures:
+            prev_streak, _ = _get_acct_fx_backoff(e_acct, e_key)
+            streak = prev_streak + 1
+            until = now + timedelta(minutes=min(6 * streak, 20))
+            _fx_fail_streak[e_key] = streak
+            _fx_backoff_until[e_key] = until
+            _set_acct_connector_state(
+                e_acct,
+                "fx",
+                {
+                    "fail_streak": streak,
+                    "backoff_until": until,
+                    "rest_id": e_rest_id or None,
+                    "schema_ver": 2,
+                },
+            )
+        db.commit()
 
     duration_ms = int((time.monotonic() - t0) * 1000)
     prev_store = _load_express_health_store(db).get("x_fxtwitter") or {}
@@ -2445,6 +2526,9 @@ async def _run_express_collection_cycle_unlocked(
             if not a.bsky_actor:
                 continue
             bsky_key = a.id or a.bsky_actor.lower()
+            _, bsky_until = _get_acct_bsky_backoff(a, bsky_key)
+            if bsky_until is not None and now < bsky_until:
+                continue
             last_bsky = _get_acct_connector_ts(a, "bsky", _bsky_last_polled_at, bsky_key)
             if last_bsky is None or now - last_bsky >= timedelta(minutes=max(10, a.poll_interval_minutes)):
                 due_bsky.append(a)

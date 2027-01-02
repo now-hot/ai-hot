@@ -95,9 +95,9 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("perplexity_ai", "Perplexity", "company", "Perplexity", ["AI Search", "Agent"], "Perplexity AI 搜索与深度研究产品动态",
           entities=["Perplexity"], priority=92, is_official=True),
     _acct("ollama", "Ollama", "company", "Ollama", ["Local LLM", "Inference"], "Ollama 本地模型运行引擎更新",
-          bsky_actor="ollama.com", github_repo="ollama/ollama", entities=["Ollama"], priority=93, is_official=True),
+          github_repo="ollama/ollama", entities=["Ollama"], priority=93, is_official=True),
     _acct("vllm_project", "vLLM", "company", "vLLM", ["Inference", "Serving", "GPU"], "vLLM 高吞吐大模型推理引擎官方账号",
-          bsky_actor="vllm.ai", github_repo="vllm-project/vllm", entities=["vLLM"], priority=92, is_official=True),
+          github_repo="vllm-project/vllm", entities=["vLLM"], priority=92, is_official=True),
     _acct("lmsysorg", "LMSYS Org", "company", "LMSYS", ["Chatbot Arena", "SGLang", "Eval"], "LMSYS Chatbot Arena 盲测榜单与 SGLang 推理团队",
           github_repo="sgl-project/sglang", entities=["SGLang"], priority=93, is_official=True),
     _acct("LangChainAI", "LangChain", "company", "LangChain", ["Agent", "LangGraph", "Workflow"], "LangChain 与 LangGraph Agent 框架官方动态",
@@ -191,7 +191,7 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("karpathy", "Andrej Karpathy", "researcher", "Eureka Labs", ["LLM", "Education", "AI Coding"], "前 OpenAI 联合创始人、Tesla AI 总监，LLM 与 Vibe Coding 风向标",
           bsky_actor="karpathy.bsky.social", priority=99),
     _acct("ylecun", "Yann LeCun", "researcher", "Meta FAIR", ["World Models", "JEPA", "OpenSource"], "图灵奖得主、Meta 首席 AI 科学家",
-          bsky_actor="ylecun.bsky.social", entities=["Meta"], priority=94),
+          entities=["Meta"], priority=94),
     _acct("JeffDean", "Jeff Dean", "researcher", "Google DeepMind", ["Google", "Gemini", "Systems"], "Google 首席科学家，大规模机器学习系统奠基人",
           bsky_actor="jeffdean.bsky.social", entities=["Google", "DeepMind", "Gemini"], priority=94),
     _acct("DrJimFan", "Jim Fan", "researcher", "NVIDIA", ["Embodied AI", "Robotics", "Agent"], "NVIDIA 高级研究科学家，具身智能与基础智能体负责人",
@@ -211,7 +211,7 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("_philschmid", "Philipp Schmid", "researcher", "Google DeepMind", ["Gemini", "Inference", "Open-Weight"], "前 Hugging Face 技术负责人、现 DeepMind AI 开发者生态专家",
           entities=["Google", "Gemini", "Hugging Face"], priority=91),
     _acct("mervenoyann", "Merve Noyan", "researcher", "Hugging Face", ["VLM", "Multimodal", "OpenSource"], "Hugging Face 多模态与视觉语言模型开源专家",
-          bsky_actor="mervenoyan.bsky.social", entities=["Hugging Face"], priority=89),
+          entities=["Hugging Face"], priority=89),
     _acct("linoy_tsaban", "Linoy Tsaban", "researcher", "Hugging Face", ["Diffusion", "Video", "Multimodal"], "Hugging Face 生成式视觉与视频模型开源研究员",
           entities=["Hugging Face"], priority=88),
     _acct("osanseviero", "Omar Sanseviero", "researcher", "Google DeepMind", ["Open-Weight", "Gemma", "Gemini"], "前 Hugging Face 首席开源官，现 Google DeepMind",
@@ -309,7 +309,7 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
     _acct("rohanpaul_ai", "Rohan Paul", "blogger", "AI Research Digest", ["Papers", "Engineering", "Tutorials"], "高产 AI 论文速读与推理工程重点提炼博主",
           priority=90),
     _acct("dair_ai", "Elvis Saravia (DAIR.AI)", "blogger", "DAIR.AI", ["Papers", "Agent", "Prompting"], "每周顶级 AI 论文整理与 Agent 教程作者",
-          bsky_actor="omarsar0.bsky.social", priority=90),
+          priority=90),
     _acct("smol_ai", "AINews (smol.ai)", "blogger", "Latent Space", ["Daily Recap", "X/Discord Digest"], "每日汇总全球 AI 开发者社区、X 与 Discord 核心技术讨论",
           rss_url="https://news.smol.ai/rss.xml", priority=93),
     _acct("OfficialLoganK", "Logan Kilpatrick", "blogger", "Google AI Studio", ["AI Studio", "Gemini", "API"], "Google AI Studio 产品负责人（前 OpenAI 开发者关系负责人）",
@@ -365,6 +365,15 @@ INITIAL_MONITORED_ACCOUNTS: list[dict] = [
 ]
 
 
+_DEPRECATED_BSKY_ACTORS = frozenset({
+    "ollama.com",
+    "vllm.ai",
+    "ylecun.bsky.social",
+    "mervenoyan.bsky.social",
+    "omarsar0.bsky.social",
+})
+
+
 def seed_monitored_accounts(db: Session) -> int:
     """Idempotently seed built-in monitored accounts without overwriting admin customizations."""
     existing = {row.handle.lower(): row for row in db.scalars(select(MonitoredAccount)).all()}
@@ -393,7 +402,14 @@ def seed_monitored_accounts(db: Session) -> int:
             elif not acct.x_handle and spec.get("x_handle"):
                 acct.x_handle = spec["x_handle"]
                 updated = True
-            if not acct.bsky_actor and spec.get("bsky_actor"):
+            if acct.bsky_actor and acct.bsky_actor.strip().lower() in _DEPRECATED_BSKY_ACTORS:
+                acct.bsky_actor = spec.get("bsky_actor", "")
+                if isinstance(acct.connector_state_json, dict) and "bsky" in acct.connector_state_json:
+                    next_state = dict(acct.connector_state_json)
+                    next_state.pop("bsky", None)
+                    acct.connector_state_json = next_state
+                updated = True
+            elif not acct.bsky_actor and spec.get("bsky_actor"):
                 acct.bsky_actor = spec["bsky_actor"]
                 updated = True
             if not acct.rss_url and spec.get("rss_url"):

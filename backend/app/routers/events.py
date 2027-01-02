@@ -10,6 +10,7 @@ from app.ai.analyzer import analyze_event_with_ai
 from app.database import ensure_utc, get_db, utc_now
 from app.integrations.glean_archiver import archive_markdown_to_glean
 from app.models import Event, EventItem, EventNote, GeneratedPost, GleanArchive, RawItem, Source
+from app.pipeline.classifier import is_ai_relevant
 from app.pipeline.clustering import (
     compute_event_similarity,
     effective_heat_score,
@@ -19,10 +20,17 @@ from app.pipeline.clustering import (
 )
 from app.pipeline.deep_reader import clean_summary_text
 from app.pipeline.digest import build_event_markdown
-from app.pipeline.editorial import _PROMO, classify_progress, select_highlights, selection_reason
+from app.pipeline.editorial import (
+    _PROMO,
+    classify_progress,
+    collapse_same_repo_releases,
+    is_prerelease_repo_event,
+    select_highlights,
+    selection_reason,
+)
 from app.pipeline.history_context import find_prior_context
 from app.pipeline.insight_engine import enrich_event_deep_brief
-from app.pipeline.intraday_brief import collapse_same_repo_releases, event_has_substantive_summary
+from app.pipeline.intraday_brief import event_has_substantive_summary
 from app.pipeline.profiles import build_event_profile_view
 from app.pipeline.quota import balance_events, load_editorial_quota
 from app.routers.admin_auth import guest_access
@@ -60,6 +68,16 @@ def _is_non_realtime_only_event(ev: Event) -> bool:
         if lk.raw_item is not None and lk.raw_item.source is not None
     ]
     return bool(source_types) and all(st in NON_REALTIME_SOURCE_TYPES for st in source_types)
+
+
+def _is_offtopic_title_filtered_event(ev: Event) -> bool:
+    """Return True when a single-source event from a strict-headline feed fails AI title relevance."""
+    links = [lk for lk in (ev.item_links or []) if lk.raw_item is not None and lk.raw_item.source is not None]
+    if not links:
+        return False
+    if not all((lk.raw_item.source.config_json or {}).get("title_ai_filter_only") for lk in links):
+        return False
+    return not is_ai_relevant(ev.title or "", title_only=True)
 
 
 def _best_clean_event_summaries(ev: Event) -> tuple[str, str | None]:
@@ -359,8 +377,15 @@ def list_events(
     else:
         stmt = stmt.order_by(Event.importance_score.desc(), Event.last_activity_at.desc())
 
-    def _drop_promo(ev_list: list[Event]) -> list[Event]:
-        return [ev for ev in ev_list if not (_PROMO.search(ev.title or "") or _PROMO.search(ev.title_zh or ""))]
+    def _clean_pool(ev_list: list[Event]) -> list[Event]:
+        out: list[Event] = []
+        for ev in ev_list:
+            if _PROMO.search(ev.title or "") or _PROMO.search(ev.title_zh or ""):
+                continue
+            if realtime_only and (is_prerelease_repo_event(ev) or _is_offtopic_title_filtered_event(ev)):
+                continue
+            out.append(ev)
+        return out
 
     # When browsing the unfiltered first page by heat/importance, apply a light per-source diversity cap
     use_diversity = (
@@ -376,7 +401,7 @@ def list_events(
 
     if entity and entity.strip():
         ent_lower = entity.strip().lower()
-        pool = _drop_promo(list(db.scalars(stmt.limit(240)).all()))
+        pool = _clean_pool(list(db.scalars(stmt.limit(240)).all()))
         filtered = [
             ev
             for ev in pool
@@ -388,11 +413,15 @@ def list_events(
                 key=lambda ev: (heat_map[ev.id], ensure_utc(ev.last_activity_at) or now),
                 reverse=True,
             )
+            if realtime_only:
+                filtered = collapse_same_repo_releases(filtered)
             page_rows = filtered[offset : offset + limit]
             return [
                 _serialize_event_card(ev, guest=guest, compact=compact, heat_override=heat_map[ev.id])
                 for ev in page_rows
             ]
+        if realtime_only:
+            filtered = collapse_same_repo_releases(filtered)
         page_rows = filtered[offset : offset + limit]
         return [
             _serialize_event_card(
@@ -403,15 +432,16 @@ def list_events(
 
     if sort == "heat":
         pool_limit = max((offset + limit) * 4, 240)
-        pool = _drop_promo(list(db.scalars(stmt.limit(pool_limit)).all()))
+        pool = _clean_pool(list(db.scalars(stmt.limit(pool_limit)).all()))
         heat_map = {ev.id: effective_heat_score(ev, now=now) for ev in pool}
         pool.sort(
             key=lambda ev: (heat_map[ev.id], ensure_utc(ev.last_activity_at) or now),
             reverse=True,
         )
+        if realtime_only or use_diversity:
+            pool = collapse_same_repo_releases(pool)
         if use_diversity:
             quota = load_editorial_quota(db)
-            pool = collapse_same_repo_releases(pool)
             rows = _apply_source_diversity(
                 pool,
                 max_per_source=min(2, quota["max_per_source"]),
@@ -428,7 +458,7 @@ def list_events(
 
     if use_diversity:
         quota = load_editorial_quota(db)
-        pool = collapse_same_repo_releases(_drop_promo(list(db.scalars(stmt.limit(max(limit * 3, 60))).all())))
+        pool = collapse_same_repo_releases(_clean_pool(list(db.scalars(stmt.limit(max(limit * 3, 60))).all())))
         rows = _apply_source_diversity(
             pool,
             max_per_source=min(2, quota["max_per_source"]),
@@ -436,8 +466,12 @@ def list_events(
             max_per_category=max(2, quota["max_per_category"]),
             max_platform_share=quota["max_x_share"],
         )[:limit]
+    elif realtime_only:
+        pool_limit = max((offset + limit) * 3, 120)
+        pool = collapse_same_repo_releases(_clean_pool(list(db.scalars(stmt.limit(pool_limit)).all())))
+        rows = pool[offset : offset + limit]
     else:
-        rows = _drop_promo(list(db.scalars(stmt.offset(offset).limit(limit)).all()))
+        rows = _clean_pool(list(db.scalars(stmt.offset(offset).limit(limit)).all()))
     return [
         _serialize_event_card(
             ev, guest=guest, compact=compact, heat_override=effective_heat_score(ev, now=now)
@@ -454,7 +488,8 @@ def get_entity_profile(
     db: Session = Depends(get_db),
     guest: bool = Depends(guest_access),
 ):
-    cutoff = utc_now() - timedelta(days=days)
+    now = utc_now()
+    cutoff = now - timedelta(days=days)
     candidates = (
         db.scalars(
             select(Event)
@@ -488,7 +523,15 @@ def get_entity_profile(
         "total_events": len(matched),
         "verified_events": verified_count,
         "distinct_sources": len(source_set),
-        "events": [_serialize_event_card(ev, guest=guest, compact=True).model_dump() for ev in matched],
+        "events": [
+            _serialize_event_card(
+                ev,
+                guest=guest,
+                compact=True,
+                heat_override=effective_heat_score(ev, now=now),
+            ).model_dump()
+            for ev in matched
+        ],
     }
 
 

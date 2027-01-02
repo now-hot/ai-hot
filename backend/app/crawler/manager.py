@@ -26,7 +26,7 @@ from app.crawler.official import fetch_official_source
 from app.crawler.openrouter import fetch_openrouter_models
 from app.crawler.reddit import fetch_reddit
 from app.crawler.rss import fetch_rss_source
-from app.crawler.rsshub_bridge import fetch_rsshub_bridge
+from app.crawler.rsshub_bridge import _resolve_bridge_base_url, fetch_rsshub_bridge
 from app.crawler.social import fetch_bluesky, fetch_mastodon
 from app.crawler.webpage import fetch_webpage_newsroom
 from app.crawler.x_rankings import BOARDS, fetch_x_rankings, x_subject
@@ -492,6 +492,10 @@ def select_due_sources(
     enabled_sources = db.scalars(stmt.order_by(Source.priority.desc())).all()
     due: list[Source] = []
     for src in enabled_sources:
+        if src.source_type == "rsshub_bridge" and not force_all:
+            bridge_kind = str((src.config_json or {}).get("bridge_kind") or "rsshub").strip().lower()
+            if not _resolve_bridge_base_url(bridge_kind):
+                continue
         last = ensure_utc(src.last_fetched_at)
         if force_all or last is None:
             due.append(src)
