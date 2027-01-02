@@ -951,7 +951,27 @@ def test_high_heat_x_people_seeded_and_promoted_with_author_attribution(client, 
         first_seen_at=now - timedelta(hours=1),
         last_activity_at=now - timedelta(hours=1),
     )
-    db_session.add_all([tibo_viral, varun_backlinked, elon_offtopic])
+    # Vague philosophy quote-reaction with no AI terms in own body must NOT leak onto homepage
+    elon_vague_quote = ExpressPost(
+        platform="x",
+        external_post_id="2200000000000001104",
+        canonical_url="https://x.com/elonmusk/status/2200000000000001104",
+        author_handle="elonmusk",
+        author_name="Elon Musk",
+        author_role="founder",
+        author_org="xAI",
+        is_official=False,
+        original_text="Only by rigorously pursuing the truth can you understand the Universe.",
+        quoted_post_json={"author_handle": "xai", "text": "Introducing Grok 5 frontier model benchmarks."},
+        is_ai_relevant=True,
+        express_category="opinion",
+        metrics_json={"likes": 23437, "views": 1366699},
+        importance_score=66.9,
+        published_at=now - timedelta(hours=1),
+        first_seen_at=now - timedelta(hours=1),
+        last_activity_at=now - timedelta(hours=1),
+    )
+    db_session.add_all([tibo_viral, varun_backlinked, elon_offtopic, elon_vague_quote])
     db_session.commit()
 
     promoted = promote_breaking_express_posts_to_events(db_session, lookback_hours=48, limit=10)
@@ -959,9 +979,11 @@ def test_high_heat_x_people_seeded_and_promoted_with_author_attribution(client, 
     db_session.refresh(tibo_viral)
     db_session.refresh(varun_backlinked)
     db_session.refresh(elon_offtopic)
+    db_session.refresh(elon_vague_quote)
     assert tibo_viral.raw_item_id is not None and tibo_viral.event_id is not None
     assert varun_backlinked.raw_item_id is not None and varun_backlinked.event_id != stale_ev.id
     assert elon_offtopic.raw_item_id is None and elon_offtopic.event_id is None
+    assert elon_vague_quote.raw_item_id is None and elon_vague_quote.event_id is None
 
     ev_tibo = db_session.get(Event, tibo_viral.event_id)
     ev_varun = db_session.get(Event, varun_backlinked.event_id)

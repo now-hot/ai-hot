@@ -879,6 +879,9 @@ def _is_promotable_express_post(post: ExpressPost) -> bool:
     signal_text = f"{body_no_url}\n{quoted_text}".strip()
     if not is_ai_relevant(signal_text, title_only=True):
         return False
+    # Non-official personal posts must discuss AI directly in their own body, not just react vaguely to a quote
+    if not post.is_official and not is_ai_relevant(body_no_url, title_only=True):
+        return False
 
     has_news_signal = _has_concrete_express_news_signal(signal_text)
     imp = float(post.importance_score or 0.0)
